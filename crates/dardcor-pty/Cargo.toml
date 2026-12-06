@@ -1,0 +1,19 @@
+[package]
+name = "dardcor-pty"
+version = "1.0.1"
+edition = "2021"
+authors = ["Dardcor Corporation"]
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4", "serde"] }
+bytes = "1"

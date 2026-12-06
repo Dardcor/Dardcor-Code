@@ -1,2 +1,0 @@
-
-export type GitSha = string;

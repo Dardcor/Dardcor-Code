@@ -32,6 +32,9 @@ test/componentFixtures/.screenshots/*
 .chat-simulation-data
 
 # Native CLI
+/target/
+# Developer-specific Windows SDK and linker paths
+/.cargo/config.toml
 /cli/target
 /cli/openssl
 

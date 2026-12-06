@@ -1,2 +1,0 @@
-
-export type ResidencyRequirement = "us";

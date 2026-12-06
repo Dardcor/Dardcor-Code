@@ -1,3 +1,20 @@
+# Dardcor Code v1.0.1 · High-Performance Native Rust Core
+
+**Dardcor Code** is an open-source desktop code editor (rebranded VS Code OSS) equipped with a high-performance **Native Rust AI Engine & Router** (`dardcor-code`).
+
+To run the application:
+```sh
+npm start
+```
+`npm start` launches **Dardcor Code** with the native Rust AI Router running automatically in the background on port `25128` (ultra-lightweight ~15 MB RAM, supporting 143 AI providers, web cookies, and the full Next.js Dashboard UI).
+
+You can also run the unified native binary directly:
+```sh
+cargo run --release -p dardcor-code -- .
+```
+
+## Application Overview
+
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d0017,40:1a0033,80:2d0055,100:3d006e&height=240&section=header&text=DARDCOR%20CODE&fontSize=72&fontColor=d4b8ff&animation=fadeIn&fontAlignY=42&desc=Desktop%20Code%20Editor%20with%20Local%20AI%20Routing%20Engine&descAlignY=64&descSize=22&fontStyle=bold" width="100%"/>
@@ -24,49 +41,45 @@
 
 ## Overview
 
-**Dardcor Code** is an open-source desktop code editor and development environment built on Electron, TypeScript, and Node.js. It integrates the Monaco Editor engine, a native PTY terminal host, Git source control, and a dedicated local AI routing system into a unified developer workspace.
+**Dardcor Code** (`v1.0.1`) is an ultra-lightweight, open-source desktop code editor and development environment built **100% in Rust** (`eframe`/`egui`, `syntect`, `portable-pty`, `axum`, `tokio`). It integrates GPU-accelerated code editing, a native ConPTY terminal host, Git source control, sandboxed WASM extensions, and a unified local AI routing engine (`127.0.0.1:25128`) into a single native executable (`dardcor-code.exe`) consuming ~25–45 MB RAM.
 
-The editor is designed for developers who want a fast, customizable editor with direct control over their AI providers, local models, and developer tooling without remote lock-in.
+The editor is designed for developers who want a fast, customizable editor with direct control over their AI providers, local models, and developer tooling without Electron memory bloat or remote lock-in.
 
 ---
 
 ## AI Architecture & Local Router
 
-Dardcor Code includes an integrated local AI routing engine that runs directly on your machine. Instead of routing completions through third-party proprietary relays, the editor connects to an internal router process operating on loopback (`127.0.0.1:25128`).
+Dardcor Code embeds the complete **AI Router (143 Providers)** natively inside the application in Rust. Instead of routing completions through external relays or separate Node.js servers, the built-in router runs directly inside `dardcor-code` on loopback (`127.0.0.1:25128`) and renders its live Usage Topology, API Key manager, Combo failover, and Provider catalog natively inside the IDE (`Ctrl+Shift+R`).
 
 <div align="center">
-  <img src="public/router.png" alt="Dardcor Router AI Infrastructure Management" width="100%" />
+  <img src="public/router.png" alt="Dardcor Code AI Infrastructure Management" width="100%" />
 </div>
 
 ### AI Capabilities
-- **Multi-Provider Connectivity**: Connect to OpenAI, Anthropic Claude, Google Gemini, Ollama, DeepSeek, or any custom OpenAI-compatible API endpoint.
+- **Multi-Provider Connectivity (143 Providers)**: Connect to OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Grok, Ollama, or any custom OpenAI-compatible API endpoint via API Key, OAuth PKCE, or Web Cookies.
 - **Local Model Routing**: Point completions and agent tasks directly to local inference runtimes like Ollama or vLLM running on your local network.
-- **Visual Node Management**: Configure model fallback chains, temperature parameters, and provider credentials through the visual routing dashboard.
+- **Visual Topology & Analytics**: Monitor token consumption, cost estimates, active connections, and routing graph live inside Dardcor Code.
 - **Privacy-First Credentials**: API tokens and model configurations are stored strictly on your local disk (`~/.dardcor/provider/`). No telemetry relays or third-party credential proxies.
-- **Context-Aware Pair Programming**: Integrated chat panel capable of codebase indexing, file editing, shell command execution, and real-time diff previews.
+- **Context-Aware AI Chat Sidebar**: Integrated right-hand `CHAT` sidebar (`Ctrl+Alt+I`) with active file context (`{/}`), file attachments, code block extraction/insertion, and multi-mode (`Agent`, `Ask`, `Edit`) support.
 
 ---
 
 ## Key Features
 
-### 🖥️ Desktop Workbench
-- **Configurable Workspace**: Split editor groups vertically or horizontally, side-by-side file comparisons, drag-and-drop tab management, and dockable side panels.
-- **Activity Bar & Status Bar**: Direct access to Explorer, Search, Source Control, Run & Debug, Extensions, and AI Chat with real-time Git status, branch tracking, and language mode indicators.
-- **Custom Native Chrome**: Tailored title bar and window framing optimized for dark and light desktop environments.
+### 🖥️ Native Rust Desktop Workbench
+- **Authentic Dark Obsidian + Neon Violet UI**: Built natively in Rust with `#000000` canvas, `#262335` borders, `#7C4DFF` glowing accents, Activity Bar, recursive Explorer Tree + Outline + Timeline, Bottom Panel, Status Bar, and Command Palette (`Ctrl+Shift+P`).
+- **Quick Open & Go to Line**: Instant fuzzy file switching (`Ctrl+P`) and line jumping (`Ctrl+G`).
 
-### 📝 Monaco Code Editor
-- **Syntax Highlighting for 50+ Languages**: Full language support for JavaScript, TypeScript, Python, Rust, Go, C/C++, Java, HTML, CSS, JSON, Markdown, YAML, SQL, Shell scripts, and more.
-- **Advanced Editing Tools**: Multi-cursor editing, bracket pair colorization, indentation guides, code folding, minimap navigation, and regular expression find-and-replace.
-- **LSP Support**: Language Server Protocol integration for autocompletion, type definitions, and diagnostic error squiggles.
+### 📝 Syntax-Highlighted Code Editor
+- **74 Languages & 20 Themes Compiled Statically**: Native highlighting for Rust, TypeScript, JavaScript, Python, Go, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, SQL, Shell scripts, and more with line-number gutter and Find/Replace (`Ctrl+F`).
+- **LSP Support**: Language Server Protocol integration (`rust-analyzer`) for hover, go-to-definition, and completions.
 
 ### ⌨️ Native PTY Terminal
-- **Hardware-Accelerated Rendering**: Powered by `xterm.js` with smooth scrolling, custom font rendering, and configurable terminal color palettes.
-- **Native Process Host**: Direct Electron PtyHost spawning real shell sessions without emulation lag.
-- **Multi-Tab & Split Terminals**: Run multiple concurrent shell instances across PowerShell, Command Prompt, Bash, Zsh, and WSL.
+- **Hardware-Accelerated Rendering**: Full ANSI-colored `vt100` terminal screen inside the integrated bottom panel (`Ctrl+``).
+- **Native Process Host**: Direct `portable-pty` / Windows ConPTY spawning PowerShell, CMD, Bash, or Zsh with zero Node.js overhead.
 
 ### 🌿 Git & Source Control
-- **Visual Staging & Commits**: Stage individual files or hunks, review side-by-side diffs, write commit messages, and manage stash operations.
-- **Branch Management**: Switch, merge, push, and pull directly from the workbench interface.
+- **Staging, Commits & Side-by-Side Diffs**: View workspace changes, stage/unstage files, inspect diffs inline, and generate AI commit messages or automated code reviews.
 
 ---
 

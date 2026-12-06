@@ -1,7 +1,0 @@
----
-name: chronicle:reindex
-description: Rebuild the local session index
----
-Reindex my session store to pick up any missing sessions. Add 'force' to re-process already indexed sessions.
-
-When you invoke `dardcor_sessionStoreSql`, set `subcommand: "reindex"`.

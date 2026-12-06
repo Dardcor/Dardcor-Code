@@ -1,0 +1,33 @@
+[package]
+name = "dardcor-code"
+version = "1.0.1"
+edition = "2021"
+authors = ["Dardcor Corporation"]
+license = "MIT"
+description = "Dardcor Code unified high-performance native Rust application binary."
+
+[dependencies]
+dardcor-editor = { path = "../dardcor-editor" }
+dardcor-router = { path = "../dardcor-router" }
+dardcor-agent-engine = { path = "../dardcor-agent-engine" }
+dardcor-buffer = { path = "../dardcor-buffer" }
+dardcor-desktop = { path = "../dardcor-desktop" }
+dardcor-storage = { path = "../dardcor-storage" }
+dardcor-tools = { path = "../dardcor-tools" }
+dardcor-pty = { path = "../dardcor-pty" }
+dardcor-mitm = { path = "../dardcor-mitm" }
+dardcor-core = { path = "../dardcor-core" }
+tokio = { version = "1.42", features = ["full"] }
+axum = { version = "0.8" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[[bin]]
+name = "dardcor-code"
+path = "src/main.rs"
+
+[lib]
+name = "dardcor_code"
+path = "src/lib.rs"

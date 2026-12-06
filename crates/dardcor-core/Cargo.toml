@@ -1,0 +1,24 @@
+[package]
+name = "dardcor-core"
+version = "1.0.1"
+edition = "2021"
+authors = ["Dardcor Corporation"]
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+dardcor-agent-engine = { path = "../dardcor-agent-engine" }
+dardcor-buffer = { path = "../dardcor-buffer" }
+dardcor-router = { path = "../dardcor-router" }
+dardcor-storage = { path = "../dardcor-storage" }
+dardcor-tools = { path = "../dardcor-tools" }
+dardcor-pty = { path = "../dardcor-pty" }
+dardcor-mitm = { path = "../dardcor-mitm" }
+dardcor-desktop = { path = "../dardcor-desktop" }

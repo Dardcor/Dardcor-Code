@@ -34,7 +34,7 @@ To help us assess and resolve the issue quickly, please provide:
 2. **Reproduction Steps**: Step-by-step instructions or a minimal proof of concept (PoC) to reproduce the behavior.
 3. **Environment**:
    - Operating system and version (Windows, Linux, macOS).
-   - Dardcor Code version and build architecture (e.g., `v1.0.0`, x64 / ARM64).
+   - Dardcor Code version and build architecture (e.g., `v1.0.1`, x64 / ARM64).
    - Node.js / Electron runtime version if relevant.
 4. **Threat Vector**: Whether the issue requires local access, user interaction (e.g., opening a malicious repository or workspace), or network reachability.
 

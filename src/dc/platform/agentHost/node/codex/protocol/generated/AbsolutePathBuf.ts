@@ -1,2 +1,0 @@
-
-export type AbsolutePathBuf = string;
