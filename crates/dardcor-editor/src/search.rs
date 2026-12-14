@@ -474,6 +474,41 @@ pub fn search_sources(
     Ok(hits)
 }
 
+/// Searches every folder of a multi-root workspace, stopping as soon as the
+/// global hit limit is reached.
+pub fn search_sources_in_roots(
+    roots: &[PathBuf],
+    pattern: &str,
+    opts: &SearchOptions,
+    limit: usize,
+    cancel: &AtomicBool,
+    respect_ignores: bool,
+    open: Option<&[(PathBuf, String)]>,
+) -> Result<Vec<Hit>, String> {
+    if open.is_some() {
+        let root = roots.first().map(PathBuf::as_path).unwrap_or(Path::new(""));
+        return search_sources(root, pattern, opts, limit, cancel, respect_ignores, open);
+    }
+    let mut all = Vec::new();
+    for root in roots {
+        if cancel.load(Ordering::Relaxed) || all.len() >= limit {
+            break;
+        }
+        let remaining = limit.saturating_sub(all.len());
+        let mut hits = search_sources(
+            root,
+            pattern,
+            opts,
+            remaining,
+            cancel,
+            respect_ignores,
+            None,
+        )?;
+        all.append(&mut hits);
+    }
+    Ok(all)
+}
+
 pub fn replace_in_file(
     path: &Path,
     find: &str,
@@ -564,6 +599,26 @@ mod tests {
             std::fs::read_to_string(&f).unwrap(),
             "let baz = 1;\nlet foobar = 2;\nlet FOO = 3;\n"
         );
+    }
+
+    #[test]
+    fn multi_root_search_collects_hits_from_every_folder() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::write(first.path().join("a.txt"), "needle\n").unwrap();
+        std::fs::write(second.path().join("b.txt"), "x\nneedle\n").unwrap();
+        let roots = vec![first.path().to_path_buf(), second.path().to_path_buf()];
+        let opts = SearchOptions::default();
+        let cancel = AtomicBool::new(false);
+        let hits =
+            search_sources_in_roots(&roots, "needle", &opts, 10, &cancel, true, None).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|h| h.path == first.path().join("a.txt")));
+        assert!(hits.iter().any(|h| h.path == second.path().join("b.txt")));
+
+        let limited =
+            search_sources_in_roots(&roots, "needle", &opts, 1, &cancel, true, None).unwrap();
+        assert_eq!(limited.len(), 1);
     }
 
     #[test]

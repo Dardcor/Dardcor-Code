@@ -1,0 +1,3035 @@
+{
+  "ref": "af7bbc31",
+  "generatedAt": "2026-12-14T07:52:52.554Z",
+  "cliFilesCount": 90,
+  "productJson": {
+    "nameShort": "Dardcor Code",
+    "nameLong": "Dardcor Code",
+    "applicationName": "dardcor-code",
+    "dataFolderName": ".dardcor-code",
+    "sharedDataFolderName": ".dardcor-code-shared",
+    "win32MutexName": "dardcorcode",
+    "licenseName": "MIT",
+    "licenseUrl": "https://github.com/dardcor/dardcor-code/blob/main/LICENSE.txt",
+    "serverLicenseUrl": "https://github.com/dardcor/dardcor-code/blob/main/LICENSE.txt",
+    "serverGreeting": [],
+    "serverLicense": [],
+    "serverLicensePrompt": "",
+    "serverApplicationName": "dardcor-code-server",
+    "serverDataFolderName": ".dardcor-code-server",
+    "tunnelApplicationName": "dardcor-code-tunnel",
+    "win32DirName": "Dardcor Code",
+    "win32NameVersion": "Dardcor Code",
+    "win32RegValueName": "DardcorCode",
+    "win32x64AppId": "{{D77B7E06-80BA-4137-BCF4-654B95CCEBC5}",
+    "win32arm64AppId": "{{D1ACE434-89C5-48D1-88D3-E2991DF85475}",
+    "win32x64UserAppId": "{{CC6B787D-37A0-49E8-AE24-8559A032BE0C}",
+    "win32arm64UserAppId": "{{3AEBF0C8-F733-4AD4-BADE-FDB816D53D7B}",
+    "win32ShellNameShort": "Dardcor Code",
+    "win32TunnelServiceMutex": "dardcorcode-tunnelservice",
+    "win32TunnelMutex": "dardcorcode-tunnel",
+    "darwinBundleIdentifier": "com.dardcor.code",
+    "darwinIcon": "dardcor-code.icns",
+    "win32Icon": "dardcor-code.ico",
+    "linuxIconName": "dardcor-code",
+    "licenseFileName": "LICENSE.txt",
+    "reportIssueUrl": "https://github.com/dardcor/dardcor-code/issues/new",
+    "extensionsGallery": {
+      "serviceUrl": "https://marketplace.visualstudio.com/_apis/public/gallery",
+      "itemUrl": "https://marketplace.visualstudio.com/items",
+      "publisherUrl": "https://marketplace.visualstudio.com/publishers",
+      "resourceUrlTemplate": "https://{publisher}.vscode-assets.net/vscode/{name}/{version}/{path}",
+      "controlUrl": "https://az764295.vo.msecnd.net/extensions/marketplace.json"
+    },
+    "nodejsArtifactFeed": "",
+    "electronArtifactFeed": "",
+    "urlProtocol": "dardcor-code",
+    "webviewContentExternalBaseUrlTemplate": "https://{{uuid}}.vscode-cdn.net/insider/ef65ac1ba57f57f2a3961bfe94aa20481caca4c6/out/vs/workbench/contrib/webview/browser/pre/",
+    "builtInExtensions": [
+      {
+        "name": "ms-vscode.js-debug-companion",
+        "version": "1.1.3",
+        "sha256": "7380a890787452f14b2db7835dfa94de538caf358ebc263f9d46dd68ac52de93",
+        "repo": "https://github.com/microsoft/vscode-js-debug-companion"
+      },
+      {
+        "name": "ms-vscode.js-debug",
+        "version": "1.117.0",
+        "sha256": "854eeb8a785b1f41ba2bd02d7ccd4fdbe10021b61473293973c7e96d036c7fb8",
+        "repo": "https://github.com/microsoft/vscode-js-debug"
+      },
+      {
+        "name": "ms-vscode.vscode-js-profile-table",
+        "version": "1.0.10",
+        "sha256": "7361748ddf9fd09d8a2ed1f2a2d7376a2cf9aae708692820b799708385c38e08",
+        "repo": "https://github.com/microsoft/vscode-js-profile-visualizer"
+      }
+    ],
+    "defaultChatAgent": {
+      "extensionId": "github.dardcor-chat",
+      "chatExtensionId": "github.dardcor-chat",
+      "chatExtensionOutputId": "dardcor.dardcor.Dardcor Code.log",
+      "chatExtensionOutputExtensionStateCommand": "dardcor.debug.extensionState",
+      "documentationUrl": "https://github.com/dardcor/dardcor-code",
+      "termsStatementUrl": "https://github.com/dardcor/dardcor-code",
+      "privacyStatementUrl": "https://github.com/dardcor/dardcor-code",
+      "skusDocumentationUrl": "https://github.com/dardcor/dardcor-code",
+      "optimizeUsageDocumentationUrl": "https://github.com/dardcor/dardcor-code",
+      "publicCodeMatchesUrl": "https://github.com/dardcor/dardcor-code",
+      "managePlanUrl": "https://github.com/dardcor/dardcor-code",
+      "upgradePlanUrl": "https://github.com/dardcor/dardcor-code",
+      "signUpUrl": "https://github.com/dardcor/dardcor-code",
+      "provider": {
+        "default": {
+          "id": "dardcor",
+          "name": "Dardcor"
+        },
+        "enterprise": {
+          "id": "dardcor-enterprise",
+          "name": "Dardcor Enterprise"
+        },
+        "google": {
+          "id": "google",
+          "name": "Google"
+        },
+        "apple": {
+          "id": "apple",
+          "name": "Apple"
+        }
+      },
+      "entitlementUrl": "http://127.0.0.1:25128/v1/user",
+      "entitlementSignupLimitedUrl": "http://127.0.0.1:25128/v1/user",
+      "chatQuotaExceededContext": "dardcor.chat.quotaExceeded",
+      "completionsQuotaExceededContext": "dardcor.completions.quotaExceeded",
+      "walkthroughCommand": "dardcor.open.walkthrough",
+      "completionsMenuCommand": "dardcor.toggleStatusMenu",
+      "chatRefreshTokenCommand": "dardcor.refreshToken",
+      "generateCommitMessageCommand": "dardcor.git.generateCommitMessage",
+      "resolveMergeConflictsCommand": "dardcor.git.resolveMergeConflicts",
+      "completionsAdvancedSetting": "dardcor.advanced",
+      "completionsEnablementSetting": "dardcor.enable",
+      "nextEditSuggestionsSetting": "dardcor.nextEditSuggestions.enabled",
+      "tokenEntitlementUrl": "http://127.0.0.1:25128/v1/token",
+      "mcpRegistryDataUrl": "http://127.0.0.1:25128/v1/mcp_registry",
+      "managedSettingsUrl": "http://127.0.0.1:25128/v1/managed_settings"
+    },
+    "trustedExtensionAuthAccess": {
+      "github": [
+        "github.dardcor-chat",
+        "dardcor.dardcor"
+      ],
+      "github-enterprise": [
+        "github.dardcor-chat",
+        "dardcor.dardcor"
+      ]
+    },
+    "extensionUntrustedWorkspaceSupport": {
+      "github.dardcor-chat": {
+        "default": true
+      },
+      "dardcor.dardcor": {
+        "default": true
+      }
+    },
+    "onboardingKeymaps": [
+      {
+        "id": "dardcor",
+        "label": "Dardcor Code",
+        "description": "Default keyboard mapping"
+      },
+      {
+        "id": "sublime",
+        "label": "Sublime Text",
+        "extensionId": "ms-vscode.sublime-keybindings",
+        "description": "Keyboard mapping from Sublime Text"
+      },
+      {
+        "id": "intellij",
+        "label": "IntelliJ / JetBrains",
+        "extensionId": "k--kato.intellij-idea-keybindings",
+        "description": "Keyboard mapping from IntelliJ IDEA"
+      },
+      {
+        "id": "vim",
+        "label": "Vim",
+        "extensionId": "vscodevim.vim",
+        "description": "Vim modal editing"
+      },
+      {
+        "id": "eclipse",
+        "label": "Eclipse",
+        "extensionId": "alphabotsec.vscode-eclipse-keybindings",
+        "description": "Keyboard mapping from Eclipse"
+      },
+      {
+        "id": "notepadpp",
+        "label": "Notepad++",
+        "extensionId": "ms-vscode.notepadplusplus-keybindings",
+        "description": "Keyboard mapping from Notepad++"
+      }
+    ],
+    "onboardingThemes": [
+      {
+        "id": "dark-2026",
+        "label": "Dark 2026",
+        "themeId": "Dark 2026",
+        "type": "dark"
+      },
+      {
+        "id": "hc-dark",
+        "label": "Dark High Contrast",
+        "themeId": "Default High Contrast",
+        "type": "hcDark"
+      },
+      {
+        "id": "solarized-dark",
+        "label": "Solarized Dark",
+        "themeId": "Solarized Dark",
+        "type": "dark"
+      },
+      {
+        "id": "light-2026",
+        "label": "Light 2026",
+        "themeId": "Light 2026",
+        "type": "light"
+      },
+      {
+        "id": "hc-light",
+        "label": "Light High Contrast",
+        "themeId": "Default High Contrast Light",
+        "type": "hcLight"
+      },
+      {
+        "id": "solarized-light",
+        "label": "Solarized Light",
+        "themeId": "Solarized Light",
+        "type": "light"
+      }
+    ],
+    "builtInExtensionsEnabledWithAutoUpdates": [
+      "dardcor.dardcor"
+    ],
+    "voiceWsUrl": "",
+    "extensionRecommendations": {
+      "ms-python.python": {
+        "onFileOpen": [
+          "**/*.py"
+        ]
+      },
+      "ms-vscode.cpptools": {
+        "onFileOpen": [
+          "**/*.c",
+          "**/*.cpp",
+          "**/*.h"
+        ]
+      }
+    },
+    "mcpRegistryDataUrl": "http://127.0.0.1:25128/v1/mcp_registry",
+    "mcpGallery": {
+      "serviceUrl": "http://127.0.0.1:25128/v1/mcp_registry",
+      "itemWebUrl": "",
+      "publisherUrl": "",
+      "supportUrl": "",
+      "privacyPolicyUrl": "",
+      "termsOfServiceUrl": "",
+      "reportUrl": ""
+    },
+    "quality": "stable",
+    "version": "1.132.0",
+    "dardcorVersion": "1.0.0",
+    "updateUrl": "https://github.com/Dardcor/Dardcor-Code/releases/latest/download/updater.json",
+    "win32AppUserModelId": "Dardcor.DardcorCode"
+  },
+  "dardcorExtension": {
+    "version": "0.60.0",
+    "commands": [
+      {
+        "id": "dardcor.claude.agents",
+        "title": "Manage Agents",
+        "category": "Claude Agent"
+      },
+      {
+        "id": "dardcor.claude.hooks",
+        "title": "Configure Hooks",
+        "category": "Claude Agent"
+      },
+      {
+        "id": "dardcor.claude.memory",
+        "title": "Open Memory Files",
+        "category": "Claude Agent"
+      },
+      {
+        "id": "github.dardcor.claude.sessions.rename",
+        "title": "%github.dardcor.command.claude.sessions.rename%",
+        "category": "Claude"
+      },
+      {
+        "id": "github.dardcor.chat.compact",
+        "title": "%github.dardcor.command.compactConversation%",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.explain",
+        "title": "%github.dardcor.command.explainThis%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.explain.palette",
+        "title": "%github.dardcor.command.explainThis%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review",
+        "title": "%github.dardcor.command.reviewAndComment%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.apply",
+        "title": "%github.dardcor.command.applyReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.applyAndNext",
+        "title": "%github.dardcor.command.applyReviewSuggestionAndNext%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.discard",
+        "title": "%github.dardcor.command.discardReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.discardAndNext",
+        "title": "%github.dardcor.command.discardReviewSuggestionAndNext%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.discardAll",
+        "title": "%github.dardcor.command.discardAllReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.stagedChanges",
+        "title": "%github.dardcor.command.reviewStagedChanges%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.unstagedChanges",
+        "title": "%github.dardcor.command.reviewUnstagedChanges%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.changes",
+        "title": "%github.dardcor.command.reviewChanges%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.stagedFileChange",
+        "title": "%github.dardcor.command.reviewFileChange%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.unstagedFileChange",
+        "title": "%github.dardcor.command.reviewFileChange%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.codeReview.run",
+        "title": "%github.dardcor.command.codeReviewRun%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.previous",
+        "title": "%github.dardcor.command.gotoPreviousReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.next",
+        "title": "%github.dardcor.command.gotoNextReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.continueInInlineChat",
+        "title": "%github.dardcor.command.continueReviewInInlineChat%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.continueInChat",
+        "title": "%github.dardcor.command.continueReviewInChat%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.markHelpful",
+        "title": "%github.dardcor.command.helpfulReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.openUserPreferences",
+        "title": "%github.dardcor.command.openUserPreferences%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.review.markUnhelpful",
+        "title": "%github.dardcor.command.unhelpfulReviewSuggestion%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.generate",
+        "title": "%github.dardcor.command.generateThis%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.fix",
+        "title": "%github.dardcor.command.fixThis%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.interactiveSession.feedback",
+        "title": "%github.dardcor.command.sendChatFeedback%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.debug.workbenchState",
+        "title": "%github.dardcor.command.logWorkbenchState%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.togglePowerSaveBlocker",
+        "title": "%github.dardcor.command.togglePowerSaveBlocker%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.showChatLogView",
+        "title": "%github.dardcor.command.showChatLogView%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.showOutputChannel",
+        "title": "%github.dardcor.command.showOutputChannel%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.showContextInspectorView",
+        "title": "%github.dardcor.command.showContextInspectorView%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.validateNesRename",
+        "title": "%github.dardcor.command.validateNesRename%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.resetVirtualToolGroups",
+        "title": "%github.dardcor.command.resetVirtualToolGroups%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.extensionState",
+        "title": "%github.dardcor.command.extensionState%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.chat.tools.memory.showMemories",
+        "title": "%github.dardcor.command.showMemories%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.tools.memory.clearMemories",
+        "title": "%github.dardcor.command.clearMemories%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.terminal.explainTerminalLastCommand",
+        "title": "%github.dardcor.command.explainTerminalLastCommand%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.git.generateCommitMessage",
+        "title": "%github.dardcor.git.generateCommitMessage%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.git.resolveMergeConflicts",
+        "title": "%github.dardcor.git.resolveMergeConflicts%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.devcontainer.generateDevContainerConfig",
+        "title": "%github.dardcor.devcontainer.generateDevContainerConfig%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.tests.fixTestFailure",
+        "title": "%github.dardcor.command.fixTestFailure%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.tests.fixTestFailure.fromInline",
+        "title": "%github.dardcor.command.fixTestFailure%",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.attachFile",
+        "title": "%github.dardcor.chat.attachFile%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.attachSelection",
+        "title": "%github.dardcor.chat.attachSelection%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.debug.collectDiagnostics",
+        "title": "%github.dardcor.command.collectDiagnostics%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.inlineEdit.clearCache",
+        "title": "%github.dardcor.command.inlineEdit.clearCache%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.inlineEdit.reportNotebookNESIssue",
+        "title": "%github.dardcor.command.inlineEdit.reportNotebookNESIssue%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.debug.generateSTest",
+        "title": "%github.dardcor.command.generateSTest%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.open.walkthrough",
+        "title": "%github.dardcor.command.openWalkthrough%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.debug.generateInlineEditTests",
+        "title": "Generate Inline Edit Tests",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.buildRemoteWorkspaceIndex",
+        "title": "%github.dardcor.command.buildRemoteWorkspaceIndex%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.deleteExternalIngestWorkspaceIndex",
+        "title": "%github.dardcor.command.deleteExternalIngestWorkspaceIndex%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.report",
+        "title": "Report Issue",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.clearTemporalContext",
+        "title": "Clear Temporal Context",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.search.markHelpful",
+        "title": "Helpful",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.search.markUnhelpful",
+        "title": "Unhelpful",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.search.feedback",
+        "title": "Feedback",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.showElements",
+        "title": "Show Rendered Elements",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.hideElements",
+        "title": "Hide Rendered Elements",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.showTools",
+        "title": "Show Tools",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.hideTools",
+        "title": "Hide Tools",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.showNesRequests",
+        "title": "Show NES Requests",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.hideNesRequests",
+        "title": "Hide NES Requests",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.showGhostRequests",
+        "title": "Show Ghost Requests",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.hideGhostRequests",
+        "title": "Hide Ghost Requests",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.showRawRequestBody",
+        "title": "Show Raw Request Body",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.exportLogItem",
+        "title": "Export as...",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.exportPromptArchive",
+        "title": "Export All as Archive...",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.exportPromptLogsAsJson",
+        "title": "Export All as JSON...",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.debug.exportAllPromptLogsAsJson",
+        "title": "Export All Prompt Logs as JSON...",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.otel.exportAgentTracesDB",
+        "title": "Export Agent Traces DB",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.otel.statusActive",
+        "title": "OpenTelemetry",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chronicle.reindex",
+        "title": "%github.dardcor.command.chronicle.reindex%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.nes.captureExpected.start",
+        "title": "Record Expected Edit (NES)",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.nes.captureExpected.confirm",
+        "title": "Confirm and Save Expected Edit Capture",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.nes.captureExpected.abort",
+        "title": "Cancel Expected Edit Capture",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.nes.captureExpected.submit",
+        "title": "Submit NES Captures",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.debug.collectWorkspaceIndexDiagnostics",
+        "title": "%github.dardcor.command.collectWorkspaceIndexDiagnostics%",
+        "category": "Developer"
+      },
+      {
+        "id": "github.dardcor.chat.mcp.setup.check",
+        "title": "MCP Check: is supported",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.mcp.setup.validatePackage",
+        "title": "MCP Check: validate package",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.mcp.setup.flow",
+        "title": "MCP Check: do prompts",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.generateAltText",
+        "title": "Generate/Refine Alt Text",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.notebook.enableFollowCellExecution",
+        "title": "Enable Follow Cell Execution from Chat",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.notebook.disableFollowCellExecution",
+        "title": "Disable Follow Cell Execution from Chat",
+        "category": ""
+      },
+      {
+        "id": "github.dardcor.chat.openSuggestionsPanel",
+        "title": "Open Completions Panel",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.toggleStatusMenu",
+        "title": "Open Status Menu",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.completions.disable",
+        "title": "Disable Inline Suggestions",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.completions.enable",
+        "title": "Enable Inline Suggestions",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.completions.toggle",
+        "title": "Toggle (Enable/Disable) Inline Suggestions",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.openModelPicker",
+        "title": "Change Completions Model",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.sessions.commit",
+        "title": "%github.dardcor.command.sessions.commit%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.sessions.commitAndSync",
+        "title": "%github.dardcor.command.sessions.commitAndSync%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.sessions.sync",
+        "title": "%github.dardcor.command.sessions.sync%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.sessions.discardChanges",
+        "title": "%github.dardcor.command.sessions.discardChanges%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.checkoutPullRequestReroute",
+        "title": "%github.dardcor.command.checkoutPullRequestReroute.title%",
+        "category": "GitHub Pull Request"
+      },
+      {
+        "id": "github.dardcor.sessions.refreshChanges",
+        "title": "%github.dardcor.command.sessions.refreshChanges%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.sessions.initializeRepository",
+        "title": "%github.dardcor.command.sessions.initializeRepository%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.claude.sessions.commit",
+        "title": "%github.dardcor.command.claude.sessions.commit%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.claude.sessions.commitAndSync",
+        "title": "%github.dardcor.command.claude.sessions.commitAndSync%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.claude.sessions.sync",
+        "title": "%github.dardcor.command.claude.sessions.sync%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.claude.sessions.initializeRepository",
+        "title": "%github.dardcor.command.claude.sessions.initializeRepository%",
+        "category": "Dardcor"
+      },
+      {
+        "id": "github.dardcor.chat.rerunWithDardcorDebug",
+        "title": "%github.dardcor.command.rerunWithDardcorDebug%",
+        "category": "Chat"
+      },
+      {
+        "id": "github.dardcor.chat.startDardcorDebugCommand",
+        "title": "Start Dardcor Debug Command",
+        "category": ""
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "dardcor_searchCodebase",
+        "displayName": "%dardcor.tools.searchCodebase.name%",
+        "tags": [
+          "codesearch",
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "execution_subagent",
+        "displayName": "%dardcor.tools.executionSubagent.name%",
+        "tags": []
+      },
+      {
+        "name": "search_subagent",
+        "displayName": "%dardcor.tools.searchSubagent.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "explore_subagent",
+        "displayName": "%dardcor.tools.searchSubagent.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "skill",
+        "displayName": "%dardcor.tools.skill.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_searchWorkspaceSymbols",
+        "displayName": "%dardcor.tools.searchWorkspaceSymbols.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_getVSCodeAPI",
+        "displayName": "%dardcor.tools.getVSCodeAPI.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_findFiles",
+        "displayName": "%dardcor.tools.findFiles.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_findTextInFiles",
+        "displayName": "%dardcor.tools.findTextInFiles.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_applyPatch",
+        "displayName": "%dardcor.tools.applyPatch.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_readFile",
+        "displayName": "%dardcor.tools.readFile.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_viewImage",
+        "displayName": "%dardcor.tools.viewImage.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_listDirectory",
+        "displayName": "%dardcor.tools.listDirectory.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_getErrors",
+        "displayName": "%dardcor.tools.getErrors.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_readProjectStructure",
+        "displayName": "%dardcor.tools.readProjectStructure.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_getChangedFiles",
+        "displayName": "%dardcor.tools.getChangedFiles.name%",
+        "tags": [
+          "vscode_codesearch"
+        ]
+      },
+      {
+        "name": "dardcor_createNewWorkspace",
+        "displayName": "%github.dardcor.tools.createNewWorkspace.name%",
+        "tags": [
+          "enable_other_tool_install_extension"
+        ]
+      },
+      {
+        "name": "dardcor_installExtension",
+        "displayName": "Install Extension in VS Code",
+        "tags": []
+      },
+      {
+        "name": "dardcor_runVscodeCommand",
+        "displayName": "Run VS Code Command",
+        "tags": []
+      },
+      {
+        "name": "dardcor_createNewJupyterNotebook",
+        "displayName": "Create New Jupyter Notebook",
+        "tags": []
+      },
+      {
+        "name": "dardcor_insertEdit",
+        "displayName": "%dardcor.tools.insertEdit.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_createFile",
+        "displayName": "%dardcor.tools.createFile.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_createDirectory",
+        "displayName": "%dardcor.tools.createDirectory.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_replaceString",
+        "displayName": "%dardcor.tools.replaceString.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_multiReplaceString",
+        "displayName": "%dardcor.tools.multiReplaceString.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_editNotebook",
+        "displayName": "%dardcor.tools.editNotebook.name%",
+        "tags": [
+          "enable_other_tool_dardcor_getNotebookSummary"
+        ]
+      },
+      {
+        "name": "dardcor_runNotebookCell",
+        "displayName": "%dardcor.tools.runNotebookCell.name%",
+        "tags": [
+          "enable_other_tool_dardcor_getNotebookSummary"
+        ]
+      },
+      {
+        "name": "dardcor_getNotebookSummary",
+        "displayName": "Get the structure of a notebook",
+        "tags": []
+      },
+      {
+        "name": "dardcor_readNotebookCellOutput",
+        "displayName": "%dardcor.tools.getNotebookCellOutput.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_fetchWebPage",
+        "displayName": "%dardcor.tools.fetchWebPage.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_findTestFiles",
+        "displayName": "%dardcor.tools.findTestFiles.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_githubRepo",
+        "displayName": "%github.dardcor.tools.githubRepo.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_githubTextSearch",
+        "displayName": "%github.dardcor.tools.githubTextSearch.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_switchAgent",
+        "displayName": "%dardcor.tools.switchAgent.name%",
+        "tags": []
+      },
+      {
+        "name": "dardcor_memory",
+        "displayName": "Memory",
+        "tags": []
+      },
+      {
+        "name": "dardcor_resolveMemoryFileUri",
+        "displayName": "Resolve Memory File URI",
+        "tags": []
+      },
+      {
+        "name": "dardcor_editFiles",
+        "displayName": "Edit Files",
+        "tags": []
+      },
+      {
+        "name": "dardcor_sessionStoreSql",
+        "displayName": "Session Store SQL",
+        "tags": []
+      },
+      {
+        "name": "dardcor_semanticAstMutator",
+        "displayName": "Semantic AST Mutator",
+        "tags": []
+      },
+      {
+        "name": "dardcor_timeTravelDebugger",
+        "displayName": "Neuro-Trace Time-Travel Debugger",
+        "tags": []
+      },
+      {
+        "name": "dardcor_shadowWorktree",
+        "displayName": "Quantum Speculative Shadow Worktree",
+        "tags": []
+      },
+      {
+        "name": "dardcor_reverseDependencyXRay",
+        "displayName": "Reverse Dependency X-Ray",
+        "tags": []
+      },
+      {
+        "name": "dardcor_visualPerceptualAuditor",
+        "displayName": "Visual Perceptual Auditor",
+        "tags": []
+      },
+      {
+        "name": "dardcor_swarmConsensusMesh",
+        "displayName": "Swarm Consensus Mesh",
+        "tags": []
+      },
+      {
+        "name": "dardcor_securitySynthesizer",
+        "displayName": "Architectural Security Synthesizer",
+        "tags": []
+      },
+      {
+        "name": "dardcor_omniscientRuntimeSentinel",
+        "displayName": "Omniscient Runtime Sentinel",
+        "tags": []
+      },
+      {
+        "name": "dardcor_lsp",
+        "displayName": "Dardcor Language Server Protocol",
+        "tags": []
+      },
+      {
+        "name": "dardcor_contextMentions",
+        "displayName": "Dardcor Context Mentions Resolver",
+        "tags": []
+      },
+      {
+        "name": "dardcor_oscTerminal",
+        "displayName": "Dardcor OSC 633 Terminal Stream Runner",
+        "tags": []
+      },
+      {
+        "name": "dardcor_fileContextTracker",
+        "displayName": "Dardcor Active File Stale Guard",
+        "tags": []
+      },
+      {
+        "name": "dardcor_askQuestion",
+        "displayName": "Dardcor Interactive Clarification Question",
+        "tags": []
+      },
+      {
+        "name": "dardcor_codeMode",
+        "displayName": "Dardcor CodeMode Batch Orchestrator",
+        "tags": []
+      },
+      {
+        "name": "dardcor_shadowSnapshot",
+        "displayName": "Dardcor Shadow Snapshot Checkpoint",
+        "tags": []
+      },
+      {
+        "name": "dardcor_liveBrowser",
+        "displayName": "Dardcor Live Browser Visual Perception",
+        "tags": []
+      },
+      {
+        "name": "dardcor_universalRules",
+        "displayName": "Dardcor Universal Rules Ingestor",
+        "tags": []
+      },
+      {
+        "name": "dardcor_todowrite",
+        "displayName": "Dardcor Todo Write",
+        "tags": [
+          "vscode_todo"
+        ]
+      }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "dardcor",
+        "displayName": "Dardcor Code"
+      },
+      {
+        "vendor": "claude-code",
+        "displayName": "Claude Code",
+        "when": "false"
+      },
+      {
+        "vendor": "anthropic",
+        "displayName": "Anthropic",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for Anthropic",
+              "title": "API Key"
+            }
+          },
+          "required": [
+            "apiKey"
+          ]
+        }
+      },
+      {
+        "vendor": "xai",
+        "displayName": "xAI",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for xAI",
+              "title": "API Key"
+            }
+          },
+          "required": [
+            "apiKey"
+          ]
+        }
+      },
+      {
+        "vendor": "gemini",
+        "displayName": "Google",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for Google Gemini",
+              "title": "API Key"
+            }
+          },
+          "required": [
+            "apiKey"
+          ]
+        }
+      },
+      {
+        "vendor": "openrouter",
+        "displayName": "OpenRouter",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for OpenRouter",
+              "title": "API Key"
+            }
+          },
+          "required": [
+            "apiKey"
+          ]
+        }
+      },
+      {
+        "vendor": "openai",
+        "displayName": "OpenAI",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for OpenAI",
+              "title": "API Key"
+            },
+            "zeroDataRetentionEnabled": {
+              "type": "boolean",
+              "default": false,
+              "markdownDescription": "Whether Zero Data Retention (ZDR) is enabled for this provider group. When `true`, OpenAI Responses requests from this group do not send `previous_response_id`."
+            }
+          },
+          "required": [
+            "apiKey"
+          ]
+        }
+      },
+      {
+        "vendor": "ollama",
+        "displayName": "Ollama (Deprecated)",
+        "deprecation": {
+          "link": "vscode:extension/Ollama.ollama"
+        },
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "The endpoint URL for the Ollama server",
+              "default": "http://localhost:11434",
+              "title": "URL"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      },
+      {
+        "vendor": "customoai",
+        "when": "productQualityType != 'stable'",
+        "displayName": "OpenAI Compatible (Deprecated)",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for the models",
+              "title": "API Key",
+              "markdownDeprecationMessage": "**Deprecated.** Use the `customendpoint` provider (\"Custom Endpoint\") instead. It supports the Chat Completions API, the Responses API, and the Messages API — selectable per model via the `apiType` property."
+            },
+            "models": {
+              "type": "array",
+              "markdownDeprecationMessage": "**Deprecated.** Use the `customendpoint` provider (\"Custom Endpoint\") instead. It supports the Chat Completions API, the Responses API, and the Messages API — selectable per model via the `apiType` property.",
+              "defaultSnippets": [
+                {
+                  "label": "New Model",
+                  "description": "Add a new custom model configuration",
+                  "body": [
+                    {
+                      "id": "$1",
+                      "name": "$2",
+                      "url": "$3",
+                      "toolCalling": "^${4|true,false|}",
+                      "vision": "^${5|true,false|}",
+                      "maxInputTokens": "^${6:128000}",
+                      "maxOutputTokens": "^${7:16000}"
+                    }
+                  ]
+                }
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Unique identifier for the model"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Display name of the custom OpenAI model"
+                  },
+                  "url": {
+                    "type": "string",
+                    "markdownDescription": "URL endpoint for the custom OpenAI-compatible model.\n\n**Important:** Base URLs default to Chat Completions API. Explicit API paths including `/responses` or `/chat/completions` are respected."
+                  },
+                  "toolCalling": {
+                    "type": "boolean",
+                    "description": "Whether the model supports tool calling"
+                  },
+                  "vision": {
+                    "type": "boolean",
+                    "description": "Whether the model supports vision capabilities"
+                  },
+                  "maxInputTokens": {
+                    "type": "number",
+                    "markdownDescription": "Maximum number of input (prompt) tokens supported by the model. Optional when `contextWindow` is set, in which case it is derived as `contextWindow - maxOutputTokens`."
+                  },
+                  "maxOutputTokens": {
+                    "type": "number",
+                    "description": "Maximum number of output tokens supported by the model"
+                  },
+                  "contextWindow": {
+                    "type": "number",
+                    "markdownDescription": "The model's full context window (input + output) in tokens, e.g. `1000000` for a 1M model. When set it is the source of truth for the context window and `maxInputTokens` can be omitted. Otherwise the window is derived as `maxInputTokens + maxOutputTokens`."
+                  },
+                  "editTools": {
+                    "type": "array",
+                    "description": "List of edit tools supported by the model. If this is not configured, the editor will try multiple edit tools and pick the best one.\n\n- 'find-replace': Find and replace text in a document.\n- 'multi-find-replace': Find and replace text in a document.\n- 'apply-patch': A file-oriented diff format used by some OpenAI models\n- 'code-rewrite': A general but slower editing tool that allows the model to rewrite and code snippet and provide only the replacement to the editor.",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "find-replace",
+                        "multi-find-replace",
+                        "apply-patch",
+                        "code-rewrite"
+                      ]
+                    }
+                  },
+                  "thinking": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether the model supports thinking capabilities"
+                  },
+                  "streaming": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether the model supports streaming responses. Defaults to true."
+                  },
+                  "zeroDataRetentionEnabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Whether Zero Data Retention (ZDR) is enabled for this endpoint. When `true`, `previous_response_id` will not be sent in requests via Responses API."
+                  },
+                  "supportsReasoningEffort": {
+                    "type": "array",
+                    "markdownDescription": "Reasoning effort levels the model accepts (e.g. `[\"low\", \"medium\", \"high\"]`). When set, a `Thinking Effort` picker is shown in the model picker and the chosen value is forwarded to the model. Levels supported by mainstream OpenAI-compatible servers are `minimal`, `low`, `medium`, `high`.",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "reasoningEffortFormat": {
+                    "type": "string",
+                    "enum": [
+                      "chat-completions",
+                      "responses",
+                      "messages"
+                    ],
+                    "markdownDescription": "Body shape used to forward the reasoning effort to the model. `chat-completions` sends a top-level `reasoning_effort` string. `responses` sends a nested `reasoning.effort` object. `messages` sends the Anthropic Messages `output_config.effort` field. When unset the format follows the URL: `/responses` → nested, `/messages` → `output_config.effort`, otherwise top-level."
+                  },
+                  "requestHeaders": {
+                    "type": "object",
+                    "description": "Additional HTTP headers to include with requests to this model. These reserved headers are not allowed and ignored if present: forbidden request headers (https://developer.mozilla.org/en-US/docs/Glossary/Forbidden_request_header), forwarding headers ('forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'), and others ('api-key', 'authorization', 'content-type', 'openai-intent', 'x-github-api-version', 'x-initiator', 'x-interaction-id', 'x-interaction-type', 'x-onbehalf-extension-id', 'x-request-id', 'x-vscode-user-agent-library-version'). Pattern-based forbidden headers ('proxy-*', 'sec-*', 'x-http-method*' with forbidden methods) are also blocked.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "url",
+                  "toolCalling",
+                  "vision",
+                  "maxOutputTokens"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "maxInputTokens"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "contextWindow"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "vendor": "customendpoint",
+        "displayName": "Custom Endpoint",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "minLength": 1,
+              "description": "API key for the models",
+              "title": "API Key"
+            },
+            "apiType": {
+              "type": "string",
+              "enum": [
+                "chat-completions",
+                "responses",
+                "messages"
+              ],
+              "enumItemLabels": [
+                "Chat Completions",
+                "Responses",
+                "Messages"
+              ],
+              "enumDescriptions": [
+                "Chat Completions API",
+                "Responses API",
+                "Messages API"
+              ],
+              "default": "chat-completions",
+              "title": "API Type",
+              "markdownDescription": "Default request/response format for models in this group. Individual models can override this with their own `apiType` property; when both are unset the type is inferred from the URL path."
+            },
+            "models": {
+              "type": "array",
+              "defaultSnippets": [
+                {
+                  "label": "New Model",
+                  "description": "Add a new custom model configuration",
+                  "body": [
+                    {
+                      "id": "$1",
+                      "name": "$2",
+                      "url": "$3",
+                      "toolCalling": "^${4|true,false|}",
+                      "vision": "^${5|true,false|}",
+                      "maxInputTokens": "^${6:128000}",
+                      "maxOutputTokens": "^${7:16000}"
+                    }
+                  ]
+                }
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Unique identifier for the model"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Display name of the model"
+                  },
+                  "url": {
+                    "type": "string",
+                    "pattern": "^https?://.+",
+                    "patternErrorMessage": "URL must start with http:// or https://",
+                    "markdownDescription": "URL endpoint for the model.\n\n**Important:** Base URLs default to Chat Completions API. Explicit API paths are respected: `/chat/completions`, `/responses`, and `/v1/messages` (Anthropic-compatible). Use the `apiType` property to override the request/response format independently of the URL."
+                  },
+                  "apiType": {
+                    "type": "string",
+                    "enum": [
+                      "chat-completions",
+                      "responses",
+                      "messages"
+                    ],
+                    "enumItemLabels": [
+                      "Chat Completions",
+                      "Responses",
+                      "Messages"
+                    ],
+                    "enumDescriptions": [
+                      "Chat Completions API",
+                      "Responses API",
+                      "Messages API"
+                    ],
+                    "title": "API Type",
+                    "markdownDescription": "Request/response format used to talk to this endpoint:\n- `chat-completions`: Chat Completions API (default).\n- `responses`: Responses API.\n- `messages`: Messages API.\n\nWhen omitted, falls back to the group-level `apiType`, then to the URL path."
+                  },
+                  "toolCalling": {
+                    "type": "boolean",
+                    "description": "Whether the model supports tool calling"
+                  },
+                  "vision": {
+                    "type": "boolean",
+                    "description": "Whether the model supports vision capabilities"
+                  },
+                  "maxInputTokens": {
+                    "type": "number",
+                    "markdownDescription": "Maximum number of input (prompt) tokens supported by the model. Optional when `contextWindow` is set, in which case it is derived as `contextWindow - maxOutputTokens`."
+                  },
+                  "maxOutputTokens": {
+                    "type": "number",
+                    "description": "Maximum number of output tokens supported by the model"
+                  },
+                  "contextWindow": {
+                    "type": "number",
+                    "markdownDescription": "The model's full context window (input + output) in tokens, e.g. `1000000` for a 1M model. When set it is the source of truth for the context window and `maxInputTokens` can be omitted. Otherwise the window is derived as `maxInputTokens + maxOutputTokens`."
+                  },
+                  "editTools": {
+                    "type": "array",
+                    "description": "List of edit tools supported by the model. If this is not configured, the editor will try multiple edit tools and pick the best one.\n\n- 'find-replace': Find and replace text in a document.\n- 'multi-find-replace': Find and replace text in a document.\n- 'apply-patch': A file-oriented diff format used by some OpenAI models\n- 'code-rewrite': A general but slower editing tool that allows the model to rewrite and code snippet and provide only the replacement to the editor.",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "find-replace",
+                        "multi-find-replace",
+                        "apply-patch",
+                        "code-rewrite"
+                      ]
+                    }
+                  },
+                  "thinking": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether the model supports thinking capabilities"
+                  },
+                  "streaming": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether the model supports streaming responses. Defaults to true."
+                  },
+                  "zeroDataRetentionEnabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Whether Zero Data Retention (ZDR) is enabled for this endpoint. When `true`, `previous_response_id` will not be sent in requests via Responses API."
+                  },
+                  "supportsReasoningEffort": {
+                    "type": "array",
+                    "markdownDescription": "Reasoning effort levels the model accepts (e.g. `[\"low\", \"medium\", \"high\"]`). When set, a `Thinking Effort` picker is shown in the model picker and the chosen value is forwarded to the model. Levels supported by mainstream OpenAI-compatible servers are `minimal`, `low`, `medium`, `high`.",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "reasoningEffortFormat": {
+                    "type": "string",
+                    "enum": [
+                      "chat-completions",
+                      "responses",
+                      "messages"
+                    ],
+                    "markdownDescription": "Body shape used to forward the reasoning effort to the model. `chat-completions` sends a top-level `reasoning_effort` string. `responses` sends a nested `reasoning.effort` object. `messages` sends the Anthropic Messages `output_config.effort` field. When unset the format follows the URL: `/responses` → nested, `/messages` → `output_config.effort`, otherwise top-level."
+                  },
+                  "requestHeaders": {
+                    "type": "object",
+                    "description": "Additional HTTP headers to include with requests to this model. These reserved headers are not allowed and ignored if present: forbidden request headers (https://developer.mozilla.org/en-US/docs/Glossary/Forbidden_request_header), forwarding headers ('forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'), and others ('api-key', 'authorization', 'content-type', 'openai-intent', 'x-github-api-version', 'x-initiator', 'x-interaction-id', 'x-interaction-type', 'x-onbehalf-extension-id', 'x-request-id', 'x-vscode-user-agent-library-version'). Pattern-based forbidden headers ('proxy-*', 'sec-*', 'x-http-method*' with forbidden methods) are also blocked.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "modelOptions": {
+                    "type": "object",
+                    "markdownDescription": "Sampling parameters to send with requests to this model. These override Dardcor's defaults but are overridden by explicit per-request values. Set a property to `null` to omit it and use the model server's default.",
+                    "properties": {
+                      "temperature": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "markdownDescription": "Sampling temperature. Set to `null` to omit the parameter."
+                      },
+                      "top_p": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "maximum": 1,
+                        "markdownDescription": "Nucleus sampling probability. Set to `null` to omit the parameter."
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "url",
+                  "toolCalling",
+                  "vision",
+                  "maxOutputTokens"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "maxInputTokens"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "contextWindow"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "vendor": "azure",
+        "displayName": "Azure",
+        "configuration": {
+          "type": "object",
+          "properties": {
+            "apiKey": {
+              "type": "string",
+              "secret": true,
+              "description": "API key for the models. If not set then Entra ID (Azure AD) authentication with your Microsoft account credentials will be used.",
+              "title": "API Key"
+            },
+            "models": {
+              "type": "array",
+              "defaultSnippets": [
+                {
+                  "label": "New Model",
+                  "description": "Add a new custom model configuration",
+                  "body": [
+                    {
+                      "id": "$1",
+                      "name": "$2",
+                      "url": "$3",
+                      "toolCalling": "^${4|true,false|}",
+                      "vision": "^${5|true,false|}",
+                      "maxInputTokens": "^${6:128000}",
+                      "maxOutputTokens": "^${7:16000}"
+                    }
+                  ]
+                }
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Unique identifier for the model"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Display name of the custom OpenAI model"
+                  },
+                  "url": {
+                    "type": "string",
+                    "markdownDescription": "URL endpoint for the custom OpenAI-compatible model.\n\n**Important:** Base URLs default to Chat Completions API. Explicit API paths including `/responses` or `/chat/completions` are respected."
+                  },
+                  "toolCalling": {
+                    "type": "boolean",
+                    "description": "Whether the model supports tool calling"
+                  },
+                  "vision": {
+                    "type": "boolean",
+                    "description": "Whether the model supports vision capabilities"
+                  },
+                  "maxInputTokens": {
+                    "type": "number",
+                    "markdownDescription": "Maximum number of input (prompt) tokens supported by the model. Optional when `contextWindow` is set, in which case it is derived as `contextWindow - maxOutputTokens`."
+                  },
+                  "maxOutputTokens": {
+                    "type": "number",
+                    "description": "Maximum number of output tokens supported by the model"
+                  },
+                  "contextWindow": {
+                    "type": "number",
+                    "markdownDescription": "The model's full context window (input + output) in tokens, e.g. `1000000` for a 1M model. When set it is the source of truth for the context window and `maxInputTokens` can be omitted. Otherwise the window is derived as `maxInputTokens + maxOutputTokens`."
+                  },
+                  "thinking": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether the model supports thinking capabilities"
+                  },
+                  "streaming": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether the model supports streaming responses. Defaults to true."
+                  },
+                  "zeroDataRetentionEnabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Whether Zero Data Retention (ZDR) is enabled for this endpoint. When `true`, `previous_response_id` will not be sent in requests via Responses API."
+                  },
+                  "supportsReasoningEffort": {
+                    "type": "array",
+                    "markdownDescription": "Reasoning effort levels the model accepts (e.g. `[\"low\", \"medium\", \"high\"]`). When set, a `Thinking Effort` picker is shown in the model picker and the chosen value is forwarded to the model. Levels supported by mainstream OpenAI-compatible servers are `minimal`, `low`, `medium`, `high`.",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "reasoningEffortFormat": {
+                    "type": "string",
+                    "enum": [
+                      "chat-completions",
+                      "responses",
+                      "messages"
+                    ],
+                    "markdownDescription": "Body shape used to forward the reasoning effort to the model. `chat-completions` sends a top-level `reasoning_effort` string. `responses` sends a nested `reasoning.effort` object. `messages` sends the Anthropic Messages `output_config.effort` field. When unset the format follows the URL: `/responses` → nested, `/messages` → `output_config.effort`, otherwise top-level."
+                  },
+                  "requestHeaders": {
+                    "type": "object",
+                    "description": "Additional HTTP headers to include with requests to this model. These reserved headers are not allowed and ignored if present: forbidden request headers (https://developer.mozilla.org/en-US/docs/Glossary/Forbidden_request_header), forwarding headers ('forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'), and others ('api-key', 'authorization', 'content-type', 'openai-intent', 'x-github-api-version', 'x-initiator', 'x-interaction-id', 'x-interaction-type', 'x-onbehalf-extension-id', 'x-request-id', 'x-vscode-user-agent-library-version'). Pattern-based forbidden headers ('proxy-*', 'sec-*', 'x-http-method*' with forbidden methods) are also blocked.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "url",
+                  "toolCalling",
+                  "vision",
+                  "maxOutputTokens"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "maxInputTokens"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "contextWindow"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "github.dardcor.default",
+        "name": "dardcor",
+        "commands": [
+          "explain",
+          "review",
+          "tests",
+          "fix",
+          "new",
+          "newNotebook",
+          "semanticSearch",
+          "setupTests"
+        ]
+      },
+      {
+        "id": "github.dardcor.editingSession",
+        "name": "dardcor",
+        "commands": []
+      },
+      {
+        "id": "github.dardcor.editingSessionEditor",
+        "name": "dardcor",
+        "commands": []
+      },
+      {
+        "id": "github.dardcor.editsAgent",
+        "name": "agent",
+        "commands": [
+          "error",
+          "compact",
+          "explain",
+          "review",
+          "tests",
+          "fix",
+          "new",
+          "newNotebook",
+          "semanticSearch",
+          "setupTests"
+        ]
+      },
+      {
+        "id": "github.dardcor.notebook",
+        "name": "dardcor",
+        "commands": [
+          "fix",
+          "explain"
+        ]
+      },
+      {
+        "id": "github.dardcor.notebookEditorAgent",
+        "name": "dardcor",
+        "commands": [
+          "fix",
+          "explain"
+        ]
+      },
+      {
+        "id": "github.dardcor.dardcor-code",
+        "name": "dardcor-code",
+        "commands": [
+          "search"
+        ]
+      },
+      {
+        "id": "github.dardcor.terminal",
+        "name": "terminal",
+        "commands": [
+          "explain"
+        ]
+      },
+      {
+        "id": "github.dardcor.terminalPanel",
+        "name": "terminal",
+        "commands": [
+          "explain"
+        ]
+      }
+    ],
+    "chatSkills": [
+      {
+        "path": "./assets/prompts/skills/project-setup-info-local/SKILL.md",
+        "when": "!config.github.dardcor.chat.newWorkspace.useContext7",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/project-setup-info-context7/SKILL.md",
+        "when": "config.github.dardcor.chat.newWorkspace.useContext7",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/install-dardcor-extension/SKILL.md",
+        "when": "config.github.dardcor.chat.installExtensionSkill.enabled && config.github.dardcor.chat.newWorkspaceCreation.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/get-search-view-results/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/init/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/create-prompt/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/create-instructions/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/create-skill/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/create-agent/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/create-hook/SKILL.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/skills/chronicle/SKILL.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      }
+    ],
+    "chatPromptFiles": [
+      {
+        "path": "./assets/prompts/plan.prompt.md",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-standup.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-tips.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-cost-tips.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-improve.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-reindex.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      },
+      {
+        "path": "./assets/prompts/chronicle-search.prompt.md",
+        "when": "github.dardcor.sessionSearch.enabled",
+        "sessionTypes": [
+          "local"
+        ]
+      }
+    ],
+    "chatAgents": [],
+    "keybindingsCount": 3,
+    "menuScopes": {
+      "editor/title": 3,
+      "editor/title/context": 0,
+      "explorer/context": 0,
+      "editor/context": 3,
+      "chat/editor/inlineGutter": 2,
+      "chat/input/editing/sessionToolbar": 0,
+      "chat/contextUsage/actions": 1,
+      "chat/newSession": 0,
+      "testing/item/result": 1,
+      "testing/item/context": 1,
+      "commandPalette": 61,
+      "view/title": 5,
+      "view/item/context": 4,
+      "searchPanel/aiResults/commands": 3,
+      "comments/comment/title": 2,
+      "commentsView/commentThread/context": 3,
+      "comments/commentThread/additionalActions": 4,
+      "dardcor/reviewComment/additionalActions/applyAndNext": 2,
+      "dardcor/reviewComment/additionalActions/discardAndNext": 3,
+      "dardcor/reviewComment/additionalActions/discard": 2,
+      "comments/commentThread/title": 4,
+      "scm/title": 1,
+      "scm/sourceControl": 0,
+      "scm/resourceGroup/context": 2,
+      "scm/resourceState/context": 3,
+      "scm/inputBox": 1,
+      "testing/message/context": 1,
+      "issue/reporter": 1,
+      "github.dardcor.chat.debug.filter": 8,
+      "notebook/toolbar": 2,
+      "editor/content": 1,
+      "multiDiffEditor/content": 0,
+      "chat/chatSessions": 1,
+      "chatSessions/item/context": 1,
+      "chat/multiDiff/context": 0,
+      "chat/customizations/create": 3
+    },
+    "configurationPropertiesCount": 173,
+    "configurationSections": [
+      {
+        "title": "Dardcor Chat",
+        "count": 29
+      },
+      {
+        "title": "",
+        "count": 6
+      },
+      {
+        "title": "",
+        "count": 54
+      },
+      {
+        "title": "",
+        "count": 84
+      }
+    ],
+    "viewsCount": 2,
+    "viewsContainersCount": 2
+  },
+  "workbench": {
+    "srcFilesCount": 9126,
+    "tsFilesCount": 7749,
+    "contribDirs": [
+      "accessibility",
+      "accessibilitySignals",
+      "agentsVoice",
+      "authentication",
+      "bracketPairColorizer2Telemetry",
+      "browserView",
+      "bulkEdit",
+      "callHierarchy",
+      "chat",
+      "codeActions",
+      "codeEditor",
+      "commands",
+      "comments",
+      "customEditor",
+      "debug",
+      "dropOrPasteInto",
+      "editSessions",
+      "editTelemetry",
+      "emergencyAlert",
+      "emmet",
+      "encryption",
+      "extensions",
+      "externalTerminal",
+      "externalUriOpener",
+      "files",
+      "folding",
+      "format",
+      "git",
+      "github",
+      "imageCarousel",
+      "inlayHints",
+      "inlineChat",
+      "inlineCompletions",
+      "interactive",
+      "issue",
+      "keybindings",
+      "keybindingsExport",
+      "languageDetection",
+      "languageStatus",
+      "limitIndicator",
+      "list",
+      "localHistory",
+      "localization",
+      "logs",
+      "markdown",
+      "markers",
+      "mcp",
+      "mergeEditor",
+      "meteredConnection",
+      "modernUI",
+      "multiDiffEditor",
+      "notebook",
+      "onboarding",
+      "opener",
+      "outline",
+      "output",
+      "performance",
+      "policyExport",
+      "preferences",
+      "processExplorer",
+      "quickaccess",
+      "relauncher",
+      "remote",
+      "remoteCodingAgents",
+      "remoteTunnel",
+      "replNotebook",
+      "sash",
+      "scm",
+      "scrollLocking",
+      "search",
+      "searchEditor",
+      "share",
+      "snippets",
+      "speech",
+      "splash",
+      "surveys",
+      "tags",
+      "tasks",
+      "telemetry",
+      "terminal",
+      "terminalContrib",
+      "testing",
+      "themes",
+      "timeline",
+      "typeHierarchy",
+      "update",
+      "url",
+      "userDataProfile",
+      "userDataSync",
+      "webview",
+      "webviewPanel",
+      "webviewView",
+      "welcomeBanner",
+      "welcomeGettingStarted",
+      "welcomeOnboarding",
+      "welcomeViews",
+      "welcomeWalkthrough",
+      "workspace",
+      "workspaces"
+    ],
+    "partDirs": [
+      "activitybar",
+      "auxiliarybar",
+      "banner",
+      "compositeBar.ts",
+      "compositeBarActions.ts",
+      "compositePart.ts",
+      "dialogs",
+      "editor",
+      "globalCompositeBar.ts",
+      "media",
+      "notifications",
+      "paneCompositeBar.ts",
+      "paneCompositePart.ts",
+      "paneCompositePartService.ts",
+      "panel",
+      "sidebar",
+      "statusbar",
+      "titlebar",
+      "views",
+      "visibleViewContainersTracker.ts"
+    ],
+    "builtinExtensions": [
+      "bat",
+      "clojure",
+      "coffeescript",
+      "configuration-editing",
+      "cpp",
+      "csharp",
+      "css-language-features",
+      "css",
+      "dardcor-api-tests",
+      "dardcor-test-resolver",
+      "dardcor",
+      "dart",
+      "debug-auto-launch",
+      "debug-server-ready",
+      "diff",
+      "docker",
+      "dotenv",
+      "emmet",
+      "extension-editing",
+      "fsharp",
+      "git-base",
+      "git",
+      "github",
+      "go",
+      "groovy",
+      "grunt",
+      "gulp",
+      "handlebars",
+      "hlsl",
+      "html-language-features",
+      "html",
+      "ini",
+      "ipynb",
+      "jake",
+      "java",
+      "javascript",
+      "json-language-features",
+      "json",
+      "julia",
+      "latex",
+      "less",
+      "log",
+      "lua",
+      "make",
+      "markdown-basics",
+      "markdown-language-features",
+      "markdown-math",
+      "media-preview",
+      "merge-conflict",
+      "mermaid-markdown-features",
+      "notebook-renderers",
+      "npm",
+      "objective-c",
+      "perl",
+      "php-language-features",
+      "php",
+      "powershell",
+      "prompt-basics",
+      "pug",
+      "python",
+      "r",
+      "razor",
+      "references-view",
+      "restructuredtext",
+      "ruby",
+      "rust",
+      "scss",
+      "search-result",
+      "shaderlab",
+      "shellscript",
+      "simple-browser",
+      "sql",
+      "swift",
+      "terminal-suggest",
+      "theme-abyss",
+      "theme-defaults",
+      "theme-kimbie-dark",
+      "theme-modern-icons",
+      "theme-monokai-dimmed",
+      "theme-monokai",
+      "theme-quietlight",
+      "theme-red",
+      "theme-seti",
+      "theme-solarized-dark",
+      "theme-solarized-light",
+      "theme-tomorrow-night-blue",
+      "tunnel-forwarding",
+      "types",
+      "typescript-basics",
+      "typescript-language-features",
+      "vb",
+      "xml",
+      "yaml"
+    ],
+    "themeJsonFiles": [
+      "extensions/theme-abyss/themes/abyss-color-theme.json",
+      "extensions/theme-defaults/themes/2026-dark.json",
+      "extensions/theme-defaults/themes/2026-light.json",
+      "extensions/theme-defaults/themes/dardcor_code_default.json",
+      "extensions/theme-defaults/themes/dark_dardcor.json",
+      "extensions/theme-defaults/themes/dark_modern.json",
+      "extensions/theme-defaults/themes/dark_plus.json",
+      "extensions/theme-defaults/themes/hc_black.json",
+      "extensions/theme-defaults/themes/hc_light.json",
+      "extensions/theme-defaults/themes/light_dardcor.json",
+      "extensions/theme-defaults/themes/light_modern.json",
+      "extensions/theme-defaults/themes/light_plus.json",
+      "extensions/theme-kimbie-dark/themes/kimbie-dark-color-theme.json",
+      "extensions/theme-monokai-dimmed/themes/dimmed-monokai-color-theme.json",
+      "extensions/theme-monokai/themes/monokai-color-theme.json",
+      "extensions/theme-quietlight/themes/quietlight-color-theme.json",
+      "extensions/theme-red/themes/Red-color-theme.json",
+      "extensions/theme-solarized-dark/themes/solarized-dark-color-theme.json",
+      "extensions/theme-solarized-light/themes/solarized-light-color-theme.json",
+      "extensions/theme-tomorrow-night-blue/themes/tomorrow-night-blue-color-theme.json"
+    ],
+    "registrations": {
+      "registerAction2": {
+        "files": 293,
+        "total": 1485
+      },
+      "appendMenuItem": {
+        "files": 108,
+        "total": 534
+      },
+      "registerKeybindingRule": {
+        "files": 15,
+        "total": 25
+      },
+      "registerConfiguration": {
+        "files": 113,
+        "total": 217
+      },
+      "registerColor": {
+        "files": 63,
+        "total": 930
+      }
+    },
+    "menuIdsCount": 257,
+    "hasMenubarControl": true
+  },
+  "router": {
+    "totalRouterFiles": 1324,
+    "apiRoutesCount": 177,
+    "apiRoutes": [
+      ".dardcor-router/src/app/api/auth/login/route.js",
+      ".dardcor-router/src/app/api/auth/logout/route.js",
+      ".dardcor-router/src/app/api/auth/oidc/callback/route.js",
+      ".dardcor-router/src/app/api/auth/oidc/start/route.js",
+      ".dardcor-router/src/app/api/auth/oidc/test/route.js",
+      ".dardcor-router/src/app/api/auth/reset-password/route.js",
+      ".dardcor-router/src/app/api/auth/saml/acs/route.js",
+      ".dardcor-router/src/app/api/auth/saml/metadata/route.js",
+      ".dardcor-router/src/app/api/auth/saml/start/route.js",
+      ".dardcor-router/src/app/api/auth/saml/test/route.js",
+      ".dardcor-router/src/app/api/auth/status/route.js",
+      ".dardcor-router/src/app/api/cli-tools/all-statuses/route.js",
+      ".dardcor-router/src/app/api/cli-tools/antigravity-mitm/alias/route.js",
+      ".dardcor-router/src/app/api/cli-tools/antigravity-mitm/route.js",
+      ".dardcor-router/src/app/api/cli-tools/claude-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/cline-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/codewhale-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/codex-profiles/route.js",
+      ".dardcor-router/src/app/api/cli-tools/codex-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/copilot-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/cowork-mcp-registry/route.js",
+      ".dardcor-router/src/app/api/cli-tools/cowork-mcp-tools/route.js",
+      ".dardcor-router/src/app/api/cli-tools/cowork-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/crush-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/deepseek-tui-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/devin-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/droid-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/forge-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/grok-build-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/hermes-profiles/route.js",
+      ".dardcor-router/src/app/api/cli-tools/hermes-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/jcode-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/kilo-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/omp-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/openclaw-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/opencode-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/pi-settings/route.js",
+      ".dardcor-router/src/app/api/cli-tools/smelt-settings/route.js",
+      ".dardcor-router/src/app/api/combos/[id]/route.js",
+      ".dardcor-router/src/app/api/combos/presets/route.js",
+      ".dardcor-router/src/app/api/combos/route.js",
+      ".dardcor-router/src/app/api/headroom/extras/route.js",
+      ".dardcor-router/src/app/api/headroom/proxy/[...path]/route.js",
+      ".dardcor-router/src/app/api/headroom/restart/route.js",
+      ".dardcor-router/src/app/api/headroom/start/route.js",
+      ".dardcor-router/src/app/api/headroom/status/route.js",
+      ".dardcor-router/src/app/api/headroom/stop/route.js",
+      ".dardcor-router/src/app/api/health/route.js",
+      ".dardcor-router/src/app/api/init/route.js",
+      ".dardcor-router/src/app/api/locale/route.js",
+      ".dardcor-router/src/app/api/mcp/[plugin]/message/route.js",
+      ".dardcor-router/src/app/api/mcp/[plugin]/sse/route.js",
+      ".dardcor-router/src/app/api/media-providers/tts/deepgram/voices/route.js",
+      ".dardcor-router/src/app/api/media-providers/tts/elevenlabs/voices/route.js",
+      ".dardcor-router/src/app/api/media-providers/tts/inworld/voices/route.js",
+      ".dardcor-router/src/app/api/media-providers/tts/minimax/voices/route.js",
+      ".dardcor-router/src/app/api/media-providers/tts/voices/route.js",
+      ".dardcor-router/src/app/api/models/alias/route.js",
+      ".dardcor-router/src/app/api/models/availability/route.js",
+      ".dardcor-router/src/app/api/models/catalog-sync/route.js",
+      ".dardcor-router/src/app/api/models/custom/route.js",
+      ".dardcor-router/src/app/api/models/disabled/route.js",
+      ".dardcor-router/src/app/api/models/route.js",
+      ".dardcor-router/src/app/api/models/test/route.js",
+      ".dardcor-router/src/app/api/oauth/[provider]/[action]/route.js",
+      ".dardcor-router/src/app/api/oauth/antigravity/auto-import/route.js",
+      ".dardcor-router/src/app/api/oauth/callback-relay/route.js",
+      ".dardcor-router/src/app/api/oauth/codex/bulk-import/route.js",
+      ".dardcor-router/src/app/api/oauth/codex/import-token/route.js",
+      ".dardcor-router/src/app/api/oauth/cursor/auto-import/route.js",
+      ".dardcor-router/src/app/api/oauth/cursor/import/route.js",
+      ".dardcor-router/src/app/api/oauth/gitlab/pat/route.js",
+      ".dardcor-router/src/app/api/oauth/grok-cli/bulk-import/route.js",
+      ".dardcor-router/src/app/api/oauth/iflow/cookie/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/api-key/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/auto-import/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/import-cli-proxy/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/import/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/social-authorize/route.js",
+      ".dardcor-router/src/app/api/oauth/kiro/social-exchange/route.js",
+      ".dardcor-router/src/app/api/oauth/xiaomi-mimo/api-key/route.js",
+      ".dardcor-router/src/app/api/oauth/xiaomi-mimo/auto-import/route.js",
+      ".dardcor-router/src/app/api/oauth/xiaomi-mimo/login/start/route.js",
+      ".dardcor-router/src/app/api/oauth/xiaomi-mimo/login/status/route.js",
+      ".dardcor-router/src/app/api/oauth/zed/auto-import/route.js",
+      ".dardcor-router/src/app/api/oauth/zed/import/route.js",
+      ".dardcor-router/src/app/api/pricing/route.js",
+      ".dardcor-router/src/app/api/provider-nodes/[id]/route.js",
+      ".dardcor-router/src/app/api/provider-nodes/route.js",
+      ".dardcor-router/src/app/api/provider-nodes/validate/route.js",
+      ".dardcor-router/src/app/api/providers/[id]/models/route.js",
+      ".dardcor-router/src/app/api/providers/[id]/overrides/route.js",
+      ".dardcor-router/src/app/api/providers/[id]/route.js",
+      ".dardcor-router/src/app/api/providers/[id]/test-models/route.js",
+      ".dardcor-router/src/app/api/providers/[id]/test/route.js",
+      ".dardcor-router/src/app/api/providers/client/route.js",
+      ".dardcor-router/src/app/api/providers/kilo/free-models/route.js",
+      ".dardcor-router/src/app/api/providers/route.js",
+      ".dardcor-router/src/app/api/providers/status/[providerId]/route.js",
+      ".dardcor-router/src/app/api/providers/status/route.js",
+      ".dardcor-router/src/app/api/providers/suggested-models/route.js",
+      ".dardcor-router/src/app/api/providers/test-batch/route.js",
+      ".dardcor-router/src/app/api/providers/validate/route.js",
+      ".dardcor-router/src/app/api/providers/web-login/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/[id]/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/[id]/test/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/cloudflare-deploy/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/deno-deploy/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/netlify-deploy/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/route.js",
+      ".dardcor-router/src/app/api/proxy-pools/vercel-deploy/route.js",
+      ".dardcor-router/src/app/api/pxpipe/health/route.js",
+      ".dardcor-router/src/app/api/pxpipe/install/route.js",
+      ".dardcor-router/src/app/api/pxpipe/logs/route.js",
+      ".dardcor-router/src/app/api/pxpipe/restart/route.js",
+      ".dardcor-router/src/app/api/pxpipe/start/route.js",
+      ".dardcor-router/src/app/api/pxpipe/stats/route.js",
+      ".dardcor-router/src/app/api/pxpipe/status/route.js",
+      ".dardcor-router/src/app/api/pxpipe/stop/route.js",
+      ".dardcor-router/src/app/api/settings/database/route.js",
+      ".dardcor-router/src/app/api/settings/proxy-test/route.js",
+      ".dardcor-router/src/app/api/settings/require-login/route.js",
+      ".dardcor-router/src/app/api/settings/route.js",
+      ".dardcor-router/src/app/api/shutdown/route.js",
+      ".dardcor-router/src/app/api/tags/route.js",
+      ".dardcor-router/src/app/api/test-env/route.js",
+      ".dardcor-router/src/app/api/translator/console-logs/route.js",
+      ".dardcor-router/src/app/api/translator/console-logs/stream/route.js",
+      ".dardcor-router/src/app/api/translator/load/route.js",
+      ".dardcor-router/src/app/api/translator/save/route.js",
+      ".dardcor-router/src/app/api/translator/send/route.js",
+      ".dardcor-router/src/app/api/translator/translate/route.js",
+      ".dardcor-router/src/app/api/tunnel/disable/route.js",
+      ".dardcor-router/src/app/api/tunnel/enable/route.js",
+      ".dardcor-router/src/app/api/tunnel/status/route.js",
+      ".dardcor-router/src/app/api/tunnel/tailscale-check/route.js",
+      ".dardcor-router/src/app/api/tunnel/tailscale-disable/route.js",
+      ".dardcor-router/src/app/api/tunnel/tailscale-enable/route.js",
+      ".dardcor-router/src/app/api/tunnel/tailscale-install/route.js",
+      ".dardcor-router/src/app/api/usage/[connectionId]/claude-reset/route.js",
+      ".dardcor-router/src/app/api/usage/[connectionId]/codex-reset-credits/route.js",
+      ".dardcor-router/src/app/api/usage/[connectionId]/route.js",
+      ".dardcor-router/src/app/api/usage/chart/route.js",
+      ".dardcor-router/src/app/api/usage/history/route.js",
+      ".dardcor-router/src/app/api/usage/logs/route.js",
+      ".dardcor-router/src/app/api/usage/providers/route.js",
+      ".dardcor-router/src/app/api/usage/request-details/route.js",
+      ".dardcor-router/src/app/api/usage/request-logs/route.js",
+      ".dardcor-router/src/app/api/usage/stats/route.js",
+      ".dardcor-router/src/app/api/usage/stream/route.js",
+      ".dardcor-router/src/app/api/v1/api/chat/route.js",
+      ".dardcor-router/src/app/api/v1/audio/speech/route.js",
+      ".dardcor-router/src/app/api/v1/audio/transcriptions/route.js",
+      ".dardcor-router/src/app/api/v1/audio/voices/route.js",
+      ".dardcor-router/src/app/api/v1/chat/completions/route.js",
+      ".dardcor-router/src/app/api/v1/embeddings/route.js",
+      ".dardcor-router/src/app/api/v1/images/generations/route.js",
+      ".dardcor-router/src/app/api/v1/messages/count_tokens/route.js",
+      ".dardcor-router/src/app/api/v1/messages/route.js",
+      ".dardcor-router/src/app/api/v1/models/[...model]/route.js",
+      ".dardcor-router/src/app/api/v1/models/info/route.js",
+      ".dardcor-router/src/app/api/v1/models/route.js",
+      ".dardcor-router/src/app/api/v1/responses/compact/route.js",
+      ".dardcor-router/src/app/api/v1/responses/route.js",
+      ".dardcor-router/src/app/api/v1/route.js",
+      ".dardcor-router/src/app/api/v1/search/route.js",
+      ".dardcor-router/src/app/api/v1/systemone/route.js",
+      ".dardcor-router/src/app/api/v1/videos/[id]/route.js",
+      ".dardcor-router/src/app/api/v1/videos/edits/route.js",
+      ".dardcor-router/src/app/api/v1/videos/extensions/route.js",
+      ".dardcor-router/src/app/api/v1/videos/generations/route.js",
+      ".dardcor-router/src/app/api/v1/web/fetch/route.js",
+      ".dardcor-router/src/app/api/v1beta/models/[...path]/route.js",
+      ".dardcor-router/src/app/api/v1beta/models/route.js",
+      ".dardcor-router/src/app/api/version/route.js",
+      ".dardcor-router/src/app/api/version/shutdown/route.js",
+      ".dardcor-router/src/app/api/version/update/route.js"
+    ],
+    "uiPagesCount": 30,
+    "uiPages": [
+      ".dardcor-router/src/app/(dashboard)/dashboard/basic-chat/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/cli-tools/[toolId]/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/cli-tools/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/combos/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/console-log/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/endpoint/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/media-providers/[kind]/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/media-providers/combo/[id]/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/media-providers/web/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/mitm/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/profile/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/providers/[id]/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/providers/new/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/providers/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/proxy-pools/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/pxpipe/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/quota/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/skills/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/token-saver/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/translator/page.js",
+      ".dardcor-router/src/app/(dashboard)/dashboard/usage/page.js",
+      ".dardcor-router/src/app/callback/page.js",
+      ".dardcor-router/src/app/dashboard/settings/pricing/page.js",
+      ".dardcor-router/src/app/docs/[...slug]/page.jsx",
+      ".dardcor-router/src/app/docs/page.jsx",
+      ".dardcor-router/src/app/landing/page.js",
+      ".dardcor-router/src/app/login/page.js",
+      ".dardcor-router/src/app/page.js"
+    ],
+    "executorsCount": 63,
+    "executors": [
+      ".dardcor-router/open-sse/executors/antigravity.js",
+      ".dardcor-router/open-sse/executors/azure.js",
+      ".dardcor-router/open-sse/executors/base.js",
+      ".dardcor-router/open-sse/executors/bedrock.js",
+      ".dardcor-router/open-sse/executors/browserExecutableCheck.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/adapter.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/attachments.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/browserSession.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/chatHttp.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/deltaV1.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/firstParty.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/imageGen.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/imageGenHttp.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/imageSniff.js",
+      ".dardcor-router/open-sse/executors/chatgpt-web/sentinel.js",
+      ".dardcor-router/open-sse/executors/chatgptWebTools.js",
+      ".dardcor-router/open-sse/executors/codebuddy-cn.js",
+      ".dardcor-router/open-sse/executors/codebuddy-intl.js",
+      ".dardcor-router/open-sse/executors/codex.js",
+      ".dardcor-router/open-sse/executors/commandcode.js",
+      ".dardcor-router/open-sse/executors/cursor.js",
+      ".dardcor-router/open-sse/executors/deepseek-web-done-terminator.js",
+      ".dardcor-router/open-sse/executors/deepseek-web.js",
+      ".dardcor-router/open-sse/executors/deepseek-web/pow.js",
+      ".dardcor-router/open-sse/executors/deepseek-web/stream-format.js",
+      ".dardcor-router/open-sse/executors/default.js",
+      ".dardcor-router/open-sse/executors/devin-cli.js",
+      ".dardcor-router/open-sse/executors/gemini-cli.js",
+      ".dardcor-router/open-sse/executors/gemini-web.js",
+      ".dardcor-router/open-sse/executors/gemini-web/browserLease.js",
+      ".dardcor-router/open-sse/executors/gemini-web/capabilities.js",
+      ".dardcor-router/open-sse/executors/gemini-web/domCapture.js",
+      ".dardcor-router/open-sse/executors/gemini-web/imageGen.js",
+      ".dardcor-router/open-sse/executors/gemini-web/modeSelection.js",
+      ".dardcor-router/open-sse/executors/github.js",
+      ".dardcor-router/open-sse/executors/grok-cli.js",
+      ".dardcor-router/open-sse/executors/grok-web-tools.js",
+      ".dardcor-router/open-sse/executors/grok-web.js",
+      ".dardcor-router/open-sse/executors/iflow.js",
+      ".dardcor-router/open-sse/executors/index.js",
+      ".dardcor-router/open-sse/executors/kimchi.js",
+      ".dardcor-router/open-sse/executors/kiro.js",
+      ".dardcor-router/open-sse/executors/mimo-free.js",
+      ".dardcor-router/open-sse/executors/minimax-code.js",
+      ".dardcor-router/open-sse/executors/muse-web.js",
+      ".dardcor-router/open-sse/executors/muse-web/dom.js",
+      ".dardcor-router/open-sse/executors/muse-web/prompt.js",
+      ".dardcor-router/open-sse/executors/muse-web/session.js",
+      ".dardcor-router/open-sse/executors/ollama-local.js",
+      ".dardcor-router/open-sse/executors/opencode-go.js",
+      ".dardcor-router/open-sse/executors/opencode-zen.js",
+      ".dardcor-router/open-sse/executors/opencode.js",
+      ".dardcor-router/open-sse/executors/perplexity-web.js",
+      ".dardcor-router/open-sse/executors/qoder.js",
+      ".dardcor-router/open-sse/executors/trae.js",
+      ".dardcor-router/open-sse/executors/uc-web.js",
+      ".dardcor-router/open-sse/executors/veoaifree-web.js",
+      ".dardcor-router/open-sse/executors/vertex.js",
+      ".dardcor-router/open-sse/executors/windsurf.js",
+      ".dardcor-router/open-sse/executors/xiaomi-mimo.js",
+      ".dardcor-router/open-sse/executors/xiaomi-tokenplan.js",
+      ".dardcor-router/open-sse/executors/zed.js"
+    ],
+    "translatorsCount": 53,
+    "translators": [
+      ".dardcor-router/open-sse/translator/concerns/chunk.js",
+      ".dardcor-router/open-sse/translator/concerns/claudeMessage.js",
+      ".dardcor-router/open-sse/translator/concerns/finishReason.js",
+      ".dardcor-router/open-sse/translator/concerns/image.js",
+      ".dardcor-router/open-sse/translator/concerns/json.js",
+      ".dardcor-router/open-sse/translator/concerns/kiroConversation.js",
+      ".dardcor-router/open-sse/translator/concerns/message.js",
+      ".dardcor-router/open-sse/translator/concerns/modality.js",
+      ".dardcor-router/open-sse/translator/concerns/paramSupport.js",
+      ".dardcor-router/open-sse/translator/concerns/prefetch.js",
+      ".dardcor-router/open-sse/translator/concerns/reasoning.js",
+      ".dardcor-router/open-sse/translator/concerns/thinking.js",
+      ".dardcor-router/open-sse/translator/concerns/thinkingUnified.js",
+      ".dardcor-router/open-sse/translator/concerns/toolCall.js",
+      ".dardcor-router/open-sse/translator/concerns/usage.js",
+      ".dardcor-router/open-sse/translator/deepseekWebToolBinding.js",
+      ".dardcor-router/open-sse/translator/deepseekWebTools.js",
+      ".dardcor-router/open-sse/translator/formats.js",
+      ".dardcor-router/open-sse/translator/formats/claude.js",
+      ".dardcor-router/open-sse/translator/formats/gemini.js",
+      ".dardcor-router/open-sse/translator/formats/maxTokens.js",
+      ".dardcor-router/open-sse/translator/formats/openai.js",
+      ".dardcor-router/open-sse/translator/formats/responsesApi.js",
+      ".dardcor-router/open-sse/translator/index.js",
+      ".dardcor-router/open-sse/translator/request/antigravity-to-openai.js",
+      ".dardcor-router/open-sse/translator/request/claude-to-kiro.js",
+      ".dardcor-router/open-sse/translator/request/claude-to-openai.js",
+      ".dardcor-router/open-sse/translator/request/gemini-to-openai.js",
+      ".dardcor-router/open-sse/translator/request/openai-responses.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-claude.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-commandcode.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-cursor.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-gemini.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-kiro.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-ollama.js",
+      ".dardcor-router/open-sse/translator/request/openai-to-vertex.js",
+      ".dardcor-router/open-sse/translator/response/claude-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/commandcode-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/cursor-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/gemini-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/kiro-to-claude.js",
+      ".dardcor-router/open-sse/translator/response/kiro-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/ollama-to-openai.js",
+      ".dardcor-router/open-sse/translator/response/openai-responses.js",
+      ".dardcor-router/open-sse/translator/response/openai-to-antigravity.js",
+      ".dardcor-router/open-sse/translator/response/openai-to-claude.js",
+      ".dardcor-router/open-sse/translator/schema/blocks.js",
+      ".dardcor-router/open-sse/translator/schema/defaults.js",
+      ".dardcor-router/open-sse/translator/schema/finishReasons.js",
+      ".dardcor-router/open-sse/translator/schema/index.js",
+      ".dardcor-router/open-sse/translator/schema/roles.js",
+      ".dardcor-router/open-sse/translator/schema/streamEvents.js",
+      ".dardcor-router/open-sse/translator/webTools.js"
+    ],
+    "providerKeysCount": 148,
+    "providerKeys": [
+      "agnes",
+      "alicode-intl",
+      "alicode",
+      "alims-intl",
+      "alitp-intl",
+      "anthropic",
+      "antigravity",
+      "api-airforce",
+      "assemblyai",
+      "atria",
+      "aws-polly",
+      "azure",
+      "bai",
+      "baidu",
+      "bazaarlink",
+      "bedrock-xai",
+      "bedrock",
+      "black-forest-labs",
+      "blackbox",
+      "bluesminds",
+      "brave-search",
+      "byteplus",
+      "cartesia",
+      "cerebras",
+      "chatgpt-web",
+      "chutes",
+      "claude",
+      "cline",
+      "clinepass",
+      "cloudflare-ai",
+      "codebuddy-cn",
+      "codebuddy-intl",
+      "codex",
+      "cohere",
+      "comfyui",
+      "commandcode",
+      "coqui",
+      "cursor",
+      "dahl",
+      "deepgram",
+      "deepseek-web",
+      "deepseek",
+      "devin-cli",
+      "edge-tts",
+      "elevenlabs",
+      "exa",
+      "fal-ai",
+      "featherless",
+      "firecrawl",
+      "fireworks",
+      "fish-audio",
+      "gemini-cli",
+      "gemini-web",
+      "gemini",
+      "github",
+      "gitlab",
+      "glm-cn",
+      "glm",
+      "google-pse",
+      "google-tts",
+      "grok-cli",
+      "grok-web",
+      "groq",
+      "huggingface",
+      "hyperbolic",
+      "iflow",
+      "inworld",
+      "jina-ai",
+      "jina-reader",
+      "kilo-gateway",
+      "kilocode",
+      "kimchi",
+      "kimi",
+      "kiro",
+      "linkup",
+      "llm7",
+      "local-device",
+      "mimo-free",
+      "minimax-cn",
+      "minimax-code-global",
+      "minimax-code",
+      "minimax",
+      "mistral",
+      "mmf",
+      "morph",
+      "muse-web",
+      "muse",
+      "nace",
+      "nanobanana",
+      "nebius",
+      "nous",
+      "nvidia",
+      "ollama-local",
+      "ollama-search",
+      "ollama",
+      "openai",
+      "opencode-go",
+      "opencode-zen",
+      "opencode",
+      "openrouter",
+      "perplexity-agent",
+      "perplexity-web",
+      "perplexity",
+      "playht",
+      "poolside",
+      "qoder-cn",
+      "qoder",
+      "recraft",
+      "runcrate",
+      "runwayml",
+      "sambanova",
+      "sdwebui",
+      "searchapi",
+      "searxng",
+      "selfhosted-embedding",
+      "selfhosted-stt",
+      "selfhosted-tts",
+      "sensenova-intl",
+      "sensenova",
+      "serper",
+      "siliconflow",
+      "stability-ai",
+      "synthetic",
+      "tavily",
+      "tencent",
+      "tinyfish",
+      "together",
+      "tokenharbor",
+      "tokenrouter",
+      "topaz",
+      "tortoise",
+      "trae",
+      "uc-web",
+      "v1m",
+      "venice",
+      "veoaifree-web",
+      "vercel-ai-gateway",
+      "vertex-partner",
+      "vertex",
+      "volcengine-ark",
+      "voyage-ai",
+      "windsurf",
+      "xai",
+      "xiaomi-mimo",
+      "xiaomi-tokenplan",
+      "xquik",
+      "youcom",
+      "zed"
+    ]
+  },
+  "existingCrates": [
+    {
+      "crate": "dardcor-editor",
+      "kind": "egui-coupled",
+      "rsFilesCount": 21,
+      "totalLines": 81902,
+      "maxFile": {
+        "name": "crates/dardcor-editor/src/workbench.rs",
+        "lines": 26057
+      },
+      "over800Count": 13,
+      "over800": [
+        {
+          "file": "crates/dardcor-editor/src/chat_panel.rs",
+          "lines": 16853
+        },
+        {
+          "file": "crates/dardcor-editor/src/debug_panel.rs",
+          "lines": 1352
+        },
+        {
+          "file": "crates/dardcor-editor/src/document.rs",
+          "lines": 1706
+        },
+        {
+          "file": "crates/dardcor-editor/src/explorer.rs",
+          "lines": 2203
+        },
+        {
+          "file": "crates/dardcor-editor/src/extensions_panel.rs",
+          "lines": 1145
+        },
+        {
+          "file": "crates/dardcor-editor/src/icons.rs",
+          "lines": 1167
+        },
+        {
+          "file": "crates/dardcor-editor/src/overlays.rs",
+          "lines": 2721
+        },
+        {
+          "file": "crates/dardcor-editor/src/router_view.rs",
+          "lines": 14843
+        },
+        {
+          "file": "crates/dardcor-editor/src/scm.rs",
+          "lines": 3413
+        },
+        {
+          "file": "crates/dardcor-editor/src/search_panel.rs",
+          "lines": 1185
+        },
+        {
+          "file": "crates/dardcor-editor/src/terminal.rs",
+          "lines": 3698
+        },
+        {
+          "file": "crates/dardcor-editor/src/theme.rs",
+          "lines": 2866
+        },
+        {
+          "file": "crates/dardcor-editor/src/workbench.rs",
+          "lines": 26057
+        }
+      ],
+      "unwrapProd": 23,
+      "unwrapTest": 331,
+      "stubs": 1
+    },
+    {
+      "crate": "dardcor-router",
+      "kind": "headless-rust",
+      "rsFilesCount": 53,
+      "totalLines": 29213,
+      "maxFile": {
+        "name": "crates/dardcor-router/src/store/mod.rs",
+        "lines": 3860
+      },
+      "over800Count": 11,
+      "over800": [
+        {
+          "file": "crates/dardcor-router/src/lib.rs",
+          "lines": 1087
+        },
+        {
+          "file": "crates/dardcor-router/src/oauth/mod.rs",
+          "lines": 1356
+        },
+        {
+          "file": "crates/dardcor-router/src/routes/cli_tools.rs",
+          "lines": 1045
+        },
+        {
+          "file": "crates/dardcor-router/src/routes/quota.rs",
+          "lines": 1127
+        },
+        {
+          "file": "crates/dardcor-router/src/routes/settings.rs",
+          "lines": 1668
+        },
+        {
+          "file": "crates/dardcor-router/src/rtk.rs",
+          "lines": 1246
+        },
+        {
+          "file": "crates/dardcor-router/src/server.rs",
+          "lines": 2383
+        },
+        {
+          "file": "crates/dardcor-router/src/store/mod.rs",
+          "lines": 3860
+        },
+        {
+          "file": "crates/dardcor-router/src/translator/mod.rs",
+          "lines": 3007
+        },
+        {
+          "file": "crates/dardcor-router/src/upstream/executors.rs",
+          "lines": 2650
+        },
+        {
+          "file": "crates/dardcor-router/src/upstream/mod.rs",
+          "lines": 2708
+        }
+      ],
+      "unwrapProd": 49,
+      "unwrapTest": 202,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-agent-engine",
+      "kind": "headless-rust",
+      "rsFilesCount": 29,
+      "totalLines": 6443,
+      "maxFile": {
+        "name": "crates/dardcor-agent-engine/src/smart_edit.rs",
+        "lines": 616
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 11,
+      "unwrapTest": 23,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-extensions",
+      "kind": "headless-rust",
+      "rsFilesCount": 5,
+      "totalLines": 3104,
+      "maxFile": {
+        "name": "crates/dardcor-extensions/src/install.rs",
+        "lines": 1019
+      },
+      "over800Count": 1,
+      "over800": [
+        {
+          "file": "crates/dardcor-extensions/src/install.rs",
+          "lines": 1019
+        }
+      ],
+      "unwrapProd": 2,
+      "unwrapTest": 30,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-tools",
+      "kind": "headless-rust",
+      "rsFilesCount": 9,
+      "totalLines": 2860,
+      "maxFile": {
+        "name": "crates/dardcor-tools/src/git_inspector.rs",
+        "lines": 1061
+      },
+      "over800Count": 1,
+      "over800": [
+        {
+          "file": "crates/dardcor-tools/src/git_inspector.rs",
+          "lines": 1061
+        }
+      ],
+      "unwrapProd": 4,
+      "unwrapTest": 110,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-desktop",
+      "kind": "egui-coupled",
+      "rsFilesCount": 4,
+      "totalLines": 1527,
+      "maxFile": {
+        "name": "crates/dardcor-desktop/src/workbench.rs",
+        "lines": 866
+      },
+      "over800Count": 1,
+      "over800": [
+        {
+          "file": "crates/dardcor-desktop/src/workbench.rs",
+          "lines": 866
+        }
+      ],
+      "unwrapProd": 2,
+      "unwrapTest": 70,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-core",
+      "kind": "egui-coupled",
+      "rsFilesCount": 3,
+      "totalLines": 1283,
+      "maxFile": {
+        "name": "crates/dardcor-core/src/ffi.rs",
+        "lines": 898
+      },
+      "over800Count": 1,
+      "over800": [
+        {
+          "file": "crates/dardcor-core/src/ffi.rs",
+          "lines": 898
+        }
+      ],
+      "unwrapProd": 0,
+      "unwrapTest": 61,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-mitm",
+      "kind": "headless-rust",
+      "rsFilesCount": 3,
+      "totalLines": 1181,
+      "maxFile": {
+        "name": "crates/dardcor-mitm/src/proxy.rs",
+        "lines": 563
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 2,
+      "unwrapTest": 22,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-buffer",
+      "kind": "headless-rust",
+      "rsFilesCount": 4,
+      "totalLines": 992,
+      "maxFile": {
+        "name": "crates/dardcor-buffer/src/encoding.rs",
+        "lines": 387
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 0,
+      "unwrapTest": 3,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-code",
+      "kind": "egui-coupled",
+      "rsFilesCount": 2,
+      "totalLines": 593,
+      "maxFile": {
+        "name": "crates/dardcor-code/src/main.rs",
+        "lines": 539
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 0,
+      "unwrapTest": 3,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-pty",
+      "kind": "headless-rust",
+      "rsFilesCount": 3,
+      "totalLines": 581,
+      "maxFile": {
+        "name": "crates/dardcor-pty/src/session.rs",
+        "lines": 399
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 0,
+      "unwrapTest": 3,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-debug",
+      "kind": "headless-rust",
+      "rsFilesCount": 1,
+      "totalLines": 575,
+      "maxFile": {
+        "name": "crates/dardcor-debug/src/lib.rs",
+        "lines": 575
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 3,
+      "unwrapTest": 15,
+      "stubs": 0
+    },
+    {
+      "crate": "dardcor-storage",
+      "kind": "headless-rust",
+      "rsFilesCount": 2,
+      "totalLines": 476,
+      "maxFile": {
+        "name": "crates/dardcor-storage/src/db.rs",
+        "lines": 347
+      },
+      "over800Count": 0,
+      "over800": [],
+      "unwrapProd": 0,
+      "unwrapTest": 30,
+      "stubs": 0
+    }
+  ]
+}

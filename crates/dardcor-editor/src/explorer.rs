@@ -50,6 +50,7 @@ pub enum ExplorerExtraEvent {
     FindInFolder(String),
     OpenCommitDiff(String),
     RestoreLocalHistory(String),
+    AddFolderToWorkspace,
     CloseOpenEditor(usize),
     ActivateOpenEditor(usize),
 }
@@ -463,6 +464,8 @@ pub struct ExplorerState {
     pub filter_query: String,
     pub clipboard: Option<(Vec<PathBuf>, bool)>,
     pub compare_source: Option<PathBuf>,
+    pub extra_roots: Vec<PathBuf>,
+    pub extra_roots_collapsed: HashSet<PathBuf>,
     extra_events: Vec<ExplorerExtraEvent>,
     parity_actions: Vec<ExplorerParityAction>,
 }
@@ -497,6 +500,8 @@ impl ExplorerState {
             filter_query: String::new(),
             clipboard: None,
             compare_source: None,
+            extra_roots: Vec::new(),
+            extra_roots_collapsed: HashSet::new(),
             extra_events: Vec::new(),
             parity_actions: Vec::new(),
         }
@@ -638,12 +643,38 @@ impl ExplorerState {
         if let Ok(list) = read_dir_entries(root) {
             self.cache.insert(root.to_path_buf(), list);
         }
+        for extra in &self.extra_roots {
+            if let Ok(list) = read_dir_entries(extra) {
+                self.cache.insert(extra.clone(), list);
+            }
+        }
         let dirs: Vec<PathBuf> = self.expanded.iter().cloned().collect();
         for dir in dirs {
             if let Ok(list) = read_dir_entries(&dir) {
                 self.cache.insert(dir, list);
             }
         }
+    }
+
+    /// Adds a secondary workspace folder (multi-root). Re-adding an existing
+    /// folder is a no-op so callers can pass workspace file entries freely.
+    pub fn add_root(&mut self, root: &Path) {
+        if self.extra_roots.iter().any(|p| p == root) {
+            return;
+        }
+        self.extra_roots.push(root.to_path_buf());
+        self.extra_roots_collapsed.remove(root);
+        self.expanded.insert(root.to_path_buf());
+        if let Ok(list) = read_dir_entries(root) {
+            self.cache.insert(root.to_path_buf(), list);
+        }
+    }
+
+    pub fn remove_root(&mut self, root: &Path) {
+        self.extra_roots.retain(|p| p != root);
+        self.extra_roots_collapsed.remove(root);
+        self.expanded.remove(root);
+        self.cache.remove(root);
     }
 
     pub fn toggle_dir(&mut self, dir: &Path) {
@@ -869,6 +900,11 @@ impl ExplorerState {
                                 self.refresh_all(root);
                                 ui.close_menu();
                             }
+                            if ui.button("Add Folder to Workspace...").clicked() {
+                                self.extra_events
+                                    .push(ExplorerExtraEvent::AddFolderToWorkspace);
+                                ui.close_menu();
+                            }
                             if ui.button("Collapse Folders in Explorer").clicked() {
                                 self.collapse_all(root);
                                 ui.close_menu();
@@ -1073,6 +1109,100 @@ impl ExplorerState {
                     {
                         if dir == root {
                             self.render_inline_prompt(ui, palette, &mut events);
+                        }
+                    }
+                    // Multi-root workspace: every secondary folder gets its own
+                    // collapsible section directly below the primary tree.
+                    for extra in self.extra_roots.clone() {
+                        let open = !self.extra_roots_collapsed.contains(&extra);
+                        let name = extra
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| extra.display().to_string());
+                        let (h_rect, h_resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 24.0),
+                            Sense::click(),
+                        );
+                        if h_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        paint_ui_icon(
+                            &ui.painter_at(h_rect),
+                            Pos2::new(h_rect.left() + 12.0, h_rect.center().y),
+                            if open {
+                                UiIcon::ChevronDown
+                            } else {
+                                UiIcon::ChevronRight
+                            },
+                            palette.text,
+                            0.82,
+                        );
+                        ui.painter().text(
+                            Pos2::new(h_rect.left() + 24.0, h_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            &name,
+                            egui::FontId::proportional(11.0),
+                            if palette.dark {
+                                Color32::WHITE
+                            } else {
+                                palette.text
+                            },
+                        );
+                        let mut remove_root = false;
+                        let mut collapse_all_root = false;
+                        if h_resp.clicked() {
+                            if open {
+                                self.extra_roots_collapsed.insert(extra.clone());
+                            } else {
+                                self.extra_roots_collapsed.remove(&extra);
+                            }
+                        }
+                        h_resp.context_menu(|ui| {
+                            if ui.button("Collapse Folder").clicked() {
+                                collapse_all_root = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Remove Folder from Workspace").clicked() {
+                                remove_root = true;
+                                ui.close_menu();
+                            }
+                        });
+                        if collapse_all_root {
+                            self.extra_roots_collapsed.insert(extra.clone());
+                        }
+                        if remove_root {
+                            self.remove_root(&extra);
+                            continue;
+                        }
+                        if open {
+                            if !self.cache.contains_key(&extra) {
+                                if let Ok(list) = read_dir_entries(&extra) {
+                                    self.cache.insert(extra.clone(), list);
+                                }
+                            }
+                            let mut extra_rows = Vec::new();
+                            self.collect_rows(&extra, 1, &mut extra_rows);
+                            let extra_order: Vec<PathBuf> =
+                                extra_rows.iter().map(|(e, _)| e.path.clone()).collect();
+                            for (entry, depth) in extra_rows {
+                                self.render_row(
+                                    ui,
+                                    &extra,
+                                    &entry,
+                                    depth,
+                                    &extra_order,
+                                    view,
+                                    palette,
+                                    &mut events,
+                                );
+                            }
+                            if let Some(TreePendingAction::NewFile(dir))
+                            | Some(TreePendingAction::NewFolder(dir)) = self.pending.clone()
+                            {
+                                if dir == extra {
+                                    self.render_inline_prompt(ui, palette, &mut events);
+                                }
+                            }
                         }
                     }
                 });

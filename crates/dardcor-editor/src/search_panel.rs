@@ -636,11 +636,22 @@ impl SearchPanelState {
 
                 for (path, file_hits) in grouped {
                     let collapsed = self.collapsed_files.contains(&path);
-                    let rel = path
+                    let rel_path = path
                         .strip_prefix(root)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|_| {
+                            let parent = path
+                                .parent()
+                                .and_then(Path::file_name)
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            PathBuf::from(parent).join(
+                                path.file_name()
+                                    .map(|n| n.to_os_string())
+                                    .unwrap_or_default(),
+                            )
+                        });
+                    let rel = rel_path.to_string_lossy().replace('\\', "/");
                     let (dir, fname) = match rel.rsplit_once('/') {
                         Some((d, f)) => (d, f),
                         None => ("", rel.as_str()),

@@ -6116,6 +6116,25 @@ impl Workbench {
                     Some(v) => v.as_u64().unwrap_or(20_000).max(1) as usize,
                     None => 20_000,
                 };
+                // Restore secondary folders only for the same primary root so a
+                // different folder opened later never inherits stale roots.
+                let same_root = settings
+                    .get("workspace.rootPath")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|saved| Path::new(saved) == wb.root);
+                if same_root {
+                    if let Some(extras) = settings
+                        .get("workspace.extraFolders")
+                        .and_then(|v| v.as_array())
+                    {
+                        for extra in extras.iter().filter_map(|v| v.as_str()) {
+                            let extra = PathBuf::from(extra);
+                            if extra.is_dir() {
+                                wb.explorer.add_root(&extra);
+                            }
+                        }
+                    }
+                }
             }
         }
         wb.settings_json_buf = wb.serialize_settings_json();
@@ -6127,6 +6146,12 @@ impl Workbench {
             .recent_workspaces
             .iter()
             .take(8)
+            .map(|p| p.display().to_string())
+            .collect();
+        let extra_folders: Vec<String> = self
+            .explorer
+            .extra_roots
+            .iter()
             .map(|p| p.display().to_string())
             .collect();
         let val = serde_json::json!({
@@ -6150,6 +6175,8 @@ impl Workbench {
             "workbench.chatVisible": self.chat_visible,
             "workbench.panelVisible": self.show_bottom,
             "workbench.recentWorkspaces": recents,
+            "workspace.rootPath": self.root.display().to_string(),
+            "workspace.extraFolders": extra_folders,
         });
         serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
     }
@@ -6598,16 +6625,43 @@ impl Workbench {
     }
 
     fn change_workspace(&mut self, path: &Path) {
+        self.change_workspace_multi(path, Vec::new());
+    }
+
+    /// Switches the primary root and installs any additional workspace folders.
+    fn change_workspace_multi(&mut self, path: &Path, extras: Vec<PathBuf>) {
         match Self::open_with_state(path, self.router_state.clone(), self.router_port) {
             Ok(mut next) if (0..self.docs.len()).all(|i| self.can_close_doc(i)) => {
                 self.cancel.store(true, Ordering::Relaxed);
                 next.logos = self.logos.take();
                 next.palette = self.palette;
+                if !extras.is_empty() {
+                    next.explorer.extra_roots.clear();
+                    for extra in extras {
+                        if extra.is_dir() {
+                            next.explorer.add_root(&extra);
+                        }
+                    }
+                }
                 *self = next;
             }
             Ok(_) => (),
             Err(e) => self.status = e.to_string(),
         }
+    }
+
+    fn add_folder_to_workspace(&mut self, path: &Path) {
+        if path == self.root {
+            self.status = "Folder is already the workspace root".into();
+            return;
+        }
+        if self.explorer.extra_roots.iter().any(|r| r == path) {
+            self.status = "Folder is already part of this workspace".into();
+            return;
+        }
+        self.explorer.add_root(path);
+        self.persist_settings();
+        self.status = format!("Added {} to workspace", path.display());
     }
 
     /// Opens a `.code-workspace` file. VS Code stores workspace folders as paths
@@ -6629,26 +6683,37 @@ impl Workbench {
             }
         };
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let folder = value
+        let folders = value
             .get("folders")
             .and_then(|v| v.as_array())
-            .and_then(|folders| folders.first())
-            .and_then(|f| f.get("path"))
-            .and_then(|v| v.as_str());
-        let Some(folder) = folder else {
+            .cloned()
+            .unwrap_or_default();
+        let resolve = |folder: &str| {
+            let p = Path::new(folder);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base.join(p)
+            }
+        };
+        let mut targets: Vec<PathBuf> = Vec::new();
+        for entry in folders {
+            let Some(folder) = entry.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let target = resolve(folder);
+            if target.is_dir() {
+                targets.push(target);
+            } else {
+                self.status = format!("Workspace folder not found: {}", target.display());
+                return;
+            }
+        }
+        let Some(target) = targets.first().cloned() else {
             self.status = "Workspace file does not contain a folder path".into();
             return;
         };
-        let target = if Path::new(folder).is_absolute() {
-            PathBuf::from(folder)
-        } else {
-            base.join(folder)
-        };
-        if !target.is_dir() {
-            self.status = format!("Workspace folder not found: {}", target.display());
-            return;
-        }
-        self.change_workspace(&target);
+        self.change_workspace_multi(&target, targets.into_iter().skip(1).collect());
     }
 
     /// Writes a `.code-workspace` file pointing at the current root folder.
@@ -6667,8 +6732,13 @@ impl Workbench {
         else {
             return;
         };
-        let folders = serde_json::json!({ "path": self.root.to_string_lossy() });
-        let body = serde_json::json!({ "folders": [folders] });
+        let mut all_roots = vec![self.root.clone()];
+        all_roots.extend(self.explorer.extra_roots.iter().cloned());
+        let folders: Vec<serde_json::Value> = all_roots
+            .iter()
+            .map(|r| serde_json::json!({ "path": r.to_string_lossy() }))
+            .collect();
+        let body = serde_json::json!({ "folders": folders });
         let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".into());
         match fs::write(&path, text) {
             Ok(()) => self.status = format!("Saved workspace to {}", path.display()),
@@ -7481,7 +7551,8 @@ impl Workbench {
             return;
         }
         let query = panel.query.clone();
-        let root = self.root.clone();
+        let mut roots = vec![self.root.clone()];
+        roots.extend(self.explorer.extra_roots.iter().cloned());
         let opts = panel.options.clone();
         let cancel = self.cancel.clone();
         let limit = if panel.show_all_results {
@@ -7497,8 +7568,8 @@ impl Workbench {
                 .collect::<Vec<_>>()
         });
         self.search_job = Some(background(ctx, move || {
-            search::search_sources(
-                &root,
+            search::search_sources_in_roots(
+                &roots,
                 &query,
                 &opts,
                 limit,
@@ -13549,7 +13620,7 @@ impl Workbench {
         if ui.button("Add Folder to Workspace...").clicked() {
             ui.close_menu();
             if let Some(path) = self.dialog().pick_folder() {
-                self.change_workspace(&path);
+                self.add_folder_to_workspace(&path);
             }
         }
         if ui.button("Save Workspace As...").clicked() {
@@ -17997,6 +18068,11 @@ impl Workbench {
                                             )?;
                                             Ok((format!("Commit {hash}"), body))
                                         }));
+                                    }
+                                    ExplorerExtraEvent::AddFolderToWorkspace => {
+                                        if let Some(path) = self.dialog().pick_folder() {
+                                            self.add_folder_to_workspace(&path);
+                                        }
                                     }
                                     ExplorerExtraEvent::RestoreLocalHistory(snap_id) => {
                                         let target_path = self
@@ -25916,6 +25992,51 @@ mod tests {
             app.root.canonicalize().unwrap(),
             folder.canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn opens_multi_root_code_workspace_with_all_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("app");
+        let second = dir.path().join("lib");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let ws = dir.path().join("team.code-workspace");
+        std::fs::write(&ws, r#"{"folders":[{"path":"app"},{"path":"lib"}]}"#).unwrap();
+
+        let router = AppState::in_memory();
+        let mut app = Workbench::open_with_state(dir.path(), router, 25128).unwrap();
+        app.open_workspace_file(&ws);
+
+        assert_eq!(
+            app.root.canonicalize().unwrap(),
+            first.canonicalize().unwrap()
+        );
+        assert_eq!(app.explorer.extra_roots.len(), 1);
+        assert_eq!(
+            app.explorer.extra_roots[0].canonicalize().unwrap(),
+            second.canonicalize().unwrap()
+        );
+        assert!(app.explorer.cache.contains_key(&second));
+    }
+
+    #[test]
+    fn add_folder_to_workspace_deduplicates_and_ignores_primary_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("app");
+        let second = dir.path().join("lib");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+
+        let router = AppState::in_memory();
+        let mut app = Workbench::open_with_state(&first, router, 25128).unwrap();
+        app.add_folder_to_workspace(&first);
+        assert!(app.explorer.extra_roots.is_empty());
+        app.add_folder_to_workspace(&second);
+        app.add_folder_to_workspace(&second);
+        assert_eq!(app.explorer.extra_roots.len(), 1);
+        app.explorer.remove_root(&second);
+        assert!(app.explorer.extra_roots.is_empty());
     }
 
     #[test]

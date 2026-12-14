@@ -73,3 +73,6 @@ secrets/
 
 # Workflow-generated local run state
 /Workflow/
+
+# Local Agent Prompts & Notes
+/Agents/
