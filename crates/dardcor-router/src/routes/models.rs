@@ -1,16 +1,11 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 use crate::providers::ModelCatalogEntry;
 use crate::upstream::AppState;
-use axum::{
-    extract::State,
-    http::HeaderMap,
-    response::IntoResponse,
-    Json,
-};
+use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -90,10 +85,7 @@ pub async fn list_models(
     for node in state.store.list_nodes() {
         let prefix = node.prefix.as_deref().unwrap_or(&node.id);
         for m in &node.models {
-            if let Some(mid) = m
-                .as_str()
-                .or_else(|| m.get("id").and_then(|v| v.as_str()))
-            {
+            if let Some(mid) = m.as_str().or_else(|| m.get("id").and_then(|v| v.as_str())) {
                 let full_id = format!("{}/{}", prefix, mid);
                 if seen.insert(full_id.clone()) {
                     data.push(json!({

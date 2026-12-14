@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -61,9 +61,18 @@ impl DardcorApp {
         let app = create_unified_app(state);
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let local = listener.local_addr()?;
-        println!("[Dardcor Code] Unified Native Rust IDE:      http://{}/ide", local);
-        println!("[Dardcor Code] Router Dashboard & 143 AI:    http://{}/", local);
-        println!("[Dardcor Code] OpenAI/Anthropic API Base:    http://{}/v1", local);
+        println!(
+            "[Dardcor Code] Unified Native Rust IDE:      http://{}/ide",
+            local
+        );
+        println!(
+            "[Dardcor Code] Router Dashboard & 148 providers:    http://{}/",
+            local
+        );
+        println!(
+            "[Dardcor Code] OpenAI/Anthropic API Base:    http://{}/v1",
+            local
+        );
         axum::serve(listener, app).await?;
         Ok(())
     }

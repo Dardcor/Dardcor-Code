@@ -1,12 +1,10 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::ffi::{CStr, CString};
-use std::os::raw::c_char;
 use dardcor_agent_engine::{
     ChunkingConfig, CodeBlockProcessor, CodeReviewEngine, CommitGenEngine, ContextCompactor,
     DiagnosticEngine, DoomLoopDetector, IgnoreRuleSet, InlineCompletionEngine, JsonRpcRequest,
@@ -17,6 +15,8 @@ use dardcor_agent_engine::{
 use dardcor_buffer::PieceTree;
 use dardcor_router::{CursorChecksumGenerator, DardcorIdentitySanitizer};
 use dardcor_tools::{DirectoryTreeScanner, GitInspector, PatchParser, TreeScannerOptions};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
 
 #[no_mangle]
 pub extern "C" fn dardcor_core_version() -> *const c_char {
@@ -63,7 +63,9 @@ pub extern "C" fn dardcor_buffer_create(initial_text: *const c_char) -> *mut Pie
     let text = if initial_text.is_null() {
         ""
     } else {
-        unsafe { CStr::from_ptr(initial_text) }.to_str().unwrap_or_default()
+        unsafe { CStr::from_ptr(initial_text) }
+            .to_str()
+            .unwrap_or_default()
     };
 
     let tree = Box::new(PieceTree::new(text));
@@ -71,7 +73,11 @@ pub extern "C" fn dardcor_buffer_create(initial_text: *const c_char) -> *mut Pie
 }
 
 #[no_mangle]
-pub extern "C" fn dardcor_buffer_insert(handle: *mut PieceTree, offset: usize, text: *const c_char) {
+pub extern "C" fn dardcor_buffer_insert(
+    handle: *mut PieceTree,
+    offset: usize,
+    text: *const c_char,
+) {
     if handle.is_null() || text.is_null() {
         return;
     }
@@ -133,13 +139,19 @@ pub extern "C" fn dardcor_swarm_arbitrate(
     let a_str = if approach_a.is_null() {
         None
     } else {
-        unsafe { CStr::from_ptr(approach_a) }.to_str().ok().map(|s| s.to_string())
+        unsafe { CStr::from_ptr(approach_a) }
+            .to_str()
+            .ok()
+            .map(|s| s.to_string())
     };
 
     let b_str = if approach_b.is_null() {
         None
     } else {
-        unsafe { CStr::from_ptr(approach_b) }.to_str().ok().map(|s| s.to_string())
+        unsafe { CStr::from_ptr(approach_b) }
+            .to_str()
+            .ok()
+            .map(|s| s.to_string())
     };
 
     let params = SwarmConsensusParams {
@@ -279,13 +291,17 @@ pub extern "C" fn dardcor_commit_deduce(
     let files_str = if changed_files_csv.is_null() {
         ""
     } else {
-        unsafe { CStr::from_ptr(changed_files_csv) }.to_str().unwrap_or("")
+        unsafe { CStr::from_ptr(changed_files_csv) }
+            .to_str()
+            .unwrap_or("")
     };
 
     let diff_str = if diff_snippet.is_null() {
         ""
     } else {
-        unsafe { CStr::from_ptr(diff_snippet) }.to_str().unwrap_or("")
+        unsafe { CStr::from_ptr(diff_snippet) }
+            .to_str()
+            .unwrap_or("")
     };
 
     let files: Vec<String> = files_str
@@ -618,7 +634,11 @@ pub extern "C" fn dardcor_doom_loop_check(
     };
 
     let val: serde_json::Value = serde_json::from_str(i_str).unwrap_or(serde_json::Value::Null);
-    let limit = if consecutive_limit > 0 { consecutive_limit as usize } else { 3 };
+    let limit = if consecutive_limit > 0 {
+        consecutive_limit as usize
+    } else {
+        3
+    };
     let mut detector = DoomLoopDetector::new(limit, 20);
     let res = detector.record_and_check(t_name, &val);
 
@@ -721,7 +741,9 @@ pub extern "C" fn dardcor_trajectory_create(session_id: *const c_char) -> *mut T
     let sess = if session_id.is_null() {
         "default_session"
     } else {
-        unsafe { CStr::from_ptr(session_id) }.to_str().unwrap_or("default_session")
+        unsafe { CStr::from_ptr(session_id) }
+            .to_str()
+            .unwrap_or("default_session")
     };
     let tracker = Box::new(TrajectoryTracker::new(sess));
     Box::into_raw(tracker)
@@ -780,7 +802,10 @@ pub extern "C" fn dardcor_trajectory_record_tool_call(
     let res = if result_str.is_null() {
         None
     } else {
-        unsafe { CStr::from_ptr(result_str) }.to_str().ok().map(|s| s.to_string())
+        unsafe { CStr::from_ptr(result_str) }
+            .to_str()
+            .ok()
+            .map(|s| s.to_string())
     };
     let tracker = unsafe { &mut *handle };
     tracker.record_tool_call(t_name, args, res, is_error, duration_ms);

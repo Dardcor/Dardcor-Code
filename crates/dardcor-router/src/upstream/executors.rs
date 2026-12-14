@@ -7,7 +7,9 @@ use crate::oauth::list_oauth_providers;
 use crate::providers::ProviderInfo;
 use crate::resolver::strip_model_modifiers;
 use crate::store::{ProviderConnection, ProviderNode};
-use crate::translator::{clean_gemini_schema, sanitize_gemini_fn_name, WireFormat, DEFAULT_GEMINI_THOUGHT_SIGNATURE};
+use crate::translator::{
+    clean_gemini_schema, sanitize_gemini_fn_name, WireFormat, DEFAULT_GEMINI_THOUGHT_SIGNATURE,
+};
 use crate::upstream::AppState;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
@@ -28,7 +30,8 @@ const ANTIGRAVITY_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 const GEMINI_CLI_BASE_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal";
 const GEMINI_CLI_API_CLIENT: &str = "google-genai-sdk/1.41.0 gl-node/v22.19.0";
 const CODEX_DEFAULT_INSTRUCTIONS: &str = "You are Codex, a helpful AI coding assistant.";
-const MIMO_SYSTEM_MARKER: &str = "You are MiMoCode, an interactive CLI tool that helps users with software engineering tasks.";
+const MIMO_SYSTEM_MARKER: &str =
+    "You are MiMoCode, an interactive CLI tool that helps users with software engineering tasks.";
 
 #[derive(Debug, Clone)]
 pub enum StreamWireDecoder {
@@ -238,7 +241,10 @@ fn flatten_trae_query(messages: &[Value]) -> String {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Array(arr)) => arr
                 .iter()
-                .filter_map(|p| p.as_str().or_else(|| p.get("text").and_then(|t| t.as_str())))
+                .filter_map(|p| {
+                    p.as_str()
+                        .or_else(|| p.get("text").and_then(|t| t.as_str()))
+                })
                 .collect::<Vec<_>>()
                 .join(""),
             _ => String::new(),
@@ -291,7 +297,10 @@ pub fn effective_target_format(
     base_format
 }
 
-pub fn oauth_secret_for_provider(provider_id: &str, provider_info: Option<&ProviderInfo>) -> Option<String> {
+pub fn oauth_secret_for_provider(
+    provider_id: &str,
+    provider_info: Option<&ProviderInfo>,
+) -> Option<String> {
     if let Some(sec) = provider_info.and_then(|p| p.oauth_client_secret.as_deref()) {
         if !sec.is_empty() {
             return Some(sec.to_string());
@@ -369,7 +378,11 @@ fn apply_opencode_free_fingerprint(req: &mut Value, is_responses: bool, is_messa
             .iter_mut()
             .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("system"))
         {
-            if let Some(s) = sys_msg.get("content").and_then(|v| v.as_str()).map(str::to_owned) {
+            if let Some(s) = sys_msg
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+            {
                 if !s.contains("<env>") {
                     sys_msg["content"] = Value::String(format!("{s}\n\n{marker}"));
                 }
@@ -592,7 +605,9 @@ async fn ensure_cloudcode_project_id(
     {
         if let Ok(val) = resp.json::<Value>().await {
             if let Some(pid) = extract_cloudcode_project(&val) {
-                project_cache().write().insert(conn.id.clone(), (pid.clone(), Instant::now()));
+                project_cache()
+                    .write()
+                    .insert(conn.id.clone(), (pid.clone(), Instant::now()));
                 return pid;
             }
             let tier_id = val
@@ -640,13 +655,20 @@ fn rewrite_antigravity_prompts(val: &mut Value) {
         for p in parts {
             if let Some(t) = p.get("text").and_then(|v| v.as_str()).map(str::to_owned) {
                 let mut next = t
-                    .replace("You are a Claude agent, built on Anthropic's Claude Agent SDK.", "")
+                    .replace(
+                        "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+                        "",
+                    )
                     .replace("OpenCode", "Antigravity")
                     .replace("OPENCODE", "ANTIGRAVITY")
                     .replace("opencode", "antigravity");
                 let cleaned_lines: Vec<&str> = next
                     .lines()
-                    .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("x-anthropic-billing-header:"))
+                    .filter(|l| {
+                        !l.trim_start()
+                            .to_ascii_lowercase()
+                            .starts_with("x-anthropic-billing-header:")
+                    })
                     .collect();
                 next = cleaned_lines.join("\n");
                 p["text"] = Value::String(next);
@@ -676,7 +698,10 @@ fn normalize_gemini_tools(req_obj: &mut Map<String, Value>) {
         for group in tools {
             if let Some(fns) = group.get("functionDeclarations").and_then(|v| v.as_array()) {
                 for fn_val in fns {
-                    let raw_name = fn_val.get("name").and_then(|v| v.as_str()).unwrap_or("_unknown");
+                    let raw_name = fn_val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("_unknown");
                     let name = sanitize_gemini_fn_name(raw_name);
                     if !seen.insert(name.clone()) {
                         continue;
@@ -696,7 +721,10 @@ fn normalize_gemini_tools(req_obj: &mut Map<String, Value>) {
         if decls.is_empty() {
             req_obj.remove("tools");
         } else {
-            req_obj.insert("tools".to_string(), json!([{ "functionDeclarations": decls }]));
+            req_obj.insert(
+                "tools".to_string(),
+                json!([{ "functionDeclarations": decls }]),
+            );
             req_obj.insert(
                 "toolConfig".to_string(),
                 json!({ "functionCallingConfig": { "mode": "VALIDATED" } }),
@@ -722,7 +750,11 @@ fn ensure_gemini_thought_signatures(req_obj: &mut Map<String, Value>) {
             parts.retain(|p| {
                 let is_thought = p.get("thought").and_then(|v| v.as_bool()) == Some(true);
                 let has_sig = p.get("thoughtSignature").is_some();
-                let has_text = p.get("text").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+                let has_text = p
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
                 let has_fc = p.get("functionCall").is_some();
                 if is_thought && !has_fc {
                     return false;
@@ -736,7 +768,8 @@ fn ensure_gemini_thought_signatures(req_obj: &mut Map<String, Value>) {
             for p in parts.iter_mut() {
                 if p.get("functionCall").is_some() {
                     if !first_fc && p.get("thoughtSignature").is_none() {
-                        p["thoughtSignature"] = Value::String(DEFAULT_GEMINI_THOUGHT_SIGNATURE.to_string());
+                        p["thoughtSignature"] =
+                            Value::String(DEFAULT_GEMINI_THOUGHT_SIGNATURE.to_string());
                     }
                     first_fc = true;
                 }
@@ -829,12 +862,19 @@ async fn resolve_vertex_oauth_token(
         );
     }
     let Some(raw_key) = conn.api_key.as_deref().filter(|s| !s.is_empty()) else {
-        return (None, conn.specific_str("projectId").map(str::to_owned), None);
+        return (
+            None,
+            conn.specific_str("projectId").map(str::to_owned),
+            None,
+        );
     };
     if let Ok(parsed) = serde_json::from_str::<Value>(raw_key) {
         let typ = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if typ == "service_account" {
-            let pid = parsed.get("project_id").and_then(|v| v.as_str()).map(str::to_owned);
+            let pid = parsed
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
             let email = parsed.get("client_email").and_then(|v| v.as_str());
             let pk_pem = parsed.get("private_key").and_then(|v| v.as_str());
             let token_uri = parsed
@@ -872,15 +912,21 @@ async fn resolve_vertex_oauth_token(
                         {
                             let jwt = format!("{signing_input}.{}", B64_URL.encode(&sig));
                             let mut form = HashMap::new();
-                            form.insert("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer".to_string());
+                            form.insert(
+                                "grant_type",
+                                "urn:ietf:params:oauth:grant-type:jwt-bearer".to_string(),
+                            );
                             form.insert("assertion", jwt);
                             if let Ok(resp) = state.http.post(token_uri).form(&form).send().await {
                                 if let Ok(tok_val) = resp.json::<Value>().await {
-                                    if let Some(at) = tok_val.get("access_token").and_then(|v| v.as_str()) {
+                                    if let Some(at) =
+                                        tok_val.get("access_token").and_then(|v| v.as_str())
+                                    {
                                         let at_s = at.to_string();
-                                        vertex_cache()
-                                            .write()
-                                            .insert(conn.id.clone(), (at_s.clone(), Instant::now()));
+                                        vertex_cache().write().insert(
+                                            conn.id.clone(),
+                                            (at_s.clone(), Instant::now()),
+                                        );
                                         return (Some(at_s), pid, None);
                                     }
                                 }
@@ -952,7 +998,14 @@ async fn resolve_mimo_free_jwt(state: &AppState) -> Option<String> {
             }
         }
     }
-    let fp = hex_sha256(format!("dardcor-code|{}|{}", std::env::consts::OS, std::env::consts::ARCH).as_bytes());
+    let fp = hex_sha256(
+        format!(
+            "dardcor-code|{}|{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+        .as_bytes(),
+    );
     let mut hdrs = HeaderMap::new();
     put_header(&mut hdrs, "Content-Type", "application/json");
     put_header(&mut hdrs, "X-Mimo-Fingerprint", &fp);
@@ -1276,7 +1329,10 @@ pub async fn prepare_upstream_request(
                     for item in arr.iter_mut() {
                         if let Some(mobj) = item.as_object_mut() {
                             if mobj.get("role").and_then(|v| v.as_str()) == Some("system") {
-                                mobj.insert("role".to_string(), Value::String("developer".to_string()));
+                                mobj.insert(
+                                    "role".to_string(),
+                                    Value::String("developer".to_string()),
+                                );
                             }
                             if let Some(id_s) = mobj.get("id").and_then(|v| v.as_str()) {
                                 if id_s.starts_with("rs_")
@@ -1306,7 +1362,10 @@ pub async fn prepare_upstream_request(
                     })
                     .unwrap_or_else(|| "low".to_string());
                 if obj.get("reasoning").is_none() {
-                    obj.insert("reasoning".to_string(), json!({ "effort": eff, "summary": "auto" }));
+                    obj.insert(
+                        "reasoning".to_string(),
+                        json!({ "effort": eff, "summary": "auto" }),
+                    );
                 }
                 for rm in [
                     "temperature",
@@ -1359,7 +1418,11 @@ pub async fn prepare_upstream_request(
             }
 
             let mlow = clean_model.to_ascii_lowercase();
-            if mlow.contains("gpt-5") || mlow.starts_with("o1-") || mlow.starts_with("o3-") || mlow.starts_with("o4-") {
+            if mlow.contains("gpt-5")
+                || mlow.starts_with("o1-")
+                || mlow.starts_with("o3-")
+                || mlow.starts_with("o4-")
+            {
                 if let Some(obj) = translated_req.as_object_mut() {
                     if let Some(mt) = obj.remove("max_tokens") {
                         obj.entry("max_completion_tokens".to_string()).or_insert(mt);
@@ -1476,7 +1539,11 @@ pub async fn prepare_upstream_request(
                 "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
             );
             put_header(&mut headers, "x-amzn-kiro-agent-mode", "spec");
-            put_header(&mut headers, "Amz-Sdk-Invocation-Id", &Uuid::new_v4().to_string());
+            put_header(
+                &mut headers,
+                "Amz-Sdk-Invocation-Id",
+                &Uuid::new_v4().to_string(),
+            );
             if let Some(tok) = conn.credential_secret() {
                 put_header(&mut headers, "Authorization", &format!("Bearer {tok}"));
                 put_header(&mut headers, "x-amz-sso-bearer", tok);
@@ -1528,7 +1595,10 @@ pub async fn prepare_upstream_request(
                             .unwrap_or(false)
                 });
                 if !has_marker {
-                    msgs.insert(0, json!({ "role": "system", "content": MIMO_SYSTEM_MARKER }));
+                    msgs.insert(
+                        0,
+                        json!({ "role": "system", "content": MIMO_SYSTEM_MARKER }),
+                    );
                 }
             }
             decoder = StreamWireDecoder::Passthrough;
@@ -1623,7 +1693,11 @@ pub async fn prepare_upstream_request(
             put_header(&mut headers, "x-zed-version", "0.200.0");
             put_header(&mut headers, "x-zed-client-supports-status", "true");
             put_header(&mut headers, "x-zed-client-supports-stream-ended", "true");
-            put_header(&mut headers, "x-zed-client-supports-status-messages", "true");
+            put_header(
+                &mut headers,
+                "x-zed-client-supports-status-messages",
+                "true",
+            );
             put_header(
                 &mut headers,
                 "x-zed-client-supports-stream-ended-request-completion-status",
@@ -1634,7 +1708,8 @@ pub async fn prepare_upstream_request(
                 put_header(&mut headers, "Authorization", &format!("Bearer {tok}"));
             }
 
-            let zed_provider = normalize_zed_provider(conn.specific_str("zedProvider"), clean_model);
+            let zed_provider =
+                normalize_zed_provider(conn.specific_str("zedProvider"), clean_model);
             let thread_id = translated_req
                 .get("thread_id")
                 .and_then(|v| v.as_str())
@@ -1689,7 +1764,11 @@ pub async fn prepare_upstream_request(
             let lang = conn.specific_str("appLanguage").unwrap_or("en");
             let region = conn.specific_str("userRegion").unwrap_or("US");
             if let Some(tok) = conn.credential_secret() {
-                put_header(&mut headers, "Authorization", &format!("Cloud-IDE-JWT {tok}"));
+                put_header(
+                    &mut headers,
+                    "Authorization",
+                    &format!("Cloud-IDE-JWT {tok}"),
+                );
             }
             put_header(&mut headers, "Content-Type", "application/json");
             put_header(&mut headers, "X-Trae-Client-Type", "web");
@@ -1713,13 +1792,14 @@ pub async fn prepare_upstream_request(
                     .unwrap_or_default();
                 let query = flatten_trae_query(&msgs);
                 let low_m = clean_model.to_ascii_lowercase();
-                let (mode, strategy, model_name) = if matches!(low_m.as_str(), "work" | "auto-work" | "solo-work") {
-                    ("work", "auto", "")
-                } else if low_m.is_empty() || low_m == "auto" {
-                    ("code", "auto", "")
-                } else {
-                    ("code", "manual", clean_model)
-                };
+                let (mode, strategy, model_name) =
+                    if matches!(low_m.as_str(), "work" | "auto-work" | "solo-work") {
+                        ("work", "auto", "")
+                    } else if low_m.is_empty() || low_m == "auto" {
+                        ("code", "auto", "")
+                    } else {
+                        ("code", "manual", clean_model)
+                    };
                 translated_req = json!({
                     "query": query,
                     "mode": mode,
@@ -1845,13 +1925,22 @@ pub async fn prepare_upstream_request(
                         .map(|msgs| {
                             msgs.into_iter()
                                 .map(|m| {
-                                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
-                                    let content = m.get("content").cloned().unwrap_or_else(|| Value::String(String::new()));
+                                    let role = m
+                                        .get("role")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("user")
+                                        .to_string();
+                                    let content = m
+                                        .get("content")
+                                        .cloned()
+                                        .unwrap_or_else(|| Value::String(String::new()));
                                     json!({ "type": "message", "role": role, "content": content })
                                 })
                                 .collect::<Vec<_>>()
                         })
-                        .unwrap_or_else(|| vec![json!({ "type": "message", "role": "user", "content": "..." })]);
+                        .unwrap_or_else(|| {
+                            vec![json!({ "type": "message", "role": "user", "content": "..." })]
+                        });
                     obj.insert("input".to_string(), Value::Array(converted));
                 }
                 if let Some(arr) = obj.get_mut("input").and_then(|v| v.as_array_mut()) {
@@ -1974,7 +2063,10 @@ impl EventStreamDecoderState {
                                                 .get("type")
                                                 .and_then(|v| v.as_str())
                                                 .unwrap_or(event_type);
-                                            out.push(format!("event: {ev}\ndata: {inner}\n\n").into_bytes());
+                                            out.push(
+                                                format!("event: {ev}\ndata: {inner}\n\n")
+                                                    .into_bytes(),
+                                            );
                                         } else {
                                             out.push(format!("data: {inner}\n\n").into_bytes());
                                         }
@@ -1992,10 +2084,7 @@ impl EventStreamDecoderState {
                 for frame in self.drain_aws_frames() {
                     if let Some((headers, payload)) = parse_aws_eventstream_frame(&frame) {
                         if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
-                            let ev = headers
-                                .get(":event-type")
-                                .map(String::as_str)
-                                .unwrap_or("");
+                            let ev = headers.get(":event-type").map(String::as_str).unwrap_or("");
                             if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
                                 if !content.is_empty() {
                                     let delta = if ev == "reasoningContentEvent" {
@@ -2027,7 +2116,8 @@ impl EventStreamDecoderState {
                 }
                 out
             }
-            StreamWireDecoder::CommandCodeNdjson { model } | StreamWireDecoder::ZedNdjson { model } => {
+            StreamWireDecoder::CommandCodeNdjson { model }
+            | StreamWireDecoder::ZedNdjson { model } => {
                 self.buf.extend_from_slice(bytes);
                 let mut out = Vec::new();
                 while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
@@ -2048,7 +2138,11 @@ impl EventStreamDecoderState {
                             .and_then(|d| d.get("text"))
                             .or_else(|| val.get("text"))
                             .or_else(|| val.get("content"))
-                            .or_else(|| val.get("event").and_then(|e| e.get("delta")).and_then(|d| d.get("text")))
+                            .or_else(|| {
+                                val.get("event")
+                                    .and_then(|e| e.get("delta"))
+                                    .and_then(|d| d.get("text"))
+                            })
                             .and_then(|v| v.as_str())
                         {
                             let chunk = json!({
@@ -2069,7 +2163,9 @@ impl EventStreamDecoderState {
                 let mut out = Vec::new();
                 while self.buf.len() >= 5 {
                     let flag = self.buf[0];
-                    let len = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
+                    let len =
+                        u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]])
+                            as usize;
                     if self.buf.len() < 5 + len {
                         break;
                     }
@@ -2256,7 +2352,8 @@ mod tests {
         hdr.push(7u8);
         hdr.extend_from_slice(&(header_val.len() as u16).to_be_bytes());
         hdr.extend_from_slice(header_val);
-        let inner = B64_STD.encode(br#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}"#);
+        let inner = B64_STD
+            .encode(br#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}"#);
         let payload = serde_json::to_vec(&json!({ "bytes": inner })).unwrap();
         let total_len = 12 + hdr.len() + payload.len() + 4;
         let mut frame = Vec::with_capacity(total_len);
@@ -2312,7 +2409,9 @@ mod tests {
         );
         assert!(prep.headers.contains_key("x-opencode-session"));
         assert!(prep.headers.contains_key("x-opencode-session-id"));
-        let sys = prep.body_for_log["messages"][0]["content"].as_str().unwrap_or("");
+        let sys = prep.body_for_log["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("");
         assert!(sys.contains("<env>"));
         assert!(prep.body_for_log["tools"].as_array().unwrap().len() >= 2);
     }
@@ -2389,7 +2488,9 @@ mod tests {
         assert!(prep.body_for_log["prompt_id"].as_str().is_some());
         assert!(prep.body_for_log["provider_request"].is_object());
         assert_eq!(
-            prep.headers.get("x-zed-client-supports-status-messages").and_then(|v| v.to_str().ok()),
+            prep.headers
+                .get("x-zed-client-supports-status-messages")
+                .and_then(|v| v.to_str().ok()),
             Some("true")
         );
     }
@@ -2425,7 +2526,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            prep.headers.get("content-type").and_then(|v| v.to_str().ok()),
+            prep.headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
             Some("application/grpc-web+proto")
         );
         assert_eq!(
@@ -2460,14 +2563,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            trae_prep.headers.get("authorization").and_then(|v| v.to_str().ok()),
+            trae_prep
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
             Some("Cloud-IDE-JWT tok_test_123")
         );
         assert_eq!(
-            trae_prep.headers.get("x-trae-client-type").and_then(|v| v.to_str().ok()),
+            trae_prep
+                .headers
+                .get("x-trae-client-type")
+                .and_then(|v| v.to_str().ok()),
             Some("web")
         );
-        assert!(trae_prep.body_for_log["query"].as_str().unwrap_or("").contains("hello trae"));
+        assert!(trae_prep.body_for_log["query"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hello trae"));
 
         let mimo_conn = test_conn("xiaomi-mimo");
         let mimo_prep = prepare_upstream_request(

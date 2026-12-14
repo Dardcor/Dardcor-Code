@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -6,7 +6,6 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{sinks::UTF8, BinaryDetection, SearcherBuilder};
 use ignore::WalkBuilder;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -242,6 +241,16 @@ pub fn replace_text_with_options(
     replacement: &str,
     opts: &SearchOptions,
 ) -> Result<(String, usize), String> {
+    replace_in_range(content, find, replacement, opts, 0..content.len())
+}
+
+pub fn replace_in_range(
+    content: &str,
+    find: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+    scope: std::ops::Range<usize>,
+) -> Result<(String, usize), String> {
     if find.is_empty() {
         return Ok((content.to_string(), 0));
     }
@@ -266,31 +275,33 @@ pub fn replace_text_with_options(
         };
         let start = whole.start();
         let end = whole.end();
+        if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+            return Err("Invalid UTF-8 match boundary".into());
+        }
         out.push_str(&content[last_end..start]);
         let matched_str = &content[start..end];
-        let expanded = if opts.use_regex {
-            expand_capture_groups(replacement, content, &caps)
-        } else {
-            replacement.to_string()
-        };
-        let final_rep = if opts.preserve_case {
-            apply_preserve_case(matched_str, &expanded)
-        } else {
-            expanded
-        };
-        out.push_str(&final_rep);
-        count += 1;
-        if end == start {
-            if let Some(next_ch) = content[end..].chars().next() {
-                let next_pos = end + next_ch.len_utf8();
-                out.push_str(&content[end..next_pos]);
-                last_end = next_pos;
+        if start >= scope.start && end <= scope.end && !scope.is_empty() {
+            let expanded = if opts.use_regex {
+                expand_capture_groups(replacement, content, &caps)
             } else {
-                last_end = bytes.len() + 1;
-                break;
+                replacement.to_string()
+            };
+            if opts.preserve_case {
+                out.push_str(&apply_preserve_case(matched_str, &expanded));
+            } else {
+                out.push_str(&expanded);
             }
+            count += 1;
         } else {
-            last_end = end;
+            out.push_str(matched_str);
+        }
+        last_end = end;
+        if start == end {
+            let Some(ch) = content[end..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            last_end += ch.len_utf8();
         }
     }
     if last_end <= bytes.len() {
@@ -359,6 +370,18 @@ pub fn search_with_options(
     limit: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Hit>, String> {
+    search_sources(root, pattern, opts, limit, cancel, true, None)
+}
+
+pub fn search_sources(
+    root: &Path,
+    pattern: &str,
+    opts: &SearchOptions,
+    limit: usize,
+    cancel: &AtomicBool,
+    respect_ignores: bool,
+    open: Option<&[(PathBuf, String)]>,
+) -> Result<Vec<Hit>, String> {
     if pattern.is_empty() {
         return Ok(Vec::new());
     }
@@ -372,13 +395,40 @@ pub fn search_with_options(
         .binary_detection(BinaryDetection::quit(0))
         .build();
     let mut hits = Vec::new();
+    if let Some(docs) = open {
+        for (path, text) in docs {
+            let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+            if (!opts.include_filter.trim().is_empty()
+                && !path_matches_glob_filter(&rel, &opts.include_filter))
+                || (!opts.exclude_filter.trim().is_empty()
+                    && path_matches_glob_filter(&rel, &opts.exclude_filter))
+            {
+                continue;
+            }
+            for (n, line) in text.lines().enumerate() {
+                if cancel.load(Ordering::Relaxed) || hits.len() >= limit {
+                    return Ok(hits);
+                }
+                if grep_matcher::Matcher::is_match(&matcher, line.as_bytes())
+                    .map_err(|e| e.to_string())?
+                {
+                    hits.push(Hit {
+                        path: path.clone(),
+                        line: n as u64 + 1,
+                        preview: line.trim().chars().take(180).collect(),
+                    });
+                }
+            }
+        }
+        return Ok(hits);
+    }
     let walker = WalkBuilder::new(root)
+        .standard_filters(respect_ignores)
         .max_filesize(Some(super::document::MAX_FILE_BYTES))
-        .filter_entry(|entry| {
-            !matches!(
-                entry.file_name().to_str(),
-                Some(".git" | "target" | "node_modules")
-            )
+        .filter_entry(move |entry| {
+            let name = entry.file_name().to_str();
+            name != Some(".git")
+                && !(respect_ignores && matches!(name, Some("target" | "node_modules")))
         })
         .build();
     let has_inc = !opts.include_filter.trim().is_empty();
@@ -430,10 +480,11 @@ pub fn replace_in_file(
     replacement: &str,
     opts: &SearchOptions,
 ) -> Result<usize, String> {
-    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let (updated, count) = replace_text_with_options(&content, find, replacement, opts)?;
-    if count > 0 {
-        fs::write(path, updated).map_err(|e| e.to_string())?;
+    let mut doc = crate::document::Document::open(path).map_err(|e| e.to_string())?;
+    let (updated, count) = replace_text_with_options(&doc.text, find, replacement, opts)?;
+    if count > 0 && updated != doc.text {
+        doc.text = updated;
+        doc.save().map_err(|e| e.to_string())?;
     }
     Ok(count)
 }
@@ -459,9 +510,12 @@ pub fn replace_in_workspace(
     let mut total_replacements = 0usize;
 
     for path in unique_files {
-        let Ok(count) = replace_in_file(&path, find, replacement, opts) else {
-            continue;
-        };
+        let count = replace_in_file(&path, find, replacement, opts).map_err(|e| {
+            format!(
+                "Stopped after {files_changed} files at {}: {e}",
+                path.display()
+            )
+        })?;
         if count > 0 {
             files_changed += 1;
             total_replacements += count;
@@ -516,8 +570,14 @@ mod tests {
     fn glob_and_regex_capture_and_preserve_case_work() {
         assert!(path_matches_glob_filter("src/app/main.ts", "src/**/*.ts"));
         assert!(!path_matches_glob_filter("src/app/main.ts.bak", "*.ts"));
-        assert!(path_matches_glob_filter("crates/foo/lib.rs", "**/*.rs, !**/tests/**"));
-        assert!(!path_matches_glob_filter("crates/foo/tests/a.rs", "**/*.rs, !**/tests/**"));
+        assert!(path_matches_glob_filter(
+            "crates/foo/lib.rs",
+            "**/*.rs, !**/tests/**"
+        ));
+        assert!(!path_matches_glob_filter(
+            "crates/foo/tests/a.rs",
+            "**/*.rs, !**/tests/**"
+        ));
 
         let opts = SearchOptions {
             case_sensitive: false,
@@ -527,7 +587,8 @@ mod tests {
             include_filter: String::new(),
             exclude_filter: String::new(),
         };
-        let (rep, n) = replace_text_with_options("fn old_foo()", r"old_(\w+)", "new_$1", &opts).unwrap();
+        let (rep, n) =
+            replace_text_with_options("fn old_foo()", r"old_(\w+)", "new_$1", &opts).unwrap();
         assert_eq!(n, 1);
         assert_eq!(rep, "fn new_foo()");
 

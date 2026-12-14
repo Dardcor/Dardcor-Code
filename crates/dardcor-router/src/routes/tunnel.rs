@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -57,7 +57,10 @@ pub async fn start_tunnel(
     if payload.tunnel_type.eq_ignore_ascii_case("tailscale") {
         match state.tunnel.start_tailscale_serve().await {
             Ok(st) => (StatusCode::OK, Json(json!(st))),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            ),
         }
     } else {
         match state
@@ -66,7 +69,10 @@ pub async fn start_tunnel(
             .await
         {
             Ok(st) => (StatusCode::OK, Json(json!(st))),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            ),
         }
     }
 }

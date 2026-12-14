@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -33,21 +33,41 @@ impl DiagnosticEngine {
         for line in output.lines() {
             let trimmed = line.trim();
 
-            if trimmed.starts_with("error[") || trimmed.starts_with("warning[") || trimmed.starts_with("error:") || trimmed.starts_with("warning:") {
+            if trimmed.starts_with("error[")
+                || trimmed.starts_with("warning[")
+                || trimmed.starts_with("error:")
+                || trimmed.starts_with("warning:")
+            {
                 let is_error = trimmed.starts_with("error");
                 let code = trimmed.find('[').and_then(|start| {
-                    trimmed.find(']').map(|end| trimmed[start + 1..end].to_string())
+                    trimmed
+                        .find(']')
+                        .map(|end| trimmed[start + 1..end].to_string())
                 });
 
-                let msg = trimmed.split(':').skip(1).collect::<Vec<&str>>().join(":").trim().to_string();
+                let msg = trimmed
+                    .split(':')
+                    .skip(1)
+                    .collect::<Vec<&str>>()
+                    .join(":")
+                    .trim()
+                    .to_string();
 
                 items.push(DiagnosticItem {
                     file_path: String::new(),
                     line: 1,
                     column: 1,
                     code,
-                    level: if is_error { DiagnosticLevel::Error } else { DiagnosticLevel::Warning },
-                    message: if msg.is_empty() { trimmed.to_string() } else { msg },
+                    level: if is_error {
+                        DiagnosticLevel::Error
+                    } else {
+                        DiagnosticLevel::Warning
+                    },
+                    message: if msg.is_empty() {
+                        trimmed.to_string()
+                    } else {
+                        msg
+                    },
                     source_line: None,
                 });
             } else if trimmed.starts_with("--> ") {
@@ -83,7 +103,11 @@ impl DiagnosticEngine {
                         line: line_num,
                         column: col_num,
                         code: Some("TS".to_string()),
-                        level: if trimmed.contains("error TS") { DiagnosticLevel::Error } else { DiagnosticLevel::Warning },
+                        level: if trimmed.contains("error TS") {
+                            DiagnosticLevel::Error
+                        } else {
+                            DiagnosticLevel::Warning
+                        },
                         message: msg_part,
                         source_line: None,
                     });
@@ -94,7 +118,10 @@ impl DiagnosticEngine {
         items
     }
 
-    pub fn build_repair_prompt(diagnostics: &[DiagnosticItem], file_content: Option<&str>) -> String {
+    pub fn build_repair_prompt(
+        diagnostics: &[DiagnosticItem],
+        file_content: Option<&str>,
+    ) -> String {
         let mut prompt = String::from("The following diagnostic errors were detected:\n\n");
 
         for (i, d) in diagnostics.iter().enumerate() {

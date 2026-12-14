@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -430,13 +430,25 @@ mod tests {
     fn test_get_provider_spec_includes_all_v1_0_0_providers() {
         let required = [
             ("clinepass", "https://api.cline.bot/api/v1/auth/token"),
-            ("codebuddy-cn", "https://copilot.tencent.com/v2/plugin/auth/token"),
-            ("codebuddy-intl", "https://www.codebuddy.ai/v2/plugin/auth/token"),
+            (
+                "codebuddy-cn",
+                "https://copilot.tencent.com/v2/plugin/auth/token",
+            ),
+            (
+                "codebuddy-intl",
+                "https://www.codebuddy.ai/v2/plugin/auth/token",
+            ),
             ("minimax-code", "https://account.minimax.cn/oauth2/token"),
-            ("minimax-code-global", "https://account.minimax.io/oauth2/token"),
+            (
+                "minimax-code-global",
+                "https://account.minimax.io/oauth2/token",
+            ),
             ("muse", "https://auth.meta.com/oidc/device/token/"),
             ("nous", "https://portal.nousresearch.com/api/oauth/token"),
-            ("qoder-cn", "https://openapi.qoder.com.cn/api/v1/deviceToken/poll"),
+            (
+                "qoder-cn",
+                "https://openapi.qoder.com.cn/api/v1/deviceToken/poll",
+            ),
         ];
         for (id, expected_token_url) in required {
             let spec = get_provider_spec(id).unwrap_or_else(|| panic!("missing spec: {}", id));

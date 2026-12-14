@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -7,6 +7,33 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn zero_history_limit_keeps_no_records() {
+        let mut detector = DoomLoopDetector::new(1, 0);
+        detector.record_and_check("read_file", &serde_json::json!({"path": "x"}));
+        assert!(detector.history().is_empty());
+    }
+
+    #[test]
+    fn string_arguments_are_hashed_as_json_strings() {
+        let actual = DoomLoopDetector::compute_input_hash(&Value::String("tool args".to_owned()));
+        let serialized = serde_json::to_string("tool args").unwrap();
+        let expected = digest(&SHA256, serialized.as_bytes());
+        assert_eq!(actual, hex_encode(expected.as_ref())[..16]);
+    }
+
+    #[test]
+    fn null_arguments_use_the_reference_empty_object_serialization() {
+        let actual = DoomLoopDetector::compute_input_hash(&Value::Null);
+        let expected = digest(&SHA256, b"{}");
+        assert_eq!(actual, hex_encode(expected.as_ref())[..16]);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallRecord {
@@ -44,7 +71,11 @@ impl DoomLoopDetector {
     }
 
     pub fn compute_input_hash(input: &Value) -> String {
-        let serialized = input.to_string();
+        let serialized = if input.is_null() {
+            "{}".to_owned()
+        } else {
+            serde_json::to_string(input).unwrap_or_else(|_| input.to_string())
+        };
         let hash = digest(&SHA256, serialized.as_bytes());
         let hex = hex_encode(hash.as_ref());
         hex[..16.min(hex.len())].to_string()
@@ -65,7 +96,8 @@ impl DoomLoopDetector {
 
         self.history.push(record);
         if self.history.len() > self.history_limit {
-            self.history.remove(0);
+            let excess = self.history.len() - self.history_limit;
+            self.history.drain(..excess);
         }
 
         if self.history.len() >= self.max_consecutive_identical {
@@ -98,6 +130,10 @@ impl DoomLoopDetector {
 
     pub fn history(&self) -> &[ToolCallRecord] {
         &self.history
+    }
+
+    pub fn threshold(&self) -> usize {
+        self.max_consecutive_identical
     }
 }
 

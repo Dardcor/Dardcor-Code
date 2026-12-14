@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -81,6 +81,7 @@ impl WorkspaceChunkIndexer {
 
         let total_lines = line_ranges.len();
         let window_size = config.window_size_lines.max(1);
+        let max_chars = config.max_chars_per_chunk;
         let overlap = config.overlap_lines.min(window_size.saturating_sub(1));
         let step = (window_size - overlap).max(1);
 
@@ -100,8 +101,8 @@ impl WorkspaceChunkIndexer {
             let mut chunk_slice = &content[start_offset..end_offset];
             let mut final_end_offset = end_offset;
 
-            if chunk_slice.len() > config.max_chars_per_chunk && config.max_chars_per_chunk > 0 {
-                let limit = config.max_chars_per_chunk;
+            if chunk_slice.len() > max_chars && max_chars > 0 {
+                let limit = max_chars;
                 let mut valid_end = limit;
                 while !content.is_char_boundary(start_offset + valid_end) && valid_end > 0 {
                     valid_end -= 1;
@@ -131,7 +132,15 @@ impl WorkspaceChunkIndexer {
             if end_line_idx == total_lines {
                 break;
             }
-            line_idx += step;
+            if max_chars > 0 && final_end_offset < end_offset {
+                let mut next_line = line_idx + 1;
+                while next_line < end_line_idx && line_ranges[next_line].0 < final_end_offset {
+                    next_line += 1;
+                }
+                line_idx = next_line.max(line_idx + 1);
+            } else {
+                line_idx += step;
+            }
         }
 
         result
@@ -158,7 +167,8 @@ impl WorkspaceChunkIndexer {
             self.chunks.push(chunk.clone());
         }
 
-        self.file_to_chunks.insert(file_path.to_string(), chunk_indices);
+        self.file_to_chunks
+            .insert(file_path.to_string(), chunk_indices);
         new_chunks
     }
 
@@ -267,5 +277,31 @@ impl WorkspaceChunkIndexer {
             .filter(|s| s.len() >= 2)
             .map(|s| s.to_string())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn chunk_offsets_remain_valid_when_multibyte_content_hits_char_limit() {
+        let content = "ééé\nnext\n";
+        let chunks = WorkspaceChunkIndexer::chunk_source(
+            "test.rs",
+            content,
+            &ChunkingConfig {
+                window_size_lines: 2,
+                overlap_lines: 0,
+                max_chars_per_chunk: 3,
+            },
+        );
+
+        assert!(!chunks.is_empty());
+        for chunk in chunks {
+            assert!(content.is_char_boundary(chunk.start_offset));
+            assert!(content.is_char_boundary(chunk.end_offset));
+            assert!(chunk.end_offset > chunk.start_offset);
+        }
     }
 }

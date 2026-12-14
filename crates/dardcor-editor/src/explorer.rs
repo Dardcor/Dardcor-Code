@@ -3,7 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 use crate::{
-    icons::{icon_button, paint_file_icon, paint_folder_icon, paint_ui_icon, ui_icon_glyph, UiIcon},
+    icons::{
+        icon_button, paint_file_icon, paint_folder_icon, paint_ui_icon, ui_icon_glyph, UiIcon,
+    },
     theme::{codicon_font, ThemePalette},
 };
 use eframe::egui::{self, Align2, Color32, Key, Pos2, RichText, ScrollArea, Sense, Stroke, Vec2};
@@ -47,6 +49,7 @@ pub enum ExplorerExtraEvent {
     PathRenamed { old: PathBuf, new: PathBuf },
     FindInFolder(String),
     OpenCommitDiff(String),
+    RestoreLocalHistory(String),
     CloseOpenEditor(usize),
     ActivateOpenEditor(usize),
 }
@@ -100,9 +103,11 @@ pub fn read_dir_entries(path: &Path) -> io::Result<Vec<TreeEntry>> {
         });
     }
     list.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     Ok(list)
 }
@@ -157,7 +162,11 @@ pub fn scan_outline(text: &str, lang_id: &str) -> Vec<OutlineSymbol> {
             continue;
         }
         for (kw, kind, color) in [
-            ("pub(crate) async fn ", "fn", Color32::from_rgb(220, 220, 170)),
+            (
+                "pub(crate) async fn ",
+                "fn",
+                Color32::from_rgb(220, 220, 170),
+            ),
             ("pub(crate) fn ", "fn", Color32::from_rgb(220, 220, 170)),
             ("pub(super) fn ", "fn", Color32::from_rgb(220, 220, 170)),
             ("pub const fn ", "fn", Color32::from_rgb(220, 220, 170)),
@@ -179,13 +188,29 @@ pub fn scan_outline(text: &str, lang_id: &str) -> Vec<OutlineSymbol> {
             ("impl ", "I", Color32::from_rgb(197, 134, 192)),
             ("pub mod ", "M", Color32::from_rgb(156, 220, 254)),
             ("mod ", "M", Color32::from_rgb(156, 220, 254)),
-            ("export default async function ", "fn", Color32::from_rgb(220, 220, 170)),
-            ("export default function ", "fn", Color32::from_rgb(220, 220, 170)),
-            ("export async function ", "fn", Color32::from_rgb(220, 220, 170)),
+            (
+                "export default async function ",
+                "fn",
+                Color32::from_rgb(220, 220, 170),
+            ),
+            (
+                "export default function ",
+                "fn",
+                Color32::from_rgb(220, 220, 170),
+            ),
+            (
+                "export async function ",
+                "fn",
+                Color32::from_rgb(220, 220, 170),
+            ),
             ("export function ", "fn", Color32::from_rgb(220, 220, 170)),
             ("async function ", "fn", Color32::from_rgb(220, 220, 170)),
             ("function ", "fn", Color32::from_rgb(220, 220, 170)),
-            ("export default class ", "C", Color32::from_rgb(78, 201, 176)),
+            (
+                "export default class ",
+                "C",
+                Color32::from_rgb(78, 201, 176),
+            ),
             ("export class ", "C", Color32::from_rgb(78, 201, 176)),
             ("class ", "C", Color32::from_rgb(78, 201, 176)),
             ("export interface ", "I", Color32::from_rgb(78, 201, 176)),
@@ -364,7 +389,11 @@ pub fn sort_and_filter_outline(
         OutlineSortMode::Kind => out.sort_by(|a, b| {
             a.kind
                 .cmp(b.kind)
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
                 .then_with(|| a.line.cmp(&b.line))
         }),
     }
@@ -421,6 +450,7 @@ pub struct ExplorerState {
     pub pending: Option<TreePendingAction>,
     pub input_name: String,
     pub focus_input: bool,
+    pub show_open_editors: bool,
     pub open_editors_open: bool,
     pub workspace_open: bool,
     pub outline_open: bool,
@@ -454,7 +484,8 @@ impl ExplorerState {
             pending: None,
             input_name: String::new(),
             focus_input: false,
-            open_editors_open: false,
+            show_open_editors: false,
+            open_editors_open: true,
             workspace_open: true,
             outline_open: false,
             timeline_open: false,
@@ -594,10 +625,11 @@ impl ExplorerState {
     pub fn compare_with_selected(&mut self, path: &Path) -> Option<(PathBuf, PathBuf)> {
         let left = self.compare_source.clone()?;
         let right = path.to_path_buf();
-        self.parity_actions.push(ExplorerParityAction::CompareFiles {
-            left: left.clone(),
-            right: right.clone(),
-        });
+        self.parity_actions
+            .push(ExplorerParityAction::CompareFiles {
+                left: left.clone(),
+                right: right.clone(),
+            });
         Some((left, right))
     }
 
@@ -734,7 +766,11 @@ impl ExplorerState {
                             0.74,
                         );
                     }
-                    paint_file_icon(&painter, Pos2::new(rect.left() + 28.0, rect.center().y), ed.name);
+                    paint_file_icon(
+                        &painter,
+                        Pos2::new(rect.left() + 28.0, rect.center().y),
+                        ed.name,
+                    );
                     painter.text(
                         Pos2::new(rect.left() + 40.0, rect.center().y),
                         Align2::LEFT_CENTER,
@@ -747,7 +783,8 @@ impl ExplorerState {
                         },
                     );
                     if close_resp.clicked() {
-                        self.extra_events.push(ExplorerExtraEvent::CloseOpenEditor(ed.index));
+                        self.extra_events
+                            .push(ExplorerExtraEvent::CloseOpenEditor(ed.index));
                     } else if resp.clicked() {
                         self.extra_events
                             .push(ExplorerExtraEvent::ActivateOpenEditor(ed.index));
@@ -777,7 +814,11 @@ impl ExplorerState {
                 ui.label(
                     RichText::new("EXPLORER")
                         .size(11.0)
-                        .color(if palette.dark { Color32::WHITE } else { palette.text })
+                        .color(if palette.dark {
+                            Color32::WHITE
+                        } else {
+                            palette.text
+                        })
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -796,7 +837,10 @@ impl ExplorerState {
                                 ui.close_menu();
                             }
                             ui.separator();
-                            if ui.checkbox(&mut self.open_editors_open, "Open Editors").clicked() {
+                            if ui
+                                .checkbox(&mut self.show_open_editors, "Open Editors")
+                                .clicked()
+                            {
                                 ui.close_menu();
                             }
                             if ui.checkbox(&mut self.outline_open, "Outline").clicked() {
@@ -805,10 +849,16 @@ impl ExplorerState {
                             if ui.checkbox(&mut self.timeline_open, "Timeline").clicked() {
                                 ui.close_menu();
                             }
-                            if ui.checkbox(&mut self.compact_folders, "Compact Folders").clicked() {
+                            if ui
+                                .checkbox(&mut self.compact_folders, "Compact Folders")
+                                .clicked()
+                            {
                                 ui.close_menu();
                             }
-                            if ui.checkbox(&mut self.filter_open, "Filter on Type").clicked() {
+                            if ui
+                                .checkbox(&mut self.filter_open, "Filter on Type")
+                                .clicked()
+                            {
                                 if !self.filter_open {
                                     self.filter_query.clear();
                                 }
@@ -829,7 +879,7 @@ impl ExplorerState {
             });
         });
 
-        if !open_editors.is_empty() || self.open_editors_open {
+        if self.show_open_editors {
             self.render_open_editors_section(ui, open_editors, palette);
         }
 
@@ -872,7 +922,11 @@ impl ExplorerState {
                     Align2::LEFT_CENTER,
                     &ws_name,
                     egui::FontId::proportional(11.0),
-                    if palette.dark { Color32::WHITE } else { palette.text },
+                    if palette.dark {
+                        Color32::WHITE
+                    } else {
+                        palette.text
+                    },
                 );
                 if t_resp.clicked() {
                     self.workspace_open = !self.workspace_open;
@@ -973,11 +1027,8 @@ impl ExplorerState {
                 });
         }
 
-        let (tree_height, outline_max_h, timeline_max_h) = balance_accordion_heights(
-            ui.available_height(),
-            self.outline_open,
-            self.timeline_open,
-        );
+        let (tree_height, outline_max_h, timeline_max_h) =
+            balance_accordion_heights(ui.available_height(), self.outline_open, self.timeline_open);
 
         if self.workspace_open {
             ScrollArea::vertical()
@@ -1100,23 +1151,34 @@ impl ExplorerState {
                                                 )
                                             };
                                             ui.label(
-                                                RichText::new(meta)
-                                                    .size(10.0)
-                                                    .color(palette.muted),
+                                                RichText::new(meta).size(10.0).color(palette.muted),
                                             );
                                         }
                                         if resp.hovered() {
-                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
-                                        if resp
-                                            .on_hover_text("Click to view commit diff")
-                                            .clicked()
-                                            && entry.hash.len() >= 6
-                                            && entry.hash.chars().all(|c| c.is_ascii_hexdigit())
-                                        {
-                                            self.extra_events.push(
-                                                ExplorerExtraEvent::OpenCommitDiff(entry.hash),
-                                            );
+                                        let is_local = entry.hash.starts_with("local:");
+                                        let hover_tip = if is_local {
+                                            "Click to restore Local History snapshot"
+                                        } else {
+                                            "Click to view commit diff"
+                                        };
+                                        if resp.on_hover_text(hover_tip).clicked() {
+                                            if let Some(snap_id) = entry.hash.strip_prefix("local:")
+                                            {
+                                                self.extra_events.push(
+                                                    ExplorerExtraEvent::RestoreLocalHistory(
+                                                        snap_id.to_string(),
+                                                    ),
+                                                );
+                                            } else if entry.hash.len() >= 6
+                                                && entry.hash.chars().all(|c| c.is_ascii_hexdigit())
+                                            {
+                                                self.extra_events.push(
+                                                    ExplorerExtraEvent::OpenCommitDiff(entry.hash),
+                                                );
+                                            }
                                         }
                                     });
                                 });
@@ -1153,11 +1215,8 @@ impl ExplorerState {
                         };
                     }
                 });
-                let sorted_outline = sort_and_filter_outline(
-                    outline,
-                    self.outline_sort,
-                    &self.outline_filter,
-                );
+                let sorted_outline =
+                    sort_and_filter_outline(outline, self.outline_sort, &self.outline_filter);
                 ScrollArea::vertical()
                     .id_salt("outline_scroll")
                     .max_height(outline_max_h)
@@ -1195,9 +1254,7 @@ impl ExplorerState {
                                     if ui
                                         .selectable_label(
                                             false,
-                                            RichText::new(&sym.name)
-                                                .size(12.0)
-                                                .color(palette.text),
+                                            RichText::new(&sym.name).size(12.0).color(palette.text),
                                         )
                                         .clicked()
                                     {
@@ -1332,13 +1389,7 @@ impl ExplorerState {
             } else {
                 UiIcon::ChevronRight
             };
-            paint_ui_icon(
-                &painter,
-                Pos2::new(base_x, cy),
-                chev,
-                palette.muted,
-                0.8,
-            );
+            paint_ui_icon(&painter, Pos2::new(base_x, cy), chev, palette.muted, 0.8);
             let folder_col = if is_selected {
                 palette.accent_bright
             } else if palette.name == "Dardcor Code Default" {
@@ -1346,7 +1397,12 @@ impl ExplorerState {
             } else {
                 palette.accent
             };
-            paint_folder_icon(&painter, Pos2::new(base_x + 15.0, cy), is_expanded, folder_col);
+            paint_folder_icon(
+                &painter,
+                Pos2::new(base_x + 15.0, cy),
+                is_expanded,
+                folder_col,
+            );
         } else {
             paint_file_icon(&painter, Pos2::new(base_x + 14.0, cy), &entry.name);
         }
@@ -1470,13 +1526,12 @@ impl ExplorerState {
                 ui.close_menu();
             }
             ui.separator();
-            let active_sel: Vec<PathBuf> = if self.selected_paths.contains(&entry.path)
-                && !self.selected_paths.is_empty()
-            {
-                self.selected_paths.iter().cloned().collect()
-            } else {
-                vec![entry.path.clone()]
-            };
+            let active_sel: Vec<PathBuf> =
+                if self.selected_paths.contains(&entry.path) && !self.selected_paths.is_empty() {
+                    self.selected_paths.iter().cloned().collect()
+                } else {
+                    vec![entry.path.clone()]
+                };
             if ui.button("Cut").clicked() {
                 let n = active_sel.len();
                 self.set_clipboard_cut(active_sel.clone());
@@ -1554,10 +1609,7 @@ impl ExplorerState {
                         }
                         events.push(ExplorerEvent::Status(format!(
                             "Duplicated to {}",
-                            copy_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
+                            copy_path.file_name().unwrap_or_default().to_string_lossy()
                         )));
                     }
                     Err(e) => events.push(ExplorerEvent::Status(e.to_string())),
@@ -1639,7 +1691,10 @@ impl ExplorerState {
                 commit = true;
             }
             if ui.input(|i| i.key_pressed(Key::Escape))
-                || (!just_focused && resp.lost_focus() && !commit && ui.input(|i| i.pointer.any_pressed()))
+                || (!just_focused
+                    && resp.lost_focus()
+                    && !commit
+                    && ui.input(|i| i.pointer.any_pressed()))
             {
                 cancel = true;
             }
@@ -1762,7 +1817,11 @@ fn section_header(ui: &mut egui::Ui, title: &str, open: bool, palette: &ThemePal
         Align2::LEFT_CENTER,
         title,
         egui::FontId::proportional(11.0),
-        if palette.dark { Color32::WHITE } else { palette.text },
+        if palette.dark {
+            Color32::WHITE
+        } else {
+            palette.text
+        },
     );
     resp.clicked()
 }
@@ -1929,7 +1988,10 @@ mod tests {
         assert!(!file_a.exists());
 
         state.select_for_compare(base.join("hello.txt"));
-        assert_eq!(state.compare_source.as_deref(), Some(base.join("hello.txt").as_path()));
+        assert_eq!(
+            state.compare_source.as_deref(),
+            Some(base.join("hello.txt").as_path())
+        );
         let pair = state.compare_with_selected(&dst_dir.join("hello.txt"));
         assert!(pair.is_some());
 

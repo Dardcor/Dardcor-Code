@@ -141,15 +141,23 @@ impl WebFetchTool {
 
         if let Some(host_str) = parsed.host_str() {
             let port = parsed.port_or_known_default().unwrap_or(80);
-            if let Ok(addrs) = tokio::net::lookup_host((host_str, port)).await {
-                for addr in addrs {
-                    if Self::is_blocked_ip(addr.ip()) {
-                        return Err(WebFetchError::SsrfBlocked(format!(
-                            "Resolved IP is disallowed: {}",
-                            addr.ip()
-                        )));
-                    }
+            let addrs = tokio::net::lookup_host((host_str, port))
+                .await
+                .map_err(|error| WebFetchError::HttpFailed(error.to_string()))?;
+            let mut resolved = false;
+            for addr in addrs {
+                resolved = true;
+                if Self::is_blocked_ip(addr.ip()) {
+                    return Err(WebFetchError::SsrfBlocked(format!(
+                        "Resolved IP is disallowed: {}",
+                        addr.ip()
+                    )));
                 }
+            }
+            if !resolved {
+                return Err(WebFetchError::HttpFailed(
+                    "Host resolved to no addresses".to_owned(),
+                ));
             }
         }
 
@@ -168,6 +176,27 @@ impl WebFetchTool {
 
         let final_url = resp.url().to_string();
         Self::validate_url(&final_url)?;
+        if let Some(host) = resp.url().host_str() {
+            let port = resp.url().port_or_known_default().unwrap_or(80);
+            let addrs = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|error| WebFetchError::HttpFailed(error.to_string()))?;
+            let mut resolved = false;
+            for addr in addrs {
+                resolved = true;
+                if Self::is_blocked_ip(addr.ip()) {
+                    return Err(WebFetchError::SsrfBlocked(format!(
+                        "Resolved redirect IP is disallowed: {}",
+                        addr.ip()
+                    )));
+                }
+            }
+            if !resolved {
+                return Err(WebFetchError::HttpFailed(
+                    "Redirect host resolved to no addresses".to_owned(),
+                ));
+            }
+        }
 
         let status = resp.status().as_u16();
         let content_type = resp
@@ -178,14 +207,15 @@ impl WebFetchTool {
             .to_string();
 
         let raw_body = resp
-            .text()
+            .bytes()
             .await
             .map_err(|e| WebFetchError::HttpFailed(e.to_string()))?;
+        let raw_body = String::from_utf8_lossy(&raw_body);
 
         let extracted = if content_type.contains("text/html") {
             Self::html_to_text(&raw_body)
         } else {
-            raw_body
+            raw_body.into_owned()
         };
 
         let (text, truncated) = if extracted.chars().count() > max_chars {

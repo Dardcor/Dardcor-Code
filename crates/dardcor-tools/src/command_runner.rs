@@ -1,11 +1,11 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -25,15 +25,16 @@ impl CommandRunner {
         cwd: P,
         timeout_ms: u64,
     ) -> Result<CommandOutput, std::io::Error> {
-        let (shell, flag) = if cfg!(target_os = "windows") {
-            ("powershell", "-Command")
+        let mut command = if cfg!(target_os = "windows") {
+            let mut command = Command::new("cmd.exe");
+            command.arg("/C").arg(cmd_str);
+            command
         } else {
-            ("bash", "-c")
+            let mut command = Command::new("bash");
+            command.arg("-c").arg(cmd_str);
+            command
         };
-
-        let mut child = Command::new(shell)
-            .arg(flag)
-            .arg(cmd_str)
+        let mut child = command
             .current_dir(cwd)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -41,20 +42,32 @@ impl CommandRunner {
 
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
+        let stdout_task = tokio::spawn(async move {
+            let mut buffer = Vec::new();
+            if let Some(mut reader) = stdout_handle {
+                reader.read_to_end(&mut buffer).await?;
+            }
+            Ok::<_, std::io::Error>(buffer)
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buffer = Vec::new();
+            if let Some(mut reader) = stderr_handle {
+                reader.read_to_end(&mut buffer).await?;
+            }
+            Ok::<_, std::io::Error>(buffer)
+        });
 
         let timeout_duration = Duration::from_millis(timeout_ms);
         let status_res = tokio::time::timeout(timeout_duration, child.wait()).await;
 
         match status_res {
             Ok(Ok(status)) => {
-                let mut stdout_buf = Vec::new();
-                if let Some(mut h) = stdout_handle {
-                    let _ = h.read_to_end(&mut stdout_buf).await;
-                }
-                let mut stderr_buf = Vec::new();
-                if let Some(mut h) = stderr_handle {
-                    let _ = h.read_to_end(&mut stderr_buf).await;
-                }
+                let stdout_buf = stdout_task
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))??;
+                let stderr_buf = stderr_task
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))??;
                 Ok(CommandOutput {
                     exit_code: status.code(),
                     stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
@@ -65,6 +78,9 @@ impl CommandRunner {
             Ok(Err(e)) => Err(e),
             Err(_) => {
                 let _ = child.start_kill();
+                let _ = child.wait().await;
+                stdout_task.abort();
+                stderr_task.abort();
                 Ok(CommandOutput {
                     exit_code: None,
                     stdout: String::new(),

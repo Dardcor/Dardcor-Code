@@ -1,15 +1,18 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT,
+};
 use serde::{Deserialize, Serialize};
 
 pub const DEEPSEEK_WEB_BASE: &str = "https://chat.deepseek.com";
 pub const DEEPSEEK_COMPLETION_URL: &str = "https://chat.deepseek.com/api/v0/chat/completion";
-pub const DEEPSEEK_POW_CHALLENGE_URL: &str = "https://chat.deepseek.com/api/v0/chat/create_pow_challenge";
+pub const DEEPSEEK_POW_CHALLENGE_URL: &str =
+    "https://chat.deepseek.com/api/v0/chat/create_pow_challenge";
 
 const SHA3_256_RATE_BYTES: usize = 136;
 const SHA3_DOMAIN_SUFFIX: u8 = 0x06;
@@ -228,7 +231,10 @@ impl DeepSeekWebClient {
             HeaderValue::from_static("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"),
         );
         headers.insert(ORIGIN, HeaderValue::from_static(DEEPSEEK_WEB_BASE));
-        headers.insert(REFERER, HeaderValue::from_static("https://chat.deepseek.com/"));
+        headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://chat.deepseek.com/"),
+        );
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert("X-Client-Platform", HeaderValue::from_static("web"));
         headers.insert("X-Client-Version", HeaderValue::from_static("2.0.0"));

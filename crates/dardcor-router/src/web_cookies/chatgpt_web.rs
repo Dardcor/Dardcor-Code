@@ -1,18 +1,22 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 pub const CHATGPT_WEB_BASE: &str = "https://chatgpt.com";
 pub const CHATGPT_CONVERSATION_URL: &str = "https://chatgpt.com/backend-api/conversation";
-pub const CHATGPT_SENTINEL_PREPARE_URL: &str = "https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare";
-pub const CHATGPT_SENTINEL_REQUIREMENTS_URL: &str = "https://chatgpt.com/backend-api/sentinel/chat-requirements";
+pub const CHATGPT_SENTINEL_PREPARE_URL: &str =
+    "https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare";
+pub const CHATGPT_SENTINEL_REQUIREMENTS_URL: &str =
+    "https://chatgpt.com/backend-api/sentinel/chat-requirements";
 
 pub const SENTINEL_PREPARE_HEADER: &str = "OpenAI-Sentinel-Chat-Requirements-Prepare-Token";
 pub const SENTINEL_REQUIREMENTS_HEADER: &str = "OpenAI-Sentinel-Chat-Requirements-Token";
@@ -59,7 +63,13 @@ fn build_sentinel_fingerprint(user_agent: &str, counter: u64, elapsed_ms: u64) -
         "",
         8,
         0,
-        0, 0, 0, 0, 0, 0, 0
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
     ])
 }
 
@@ -69,7 +79,11 @@ pub fn build_sentinel_prepare_token(user_agent: &str) -> String {
     format!("{SENTINEL_PREPARE_PREFIX}{encoded}")
 }
 
-pub fn solve_sentinel_pow(seed: &str, difficulty: &str, user_agent: &str) -> Result<String, String> {
+pub fn solve_sentinel_pow(
+    seed: &str,
+    difficulty: &str,
+    user_agent: &str,
+) -> Result<String, String> {
     if seed.is_empty() || difficulty.is_empty() {
         return Err("Sentinel proof-of-work requires non-empty seed and difficulty".to_string());
     }
@@ -83,7 +97,9 @@ pub fn solve_sentinel_pow(seed: &str, difficulty: &str, user_agent: &str) -> Res
         let digest = sentinel_hash(&candidate);
         let prefix = digest.get(..diff_len).unwrap_or(&digest);
         if prefix <= difficulty {
-            return Ok(format!("{SENTINEL_PROOF_PREFIX}{encoded}{SENTINEL_PROOF_SUFFIX}"));
+            return Ok(format!(
+                "{SENTINEL_PROOF_PREFIX}{encoded}{SENTINEL_PROOF_SUFFIX}"
+            ));
         }
     }
     Err("ChatGPT sentinel proof-of-work exhausted iteration budget".to_string())
@@ -239,13 +255,20 @@ fn parse_array_index(seg: &str, len: usize, allow_end: bool) -> Result<usize, St
     if allow_end && seg == "-" {
         return Ok(len);
     }
-    if seg.is_empty() || (seg.len() > 1 && seg.starts_with('0')) || !seg.chars().all(|c| c.is_ascii_digit()) {
+    if seg.is_empty()
+        || (seg.len() > 1 && seg.starts_with('0'))
+        || !seg.chars().all(|c| c.is_ascii_digit())
+    {
         return Err(format!("Invalid ChatGPT Web array index: {seg}"));
     }
     let idx: usize = seg
         .parse()
         .map_err(|_| format!("Invalid ChatGPT Web array index: {seg}"))?;
-    let max_idx = if allow_end { len } else { len.saturating_sub(1) };
+    let max_idx = if allow_end {
+        len
+    } else {
+        len.saturating_sub(1)
+    };
     if (!allow_end && len == 0) || idx > max_idx {
         return Err(format!("ChatGPT Web array index out of bounds: {seg}"));
     }
@@ -522,15 +545,14 @@ impl ChatGptWebClient {
         headers
     }
 
-    pub fn build_payload(
-        model: &str,
-        prompt: &str,
-        parent_id: &str,
-    ) -> ChatGptConversationPayload {
-        let msg_id = format!("msg_{}", std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis());
+    pub fn build_payload(model: &str, prompt: &str, parent_id: &str) -> ChatGptConversationPayload {
+        let msg_id = format!(
+            "msg_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        );
 
         ChatGptConversationPayload {
             action: "next".to_string(),
@@ -564,7 +586,11 @@ impl ChatGptWebClient {
         }
 
         let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
-        let parts = val.get("message")?.get("content")?.get("parts")?.as_array()?;
+        let parts = val
+            .get("message")?
+            .get("content")?
+            .get("parts")?
+            .as_array()?;
         let first = parts.first()?.as_str()?;
         Some(first.to_string())
     }
@@ -594,11 +620,13 @@ mod tests {
 
         let hdrs = build_sentinel_headers(Some("req_tok"), Some(&proof), None);
         assert_eq!(
-            hdrs.get(SENTINEL_REQUIREMENTS_HEADER).and_then(|v| v.to_str().ok()),
+            hdrs.get(SENTINEL_REQUIREMENTS_HEADER)
+                .and_then(|v| v.to_str().ok()),
             Some("req_tok")
         );
         assert_eq!(
-            hdrs.get(SENTINEL_PROOF_HEADER).and_then(|v| v.to_str().ok()),
+            hdrs.get(SENTINEL_PROOF_HEADER)
+                .and_then(|v| v.to_str().ok()),
             Some(proof.as_str())
         );
     }

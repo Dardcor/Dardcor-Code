@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -27,7 +27,8 @@ impl CodeBlockProcessor {
         let mut block_index = 0;
 
         let fence_re = Regex::new(r"^(```+|~~~+)([\w\-+.]*)\s*(.*)$").unwrap();
-        let filepath_re = Regex::new(r"(?i)(?:^|[\s#/*;<!-])(?:filepath|file|path):\s*([^\s*`'<>]+)").unwrap();
+        let filepath_re =
+            Regex::new(r"(?i)(?:^|[\s#/*;<!-])(?:filepath|file|path):\s*([^\s*`'<>]+)").unwrap();
 
         while idx < lines.len() {
             let line = lines[idx];
@@ -46,7 +47,9 @@ impl CodeBlockProcessor {
 
                 while idx < lines.len() {
                     let code_line = lines[idx];
-                    if code_line.trim_end().starts_with(fence) && code_line.trim_end().len() >= fence.len() {
+                    if code_line.trim_end().starts_with(fence)
+                        && code_line.trim_end().len() >= fence.len()
+                    {
                         break;
                     }
 
@@ -86,7 +89,10 @@ impl CodeBlockProcessor {
     fn scan_vulnerabilities(code: &str) -> Vec<String> {
         let mut vulns = Vec::new();
 
-        let secret_re = Regex::new(r#"(?i)(?:api_key|secret|token|password)\s*[:=]\s*["']([A-Za-z0-9_\-]{16,})["']"#).unwrap();
+        let secret_re = Regex::new(
+            r#"(?i)(?:api_key|secret|token|password)\s*[:=]\s*["']([A-Za-z0-9_\-]{16,})["']"#,
+        )
+        .unwrap();
         if secret_re.is_match(code) {
             vulns.push("Potential hardcoded API key or credential secret detected".to_string());
         }

@@ -43,32 +43,188 @@ struct ToolDef {
 }
 
 const CLI_TOOLS: &[ToolDef] = &[
-    ToolDef { id: "claude", name: "Claude Code", binary: "claude", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "codex", name: "OpenAI Codex CLI", binary: "codex", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "opencode", name: "OpenCode", binary: "opencode", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "cline", name: "Cline", binary: "cline", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "kilo", name: "Kilo Code", binary: "kilo", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "roo", name: "Roo Code", binary: "roo", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "continue", name: "Continue", binary: "continue", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "cursor", name: "Cursor", binary: "cursor", config_type: "guide", supports_auto_config: false },
-    ToolDef { id: "copilot", name: "GitHub Copilot", binary: "github-copilot-cli", config_type: "guide", supports_auto_config: false },
-    ToolDef { id: "droid", name: "Factory Droid", binary: "droid", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "amp", name: "Amp Code", binary: "amp", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "qwen", name: "Qwen Code", binary: "qwen", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "deepseek-tui", name: "DeepSeek TUI", binary: "deepseek-tui", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "openclaw", name: "OpenClaw", binary: "openclaw", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "hermes", name: "Hermes Agent", binary: "hermes", config_type: "yaml", supports_auto_config: true },
-    ToolDef { id: "cowork", name: "Dardcor Cowork", binary: "cowork", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "grok-build", name: "Grok Build", binary: "grok", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "devin", name: "Devin CLI", binary: "devin", config_type: "guide", supports_auto_config: false },
-    ToolDef { id: "jcode", name: "JCode", binary: "jcode", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "pi", name: "Pi Coding Agent", binary: "pi", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "omp", name: "Oh My Pi", binary: "omp", config_type: "yaml", supports_auto_config: true },
-    ToolDef { id: "crush", name: "Crush", binary: "crush", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "forge", name: "ForgeCode", binary: "forge", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "smelt", name: "Smelt", binary: "smelt", config_type: "json", supports_auto_config: true },
-    ToolDef { id: "codewhale", name: "CodeWhale", binary: "codewhale", config_type: "toml", supports_auto_config: true },
-    ToolDef { id: "opendesign", name: "OpenDesign", binary: "opendesign", config_type: "guide", supports_auto_config: false },
+    ToolDef {
+        id: "claude",
+        name: "Claude Code",
+        binary: "claude",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "codex",
+        name: "OpenAI Codex CLI",
+        binary: "codex",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "opencode",
+        name: "OpenCode",
+        binary: "opencode",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "cline",
+        name: "Cline",
+        binary: "cline",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "kilo",
+        name: "Kilo Code",
+        binary: "kilo",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "roo",
+        name: "Roo Code",
+        binary: "roo",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "continue",
+        name: "Continue",
+        binary: "continue",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "cursor",
+        name: "Cursor",
+        binary: "cursor",
+        config_type: "guide",
+        supports_auto_config: false,
+    },
+    ToolDef {
+        id: "copilot",
+        name: "GitHub Copilot",
+        binary: "github-copilot-cli",
+        config_type: "guide",
+        supports_auto_config: false,
+    },
+    ToolDef {
+        id: "droid",
+        name: "Factory Droid",
+        binary: "droid",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "amp",
+        name: "Amp Code",
+        binary: "amp",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "qwen",
+        name: "Qwen Code",
+        binary: "qwen",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "deepseek-tui",
+        name: "DeepSeek TUI",
+        binary: "deepseek-tui",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "openclaw",
+        name: "OpenClaw",
+        binary: "openclaw",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "hermes",
+        name: "Hermes Agent",
+        binary: "hermes",
+        config_type: "yaml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "cowork",
+        name: "Dardcor Cowork",
+        binary: "cowork",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "grok-build",
+        name: "Grok Build",
+        binary: "grok",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "devin",
+        name: "Devin CLI",
+        binary: "devin",
+        config_type: "guide",
+        supports_auto_config: false,
+    },
+    ToolDef {
+        id: "jcode",
+        name: "JCode",
+        binary: "jcode",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "pi",
+        name: "Pi Coding Agent",
+        binary: "pi",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "omp",
+        name: "Oh My Pi",
+        binary: "omp",
+        config_type: "yaml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "crush",
+        name: "Crush",
+        binary: "crush",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "forge",
+        name: "ForgeCode",
+        binary: "forge",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "smelt",
+        name: "Smelt",
+        binary: "smelt",
+        config_type: "json",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "codewhale",
+        name: "CodeWhale",
+        binary: "codewhale",
+        config_type: "toml",
+        supports_auto_config: true,
+    },
+    ToolDef {
+        id: "opendesign",
+        name: "OpenDesign",
+        binary: "opendesign",
+        config_type: "guide",
+        supports_auto_config: false,
+    },
 ];
 
 fn home_dir() -> PathBuf {
@@ -88,7 +244,11 @@ fn config_path_for(tool_id: &str) -> PathBuf {
         "codex" => home.join(".codex").join("config.toml"),
         "opencode" => xdg.join("opencode").join("opencode.json"),
         "cline" => home.join(".cline").join("data").join("globalState.json"),
-        "kilo" => home.join(".local").join("share").join("kilo").join("auth.json"),
+        "kilo" => home
+            .join(".local")
+            .join("share")
+            .join("kilo")
+            .join("auth.json"),
         "roo" => home.join(".roo").join("config.json"),
         "continue" => home.join(".continue").join("config.json"),
         "cursor" => home.join(".cursor").join("settings.json"),
@@ -201,14 +361,12 @@ fn inspect_config_file(tool_id: &str, path: &StdPath) -> (bool, Option<String>, 
                 None
             };
             let model = extract_toml_str(&content, "model").or_else(|| {
-                serde_json::from_str::<Value>(&content)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("model")
-                            .or_else(|| v.get("openAiModelId"))
-                            .and_then(|m| m.as_str())
-                            .map(str::to_owned)
-                    })
+                serde_json::from_str::<Value>(&content).ok().and_then(|v| {
+                    v.get("model")
+                        .or_else(|| v.get("openAiModelId"))
+                        .and_then(|m| m.as_str())
+                        .map(str::to_owned)
+                })
             });
             return (configured, base_url, model);
         }
@@ -279,7 +437,8 @@ fn backup_file(path: &StdPath) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     let bak = PathBuf::from(format!("{}.bak", path.display()));
-    fs::copy(path, &bak).map_err(|e| format!("Failed to create backup {}: {}", bak.display(), e))?;
+    fs::copy(path, &bak)
+        .map_err(|e| format!("Failed to create backup {}: {}", bak.display(), e))?;
     Ok(Some(bak))
 }
 
@@ -288,8 +447,7 @@ fn write_text_file(path: &StdPath, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create directory {}: {}", parent.display(), e))?;
     }
-    fs::write(path, content)
-        .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
+    fs::write(path, content).map_err(|e| format!("Failed to write {}: {}", path.display(), e))
 }
 
 fn normalize_v1_url(base_url: &str) -> String {
@@ -383,7 +541,8 @@ pub fn apply_cli_tool_config(
         }
         "codex" => {
             let existing = fs::read_to_string(&path).unwrap_or_default();
-            let cleaned = strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
+            let cleaned =
+                strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
             let mut body = String::new();
             body.push_str("# BEGIN DARDCOR-ROUTER\n");
             body.push_str(&format!("model = \"{}\"\n", effective_model));
@@ -563,7 +722,8 @@ pub fn apply_cli_tool_config(
         }
         "deepseek-tui" | "forge" | "codewhale" | "jcode" | "grok-build" => {
             let existing = fs::read_to_string(&path).unwrap_or_default();
-            let cleaned = strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
+            let cleaned =
+                strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
             let mut body = String::new();
             body.push_str("# BEGIN DARDCOR-ROUTER\n");
             body.push_str("# managed by Dardcor Router\n");
@@ -581,7 +741,8 @@ pub fn apply_cli_tool_config(
         }
         "hermes" | "omp" => {
             let existing = fs::read_to_string(&path).unwrap_or_default();
-            let cleaned = strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
+            let cleaned =
+                strip_managed_block(&existing, "# BEGIN DARDCOR-ROUTER", "# END DARDCOR-ROUTER");
             let mut body = String::new();
             body.push_str("# BEGIN DARDCOR-ROUTER\n");
             body.push_str("provider: dardcor-router\n");
@@ -840,9 +1001,10 @@ pub async fn apply_cli_tool_route(
 
     match apply_cli_tool_config(clean_tool, base_url, api_key, model) {
         Ok(val) => {
-            state
-                .store
-                .push_log("OK", format!("Applied Dardcor Router config to CLI tool '{}'", clean_tool));
+            state.store.push_log(
+                "OK",
+                format!("Applied Dardcor Router config to CLI tool '{}'", clean_tool),
+            );
             (StatusCode::OK, Json(val))
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
@@ -856,9 +1018,10 @@ pub async fn reset_cli_tool_route(
     let clean_tool = tool.trim_end_matches("-settings");
     match reset_cli_tool_config(clean_tool) {
         Ok(val) => {
-            state
-                .store
-                .push_log("INFO", format!("Reset CLI tool '{}' configuration", clean_tool));
+            state.store.push_log(
+                "INFO",
+                format!("Reset CLI tool '{}' configuration", clean_tool),
+            );
             (StatusCode::OK, Json(val))
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),

@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -38,7 +38,10 @@ mod tests {
         let manager = PtyManager::new(1024);
         assert_eq!(manager.active_session_count(), 0);
 
-        let session = manager.spawn_session(Some(PtySize { cols: 120, rows: 40 }));
+        let session = manager.spawn_session(Some(PtySize {
+            cols: 120,
+            rows: 40,
+        }));
         assert_eq!(manager.active_session_count(), 1);
         assert!(session.is_running());
 
@@ -46,7 +49,10 @@ mod tests {
         let output = session.read_output();
         assert_eq!(output, b"Welcome to Dardcor Code PTY");
 
-        session.resize(PtySize { cols: 160, rows: 50 });
+        session.resize(PtySize {
+            cols: 160,
+            rows: 50,
+        });
         assert_eq!(session.size.lock().cols, 160);
 
         assert!(manager.close_session(&session.id));
@@ -62,6 +68,12 @@ mod tests {
         assert!(session.pid().is_some());
 
         let mut rx = session.subscribe();
+        // ConPTY and interactive shells need a moment to reach their prompt before
+        // they accept input; wait for the first output bytes instead of racing them.
+        let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < ready_deadline && session.read_output().is_empty() {
+            let _ = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
+        }
         let cmd = if cfg!(target_os = "windows") {
             "echo DARDCOR_PTY_REAL_OK\r\nexit\r\n"
         } else {
@@ -72,7 +84,8 @@ mod tests {
         let mut collected = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while tokio::time::Instant::now() < deadline {
-            if let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+            if let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            {
                 collected.extend_from_slice(&chunk);
                 if String::from_utf8_lossy(&collected).contains("DARDCOR_PTY_REAL_OK") {
                     break;
@@ -84,7 +97,11 @@ mod tests {
         }
 
         let final_out = String::from_utf8_lossy(&session.read_output()).to_string();
-        assert!(final_out.contains("DARDCOR_PTY_REAL_OK"), "got output: {}", final_out);
+        assert!(
+            final_out.contains("DARDCOR_PTY_REAL_OK"),
+            "got output: {}",
+            final_out
+        );
         manager.close_session(&session.id);
     }
 }

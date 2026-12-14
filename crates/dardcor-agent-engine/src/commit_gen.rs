@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -43,13 +43,20 @@ impl CommitProposal {
 pub struct CommitGenEngine;
 
 impl CommitGenEngine {
-    pub fn deduce_from_changed_files(changed_files: &[String], diff_snippet: &str) -> CommitProposal {
+    pub fn deduce_from_changed_files(
+        changed_files: &[String],
+        diff_snippet: &str,
+    ) -> CommitProposal {
         let mut commit_type = "chore";
         let mut scope = None;
 
         let has_rust = changed_files.iter().any(|f| f.ends_with(".rs"));
-        let has_tests = changed_files.iter().any(|f| f.contains("test") || f.contains("spec"));
-        let has_docs = changed_files.iter().any(|f| f.ends_with(".md") || f.ends_with(".txt"));
+        let has_tests = changed_files
+            .iter()
+            .any(|f| f.contains("test") || f.contains("spec"));
+        let has_docs = changed_files
+            .iter()
+            .any(|f| f.ends_with(".md") || f.ends_with(".txt"));
         let has_crates = changed_files.iter().any(|f| f.contains("crates/"));
 
         if has_crates {
@@ -67,7 +74,8 @@ impl CommitGenEngine {
 
         let lower_diff = diff_snippet.to_lowercase();
 
-        if lower_diff.contains("fix") || lower_diff.contains("bug") || lower_diff.contains("error") {
+        if lower_diff.contains("fix") || lower_diff.contains("bug") || lower_diff.contains("error")
+        {
             commit_type = "fix";
         } else if has_tests && changed_files.len() == 1 {
             commit_type = "test";
@@ -75,7 +83,10 @@ impl CommitGenEngine {
             commit_type = "docs";
         } else if lower_diff.contains("refactor") {
             commit_type = "refactor";
-        } else if lower_diff.contains("feat") || lower_diff.contains("pub fn") || lower_diff.contains("impl") {
+        } else if lower_diff.contains("feat")
+            || lower_diff.contains("pub fn")
+            || lower_diff.contains("impl")
+        {
             commit_type = "feat";
         }
 
@@ -92,7 +103,10 @@ impl CommitGenEngine {
             bullets.push(format!("Modified {}", f));
         }
         if changed_files.len() > 5 {
-            bullets.push(format!("... and {} additional files", changed_files.len() - 5));
+            bullets.push(format!(
+                "... and {} additional files",
+                changed_files.len() - 5
+            ));
         }
 
         CommitProposal {

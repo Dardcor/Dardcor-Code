@@ -1,13 +1,13 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-use std::fs;
-use std::path::{Path, PathBuf};
 use dardcor_agent_engine::{IgnoreRuleSet, SmartEditOptions, SmartEditor};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadFileResult {
@@ -42,22 +42,29 @@ impl FsTools {
         max_bytes: Option<usize>,
     ) -> Result<ReadFileResult, std::io::Error> {
         let content = fs::read_to_string(path)?;
-        let lines: Vec<&str> = content.lines().collect();
+        let has_trailing_newline = content.ends_with('\n');
+        let mut lines: Vec<&str> = content.split('\n').collect();
+        if has_trailing_newline {
+            lines.pop();
+        }
         let total_lines = lines.len();
 
         let s_idx = start_line.unwrap_or(1).saturating_sub(1);
-        let e_idx = end_line.unwrap_or(total_lines).min(total_lines);
+        let e_idx = end_line.unwrap_or(total_lines).min(total_lines).max(s_idx);
 
         let selected_content = if s_idx < total_lines {
             lines[s_idx..e_idx].join("\n")
         } else {
             String::new()
         };
-
         let limit = max_bytes.unwrap_or(46080);
         let truncated = selected_content.len() > limit;
         let final_content = if truncated {
-            selected_content[..limit].to_string()
+            let mut boundary = limit.min(selected_content.len());
+            while boundary > 0 && !selected_content.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            selected_content[..boundary].to_string()
         } else {
             selected_content
         };
@@ -230,7 +237,11 @@ impl FsTools {
                             stack.push(p);
                         }
                     } else if p.is_file() {
-                        let fname = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                        let fname = p
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase();
                         if fname.contains(&q_lower) {
                             matches.push(p);
                             if matches.len() >= max_results {
@@ -310,12 +321,26 @@ impl FsTools {
         for entry in fs::read_dir(current)? {
             let entry = entry?;
             let path = entry.path();
-            if Self::is_path_ignored(root, &path, rules) {
+            let metadata = entry.metadata()?;
+            let is_dir = metadata.is_dir();
+            let ignored_path = if is_dir {
+                format!(
+                    "{}/",
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                )
+            } else {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            };
+            if rules.is_ignored(&ignored_path) {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            let metadata = entry.metadata()?;
-            let is_dir = metadata.is_dir();
 
             results.push(DirEntryInfo {
                 name,
@@ -411,7 +436,11 @@ impl FsTools {
                     if p.is_dir() {
                         stack.push(p);
                     } else if p.is_file() {
-                        let fname = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                        let fname = p
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase();
                         if fname.contains(&q_lower) {
                             matches.push(p);
                             if matches.len() >= max_results {

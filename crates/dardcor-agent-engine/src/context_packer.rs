@@ -64,8 +64,12 @@ impl ContextPacker {
             for (path, content) in open_files_context {
                 let file_tokens = Self::estimate_tokens(content);
                 let allowed_content = if file_tokens > budget.open_files_budget {
-                    let max_chars = budget.open_files_budget * 4;
-                    &content[..max_chars.min(content.len())]
+                    let max_chars = budget.open_files_budget.saturating_mul(4);
+                    let mut end = max_chars.min(content.len());
+                    while end > 0 && !content.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    &content[..end]
                 } else {
                     content
                 };
@@ -78,12 +82,12 @@ impl ContextPacker {
             content: sys_text,
         });
 
-        let mut current_history_tokens = 0;
+        let mut current_history_tokens: usize = 0;
         let mut included_history: Vec<ChatMessageItem> = Vec::new();
 
         for msg in history.iter().rev() {
             let tokens = Self::estimate_tokens(&msg.content);
-            if current_history_tokens + tokens > budget.history_budget {
+            if current_history_tokens.saturating_add(tokens) > budget.history_budget {
                 break;
             }
             current_history_tokens += tokens;
@@ -135,6 +139,23 @@ impl ContextPacker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_file_truncation_keeps_utf8_boundaries() {
+        let packed = ContextPacker::pack_conversation(
+            "system",
+            &[],
+            &[("src/lib.rs", "éééé")],
+            &ContextBudget {
+                max_tokens: 10,
+                system_budget: 1,
+                history_budget: 10,
+                open_files_budget: 1,
+            },
+        );
+
+        assert!(packed[0].content.contains("éé"));
+    }
 
     #[test]
     fn test_mark_cache_breakpoints_tags_system_and_recent_turn() {

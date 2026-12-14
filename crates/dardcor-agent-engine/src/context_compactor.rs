@@ -17,6 +17,24 @@ pub struct TruncationResult {
 
 pub struct ContextCompactor;
 
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn zero_character_limit_still_truncates_nonempty_content() {
+        let result = ContextCompactor::truncate_tool_output("x", Some(0), Some(10));
+        assert!(result.truncated);
+        assert!(result.text.contains("showing first 0 of 1 characters"));
+    }
+
+    #[test]
+    fn line_limit_is_applied_before_character_limit() {
+        let result = ContextCompactor::truncate_tool_output("12345\n67890", Some(6), Some(1));
+        assert!(result.text.contains("showing first 1 of 2 lines"));
+    }
+}
+
 impl ContextCompactor {
     pub fn truncate_tool_output(
         content: &str,
@@ -34,23 +52,14 @@ impl ContextCompactor {
             };
         }
 
-        if content.len() <= max_c {
-            let lines: Vec<&str> = content.lines().collect();
-            if lines.len() <= max_l {
-                return TruncationResult {
-                    text: content.to_string(),
-                    truncated: false,
-                    original_length: content.len(),
-                };
-            }
-
+        let lines: Vec<&str> = content.split('\n').collect();
+        if lines.len() > max_l {
             let truncated_lines = lines[..max_l].join("\n");
             let notice = format!(
                 "\n\n[... Truncated: showing first {} of {} lines. Full output omitted to preserve context window. ...]",
                 max_l,
                 lines.len()
             );
-
             return TruncationResult {
                 text: format!("{}{}", truncated_lines, notice),
                 truncated: true,
@@ -58,21 +67,27 @@ impl ContextCompactor {
             };
         }
 
-        let mut slice_idx = max_c;
-        while slice_idx > 0 && !content.is_char_boundary(slice_idx) {
-            slice_idx -= 1;
+        if max_c == 0 || content.len() > max_c {
+            let mut slice_idx = max_c.min(content.len());
+            while slice_idx > 0 && !content.is_char_boundary(slice_idx) {
+                slice_idx -= 1;
+            }
+
+            let notice = format!(
+                "\n\n[... Truncated: showing first {} of {} characters. Full output omitted to preserve context window. ...]",
+                slice_idx,
+                content.len()
+            );
+            return TruncationResult {
+                text: format!("{}{}", &content[..slice_idx], notice),
+                truncated: true,
+                original_length: content.len(),
+            };
         }
 
-        let truncated_text = &content[..slice_idx];
-        let notice = format!(
-            "\n\n[... Truncated: showing first {} of {} characters. Full output omitted to preserve context window. ...]",
-            slice_idx,
-            content.len()
-        );
-
         TruncationResult {
-            text: format!("{}{}", truncated_text, notice),
-            truncated: true,
+            text: content.to_string(),
+            truncated: false,
             original_length: content.len(),
         }
     }
@@ -87,5 +102,27 @@ impl ContextCompactor {
         }
         let threshold = threshold_ratio.unwrap_or(0.8);
         (current_token_count as f64 / max_tokens as f64) >= threshold
+    }
+}
+
+#[cfg(test)]
+mod threshold_parity_tests {
+    use super::ContextCompactor;
+
+    #[test]
+    fn zero_token_limit_never_compacts() {
+        assert!(!ContextCompactor::should_compact(100, 0, None));
+    }
+
+    #[test]
+    fn default_threshold_is_point_eight() {
+        assert!(!ContextCompactor::should_compact(79, 100, None));
+        assert!(ContextCompactor::should_compact(80, 100, None));
+    }
+
+    #[test]
+    fn custom_threshold_is_inclusive() {
+        assert!(!ContextCompactor::should_compact(2, 10, Some(0.3)));
+        assert!(ContextCompactor::should_compact(3, 10, Some(0.3)));
     }
 }

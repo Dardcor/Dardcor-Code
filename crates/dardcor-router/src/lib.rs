@@ -1,9 +1,10 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 pub mod aws_sigv4;
+pub mod gallery;
 pub mod claude_compat;
 pub mod client_detector;
 pub mod cursor_checksum;
@@ -16,8 +17,8 @@ pub mod rtk;
 pub mod security;
 pub mod server;
 pub mod store;
-pub mod tool_deduper;
 pub mod tokenizer;
+pub mod tool_deduper;
 pub mod translator;
 pub mod tunnel;
 pub mod upstream;
@@ -112,14 +113,24 @@ mod tests {
 
         let res_ver = app
             .clone()
-            .oneshot(Request::builder().uri("/api/version").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res_ver.status(), StatusCode::OK);
 
         let res_health = app
             .clone()
-            .oneshot(Request::builder().uri("/api/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res_health.status(), StatusCode::OK);
@@ -132,7 +143,12 @@ mod tests {
         assert_eq!(res_dash.status(), StatusCode::OK);
 
         let res_models = app
-            .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res_models.status(), StatusCode::OK);
@@ -171,7 +187,10 @@ mod tests {
             .unwrap();
         let val: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["success"], true);
-        assert!(val["new_content"].as_str().unwrap().contains("let val = 42;"));
+        assert!(val["new_content"]
+            .as_str()
+            .unwrap()
+            .contains("let val = 42;"));
 
         let tok_res = app
             .oneshot(
@@ -339,9 +358,13 @@ mod tests {
         let mock_url = spawn_mock_server(mock_anthropic).await;
 
         let state = AppState::in_memory();
-        state
-            .store
-            .upsert_connection(make_conn("c-ant", "anthropic", "sk-ant-secret", &mock_url, 1));
+        state.store.upsert_connection(make_conn(
+            "c-ant",
+            "anthropic",
+            "sk-ant-secret",
+            &mock_url,
+            1,
+        ));
         let app = create_router_with_state(state.clone());
 
         let resp = app
@@ -482,7 +505,9 @@ mod tests {
     #[tokio::test]
     async fn test_api_key_auth_middleware_and_model_restrictions() {
         let state = AppState::in_memory();
-        state.store.update_settings(json!({ "requireApiKey": true }));
+        state
+            .store
+            .update_settings(json!({ "requireApiKey": true }));
         let key = state.store.create_api_key("test-client");
         state
             .store
@@ -491,7 +516,12 @@ mod tests {
 
         let unauth = app
             .clone()
-            .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);

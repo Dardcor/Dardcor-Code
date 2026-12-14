@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -86,9 +86,13 @@ fn extract_text_from_value(val: &Value) -> String {
                     || item.get("type").and_then(|v| v.as_str()) == Some("input_text")
                     || item.get("type").and_then(|v| v.as_str()) == Some("output_text")
                 {
-                    item.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    item.get("text")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
                 } else {
-                    item.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    item.get("text")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
                 }
             })
             .collect::<Vec<_>>()
@@ -254,8 +258,12 @@ impl ProtocolTranslator {
                 }
                 cloned
             }
-            WireFormat::AnthropicMessages => Self::anthropic_req_to_openai_json(body, target_model, stream),
-            WireFormat::OpenAiResponses => Self::responses_req_to_openai_json(body, target_model, stream),
+            WireFormat::AnthropicMessages => {
+                Self::anthropic_req_to_openai_json(body, target_model, stream)
+            }
+            WireFormat::OpenAiResponses => {
+                Self::responses_req_to_openai_json(body, target_model, stream)
+            }
             WireFormat::Gemini => Self::gemini_req_to_openai_json(body, target_model, stream),
             WireFormat::Ollama => Self::ollama_req_to_openai_json(body, target_model, stream),
         };
@@ -280,7 +288,9 @@ impl ProtocolTranslator {
             WireFormat::OpenAiResponses => {
                 Self::openai_req_to_responses_json(&openai_canonical, target_model, stream)
             }
-            WireFormat::Ollama => Self::openai_req_to_ollama_json(&openai_canonical, target_model, stream),
+            WireFormat::Ollama => {
+                Self::openai_req_to_ollama_json(&openai_canonical, target_model, stream)
+            }
         }
     }
 
@@ -304,7 +314,9 @@ impl ProtocolTranslator {
 
         match to {
             WireFormat::OpenAiChat => openai_resp,
-            WireFormat::AnthropicMessages => Self::openai_resp_to_anthropic_json(&openai_resp, model),
+            WireFormat::AnthropicMessages => {
+                Self::openai_resp_to_anthropic_json(&openai_resp, model)
+            }
             WireFormat::OpenAiResponses => Self::openai_resp_to_responses_json(&openai_resp, model),
             WireFormat::Gemini => Self::openai_resp_to_gemini_json(&openai_resp, model),
             WireFormat::Ollama => Self::openai_resp_to_ollama_json(&openai_resp, model),
@@ -351,7 +363,9 @@ impl ProtocolTranslator {
                     });
                     if let Some(last) = out_messages.last_mut() {
                         if last.get("role").and_then(|v| v.as_str()) == Some("user") {
-                            if let Some(arr) = last.get_mut("content").and_then(|v| v.as_array_mut()) {
+                            if let Some(arr) =
+                                last.get_mut("content").and_then(|v| v.as_array_mut())
+                            {
                                 arr.push(block);
                                 continue;
                             }
@@ -382,7 +396,9 @@ impl ProtocolTranslator {
                                             .and_then(|u| u.as_str())
                                         {
                                             if let Some(rest) = url.strip_prefix("data:") {
-                                                if let Some((meta, b64)) = rest.split_once(";base64,") {
+                                                if let Some((meta, b64)) =
+                                                    rest.split_once(";base64,")
+                                                {
                                                     blocks.push(json!({
                                                         "type": "image",
                                                         "source": {
@@ -438,7 +454,11 @@ impl ProtocolTranslator {
                 if blocks.is_empty() {
                     blocks.push(json!({ "type": "text", "text": "" }));
                 }
-                let mapped_role = if role == "assistant" { "assistant" } else { "user" };
+                let mapped_role = if role == "assistant" {
+                    "assistant"
+                } else {
+                    "user"
+                };
                 out_messages.push(json!({ "role": mapped_role, "content": blocks }));
             }
         }
@@ -456,7 +476,10 @@ impl ProtocolTranslator {
         payload.insert("stream".to_string(), Value::Bool(stream));
 
         if !system_parts.is_empty() {
-            payload.insert("system".to_string(), Value::String(system_parts.join("\n\n")));
+            payload.insert(
+                "system".to_string(),
+                Value::String(system_parts.join("\n\n")),
+            );
         }
         if let Some(temp) = req.get("temperature").and_then(|v| v.as_f64()) {
             payload.insert("temperature".to_string(), Value::from(temp));
@@ -482,7 +505,10 @@ impl ProtocolTranslator {
                     if name.is_empty() {
                         continue;
                     }
-                    let desc = func.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                    let desc = func
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let schema = func
                         .get("parameters")
                         .cloned()
@@ -532,8 +558,10 @@ impl ProtocolTranslator {
                                     }
                                 }
                                 Some("tool_use") => {
-                                    let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("call_0");
-                                    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                                    let id =
+                                        b.get("id").and_then(|v| v.as_str()).unwrap_or("call_0");
+                                    let name =
+                                        b.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                                     let input_str = b
                                         .get("input")
                                         .map(|v| v.to_string())
@@ -570,7 +598,8 @@ impl ProtocolTranslator {
                                 "tool_calls": tool_calls
                             }));
                         } else if !text_parts.is_empty() {
-                            messages.push(json!({ "role": role, "content": text_parts.join("\n") }));
+                            messages
+                                .push(json!({ "role": role, "content": text_parts.join("\n") }));
                         }
 
                         for tr in tool_results {
@@ -722,7 +751,10 @@ impl ProtocolTranslator {
     }
 
     pub fn openai_resp_to_anthropic_json(resp: &Value, model: &str) -> Value {
-        let choice = resp.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first());
+        let choice = resp
+            .get("choices")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first());
         let message = choice.and_then(|c| c.get("message"));
         let mut content_blocks: Vec<Value> = Vec::new();
 
@@ -735,17 +767,26 @@ impl ProtocolTranslator {
             }
         }
 
-        if let Some(text) = message.and_then(|m| m.get("content")).and_then(|v| v.as_str()) {
+        if let Some(text) = message
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
+        {
             if !text.is_empty() {
                 content_blocks.push(json!({ "type": "text", "text": text }));
             }
         }
 
-        if let Some(tool_calls) = message.and_then(|m| m.get("tool_calls")).and_then(|v| v.as_array()) {
+        if let Some(tool_calls) = message
+            .and_then(|m| m.get("tool_calls"))
+            .and_then(|v| v.as_array())
+        {
             for tc in tool_calls {
                 let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("toolu_0");
                 let func = tc.get("function");
-                let name = func.and_then(|f| f.get("name")).and_then(|v| v.as_str()).unwrap_or("tool");
+                let name = func
+                    .and_then(|f| f.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool");
                 let input = func
                     .and_then(|f| f.get("arguments"))
                     .and_then(|a| a.as_str())
@@ -764,7 +805,10 @@ impl ProtocolTranslator {
             content_blocks.push(json!({ "type": "text", "text": "" }));
         }
 
-        let stop_reason = match choice.and_then(|c| c.get("finish_reason")).and_then(|v| v.as_str()) {
+        let stop_reason = match choice
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(|v| v.as_str())
+        {
             Some("length") => "max_tokens",
             Some("tool_calls") => "tool_use",
             _ => "end_turn",
@@ -880,9 +924,7 @@ impl ProtocolTranslator {
 
                 let mut parts = Vec::new();
                 if role == "assistant" {
-                    if let Some(reasoning) =
-                        msg.get("reasoning_content").and_then(|v| v.as_str())
-                    {
+                    if let Some(reasoning) = msg.get("reasoning_content").and_then(|v| v.as_str()) {
                         if !reasoning.is_empty() {
                             parts.push(json!({ "thought": true, "text": reasoning }));
                         }
@@ -979,7 +1021,10 @@ impl ProtocolTranslator {
                 })
                 .collect();
             if !decls.is_empty() {
-                payload.insert("tools".to_string(), json!([{ "functionDeclarations": decls }]));
+                payload.insert(
+                    "tools".to_string(),
+                    json!([{ "functionDeclarations": decls }]),
+                );
             }
         }
 
@@ -1131,7 +1176,8 @@ impl ProtocolTranslator {
                                 }));
                             }
                             _ => {
-                                let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                                let role =
+                                    item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
                                 let text = item
                                     .get("content")
                                     .map(extract_text_from_value)
@@ -1168,7 +1214,10 @@ impl ProtocolTranslator {
         if let Some(msgs) = req.get("messages").and_then(|v| v.as_array()) {
             for msg in msgs {
                 let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-                let text = msg.get("content").map(extract_text_from_value).unwrap_or_default();
+                let text = msg
+                    .get("content")
+                    .map(extract_text_from_value)
+                    .unwrap_or_default();
                 if role == "system" || role == "developer" {
                     if !text.is_empty() {
                         instructions.push(text);
@@ -1239,7 +1288,10 @@ impl ProtocolTranslator {
         out.insert("input".to_string(), Value::Array(input));
         out.insert("stream".to_string(), Value::Bool(stream));
         if !instructions.is_empty() {
-            out.insert("instructions".to_string(), Value::String(instructions.join("\n\n")));
+            out.insert(
+                "instructions".to_string(),
+                Value::String(instructions.join("\n\n")),
+            );
         }
         if let Some(mt) = req
             .get("max_output_tokens")
@@ -1425,7 +1477,11 @@ impl ProtocolTranslator {
         if let Some(contents) = req.get("contents").and_then(|v| v.as_array()) {
             for entry in contents {
                 let raw_role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-                let role = if raw_role == "model" { "assistant" } else { raw_role };
+                let role = if raw_role == "model" {
+                    "assistant"
+                } else {
+                    raw_role
+                };
                 let parts = entry
                     .get("parts")
                     .and_then(|v| v.as_array())
@@ -1623,7 +1679,10 @@ impl ProtocolTranslator {
         let message = choice.and_then(|c| c.get("message"));
         let mut parts: Vec<Value> = Vec::new();
 
-        if let Some(text) = message.and_then(|m| m.get("content")).and_then(|v| v.as_str()) {
+        if let Some(text) = message
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
+        {
             if !text.is_empty() {
                 parts.push(json!({ "text": text }));
             }
@@ -1634,10 +1693,7 @@ impl ProtocolTranslator {
         {
             for tc in tool_calls {
                 if let Some(func) = tc.get("function") {
-                    let name = func
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tool");
+                    let name = func.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                     let args = func
                         .get("arguments")
                         .and_then(|a| {
@@ -1744,7 +1800,10 @@ impl ProtocolTranslator {
             .and_then(|m| m.get("content"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let prompt_tokens = resp.get("prompt_eval_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let prompt_tokens = resp
+            .get("prompt_eval_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         let completion_tokens = resp.get("eval_count").and_then(|v| v.as_u64()).unwrap_or(0);
 
         json!({
@@ -1789,7 +1848,10 @@ impl SseUsageTap {
             if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
                 continue;
             }
-            let payload = line.strip_prefix("data:").map(|s| s.trim()).unwrap_or(&line);
+            let payload = line
+                .strip_prefix("data:")
+                .map(|s| s.trim())
+                .unwrap_or(&line);
             if payload == "[DONE]" || payload.is_empty() {
                 continue;
             }
@@ -1907,10 +1969,7 @@ impl SseUsageTap {
                 .and_then(|v| v.as_str())
             {
                 self.preview_text.push_str(t);
-            } else if let Some(t) = val
-                .get("delta")
-                .and_then(|v| v.as_str())
-            {
+            } else if let Some(t) = val.get("delta").and_then(|v| v.as_str()) {
                 self.preview_text.push_str(t);
             } else if let Some(t) = inner
                 .get("candidates")
@@ -2036,7 +2095,9 @@ impl SseStreamTranslator {
                             "usage": { "output_tokens": self.usage_tap.completion_tokens }
                         })
                     ));
-                    out.push("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string());
+                    out.push(
+                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string(),
+                    );
                 }
                 out
             }
@@ -2055,7 +2116,12 @@ impl SseStreamTranslator {
         }
     }
 
-    fn emit_text_delta(&mut self, text: &str, reasoning: Option<&str>, finish_reason: Option<&str>) -> Vec<String> {
+    fn emit_text_delta(
+        &mut self,
+        text: &str,
+        reasoning: Option<&str>,
+        finish_reason: Option<&str>,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         match self.to {
             WireFormat::OpenAiChat => {
@@ -2069,7 +2135,10 @@ impl SseStreamTranslator {
                 }
                 if let Some(r) = reasoning {
                     if !r.is_empty() {
-                        delta.insert("reasoning_content".to_string(), Value::String(r.to_string()));
+                        delta.insert(
+                            "reasoning_content".to_string(),
+                            Value::String(r.to_string()),
+                        );
                     }
                 }
                 out.push(format!(
@@ -2160,13 +2229,11 @@ impl SseStreamTranslator {
                         }
                     });
                     if let Some(fr) = finish_reason {
-                        cand["finishReason"] =
-                            Value::String(if fr == "length" { "MAX_TOKENS" } else { "STOP" }.to_string());
+                        cand["finishReason"] = Value::String(
+                            if fr == "length" { "MAX_TOKENS" } else { "STOP" }.to_string(),
+                        );
                     }
-                    out.push(format!(
-                        "data: {}\n\n",
-                        json!({ "candidates": [cand] })
-                    ));
+                    out.push(format!("data: {}\n\n", json!({ "candidates": [cand] })));
                 }
             }
             WireFormat::Ollama => {
@@ -2218,7 +2285,9 @@ impl SseStreamTranslator {
         match val.get("type").and_then(|v| v.as_str()) {
             Some("content_block_start") => {
                 if let Some(cb) = val.get("content_block") {
-                    if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use") && self.to == WireFormat::OpenAiChat {
+                    if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use")
+                        && self.to == WireFormat::OpenAiChat
+                    {
                         let idx = self.tool_index;
                         self.tool_index += 1;
                         let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call_0");
@@ -2264,7 +2333,10 @@ impl SseStreamTranslator {
                         self.emit_text_delta("", Some(t), None)
                     }
                     Some("input_json_delta") if self.to == WireFormat::OpenAiChat => {
-                        let partial = delta.get("partial_json").and_then(|v| v.as_str()).unwrap_or("");
+                        let partial = delta
+                            .get("partial_json")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         let idx = self.tool_index.saturating_sub(1);
                         vec![format!(
                             "data: {}\n\n",
@@ -2307,7 +2379,11 @@ impl SseStreamTranslator {
     }
 
     fn translate_openai_event(&mut self, val: &Value) -> Vec<String> {
-        let choice = match val.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+        let choice = match val
+            .get("choices")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+        {
             Some(c) => c,
             None => return Vec::new(),
         };
@@ -2372,7 +2448,8 @@ impl SseStreamTranslator {
                     if self.to == WireFormat::OpenAiChat {
                         let mut delta = Map::new();
                         if !self.started {
-                            delta.insert("role".to_string(), Value::String("assistant".to_string()));
+                            delta
+                                .insert("role".to_string(), Value::String("assistant".to_string()));
                             self.started = true;
                         }
                         delta.insert(
@@ -2402,15 +2479,18 @@ impl SseStreamTranslator {
                 }
             }
         }
-        let finish_reason = candidate.get("finishReason").and_then(|v| v.as_str()).map(|r| {
-            if r == "MAX_TOKENS" {
-                "length"
-            } else if saw_tool_call || self.tool_index > 0 {
-                "tool_calls"
-            } else {
-                "stop"
-            }
-        });
+        let finish_reason = candidate
+            .get("finishReason")
+            .and_then(|v| v.as_str())
+            .map(|r| {
+                if r == "MAX_TOKENS" {
+                    "length"
+                } else if saw_tool_call || self.tool_index > 0 {
+                    "tool_calls"
+                } else {
+                    "stop"
+                }
+            });
         if finish_reason.is_some() {
             out.extend(self.emit_text_delta("", None, finish_reason));
             out.extend(self.finish());
@@ -2441,7 +2521,8 @@ impl SseStreamTranslator {
                         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                         let mut delta = Map::new();
                         if !self.started {
-                            delta.insert("role".to_string(), Value::String("assistant".to_string()));
+                            delta
+                                .insert("role".to_string(), Value::String("assistant".to_string()));
                             self.started = true;
                         }
                         delta.insert(
@@ -2495,7 +2576,11 @@ impl SseStreamTranslator {
                 )]
             }
             Some("response.completed" | "response.done") => {
-                let reason = if self.tool_index > 0 { "tool_calls" } else { "stop" };
+                let reason = if self.tool_index > 0 {
+                    "tool_calls"
+                } else {
+                    "stop"
+                };
                 let mut out = self.emit_text_delta("", None, Some(reason));
                 out.extend(self.finish());
                 out
@@ -2720,7 +2805,11 @@ mod tests {
             "max_tokens": 1024
         });
 
-        let out = ProtocolTranslator::openai_req_to_anthropic_json(&req, "claude-sonnet-4-20250514", false);
+        let out = ProtocolTranslator::openai_req_to_anthropic_json(
+            &req,
+            "claude-sonnet-4-20250514",
+            false,
+        );
         assert_eq!(out["system"], "You are a Rust expert.");
         assert_eq!(out["max_tokens"], 1024);
         assert_eq!(out["messages"].as_array().unwrap().len(), 1);
@@ -2834,7 +2923,10 @@ mod tests {
             &oa_resp,
             "gemini-2.5-pro",
         );
-        assert_eq!(gem_out["candidates"][0]["content"]["parts"][0]["text"], "Hello back");
+        assert_eq!(
+            gem_out["candidates"][0]["content"]["parts"][0]["text"],
+            "Hello back"
+        );
         assert_eq!(gem_out["usageMetadata"]["promptTokenCount"], 12);
 
         let ollama_in = json!({
@@ -2904,7 +2996,11 @@ mod tests {
         assert_eq!(tools[0]["name"], "read_file");
         assert_eq!(resp["tool_choice"], "auto");
         let input = resp["input"].as_array().expect("responses input array");
-        assert!(input.iter().any(|it| it["type"] == "function_call" && it["call_id"] == "call_1" && it["name"] == "read_file"));
-        assert!(input.iter().any(|it| it["type"] == "function_call_output" && it["call_id"] == "call_1" && it["output"] == "hello world"));
+        assert!(input.iter().any(|it| it["type"] == "function_call"
+            && it["call_id"] == "call_1"
+            && it["name"] == "read_file"));
+        assert!(input.iter().any(|it| it["type"] == "function_call_output"
+            && it["call_id"] == "call_1"
+            && it["output"] == "hello world"));
     }
 }

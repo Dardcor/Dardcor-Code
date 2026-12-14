@@ -1,15 +1,11 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 use crate::translator::WireFormat;
 use crate::upstream::{dispatch_llm, AppState};
-use axum::{
-    extract::State,
-    response::Response,
-    Json,
-};
+use axum::{extract::State, response::Response, Json};
 use dardcor_agent_engine::DiagnosticEngine;
 use serde::Deserialize;
 use serde_json::json;
@@ -39,5 +35,12 @@ pub async fn handle_diagnostics_repair(
         "stream": false
     });
 
-    dispatch_llm(state, WireFormat::OpenAiChat, req_body, &target_model, false).await
+    dispatch_llm(
+        state,
+        WireFormat::OpenAiChat,
+        req_body,
+        &target_model,
+        false,
+    )
+    .await
 }

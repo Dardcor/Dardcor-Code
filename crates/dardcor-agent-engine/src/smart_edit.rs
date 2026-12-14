@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -48,7 +48,9 @@ impl SmartEditor {
         options: &SmartEditOptions,
     ) -> Result<SmartEditResult, SmartEditError> {
         if target.is_empty() {
-            return Err(SmartEditError::SafetyViolation("Target cannot be empty".to_string()));
+            return Err(SmartEditError::SafetyViolation(
+                "Target cannot be empty".to_string(),
+            ));
         }
 
         if let Some(res) = Self::layer1_exact(original, target, replacement, options) {
@@ -79,7 +81,12 @@ impl SmartEditor {
             return Ok(res);
         }
 
-        if let Some(res) = Self::layer8_block_anchor_levenshtein(original, target, replacement, options.max_levenshtein_threshold) {
+        if let Some(res) = Self::layer8_block_anchor_levenshtein(
+            original,
+            target,
+            replacement,
+            options.max_levenshtein_threshold,
+        ) {
             return Ok(res);
         }
 
@@ -126,9 +133,7 @@ impl SmartEditor {
         }
 
         let target_trimmed: Vec<&str> = target_lines.iter().map(|l| l.trim()).collect();
-        let get_indent = |s: &str| -> usize {
-            s.chars().take_while(|c| c.is_whitespace()).count()
-        };
+        let get_indent = |s: &str| -> usize { s.chars().take_while(|c| c.is_whitespace()).count() };
 
         for i in 0..=(orig_lines.len() - target_lines.len()) {
             if get_indent(orig_lines[i]) != get_indent(target_lines[0]) {
@@ -588,7 +593,12 @@ mod tests {
         let drifted_target = "fn compute_total(list: &[i64]) -> i64 {\n    let mut accumulator = 0;\n    accumulator += list.iter().sum::<i64>();\n    return accumulator;\n}";
         let replacement = "fn compute_total(items: &[i32]) -> i32 {\n    items.iter().sum()\n}";
 
-        let strict = SmartEditor::replace(original, drifted_target, replacement, &SmartEditOptions::default());
+        let strict = SmartEditor::replace(
+            original,
+            drifted_target,
+            replacement,
+            &SmartEditOptions::default(),
+        );
         assert!(strict.is_err());
 
         let healed = SmartEditor::heal_failed_edit(original, drifted_target, replacement).unwrap();

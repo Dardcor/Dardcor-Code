@@ -38,7 +38,10 @@ impl VirtualToolGrouper {
             if cat_lower == *tok {
                 score += 4;
             }
-            if kw_lower.iter().any(|k| k == tok || k.contains(tok.as_str())) {
+            if kw_lower
+                .iter()
+                .any(|k| k == tok || k.contains(tok.as_str()))
+            {
                 score += 3;
             }
             if desc_lower.contains(tok.as_str()) {
@@ -86,7 +89,11 @@ mod tests {
                 name: "git_status".to_string(),
                 description: "Inspect git working tree status".to_string(),
                 category: "git".to_string(),
-                keywords: vec!["branch".to_string(), "diff".to_string(), "commit".to_string()],
+                keywords: vec![
+                    "branch".to_string(),
+                    "diff".to_string(),
+                    "commit".to_string(),
+                ],
             },
             ToolDescriptor {
                 name: "git_commit".to_string(),

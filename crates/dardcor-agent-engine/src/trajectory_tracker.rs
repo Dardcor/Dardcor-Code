@@ -168,9 +168,15 @@ impl TrajectoryTracker {
             finish_reason: finish_reason.map(|s| s.to_string()),
         };
 
-        self.token_usage.total_prompt_tokens += prompt_tokens;
-        self.token_usage.total_completion_tokens += completion_tokens;
-        self.token_usage.total_tokens += total;
+        self.token_usage.total_prompt_tokens = self
+            .token_usage
+            .total_prompt_tokens
+            .saturating_add(prompt_tokens);
+        self.token_usage.total_completion_tokens = self
+            .token_usage
+            .total_completion_tokens
+            .saturating_add(completion_tokens);
+        self.token_usage.total_tokens = self.token_usage.total_tokens.saturating_add(total);
 
         let prompt_cost = (prompt_tokens as f64) * 0.000003;
         let completion_cost = (completion_tokens as f64) * 0.000015;
@@ -185,6 +191,9 @@ impl TrajectoryTracker {
     }
 
     pub fn finish(&mut self) {
+        if self.ended_at_ms.is_some() {
+            return;
+        }
         let now = current_timestamp_ms();
         self.ended_at_ms = Some(now);
         for span in &mut self.spans {
@@ -220,5 +229,30 @@ impl TrajectoryTracker {
 
     pub fn from_json(json_str: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json_str)
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    #[test]
+    fn token_usage_totals_saturate_instead_of_overflowing() {
+        let mut tracker = TrajectoryTracker::new("s");
+        tracker.token_usage.total_prompt_tokens = u64::MAX;
+
+        tracker.record_llm_request("model", 1, 2, 0, None);
+
+        assert_eq!(tracker.token_usage.total_prompt_tokens, u64::MAX);
+        assert_eq!(tracker.token_usage.total_tokens, 3);
+    }
+
+    #[test]
+    fn finish_is_idempotent() {
+        let mut tracker = TrajectoryTracker::new("s");
+        tracker.finish();
+        let end = tracker.ended_at_ms;
+        tracker.finish();
+        assert_eq!(tracker.ended_at_ms, end);
     }
 }

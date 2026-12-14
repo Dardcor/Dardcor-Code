@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -11,7 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use dardcor_agent_engine::{CompletionChoice, CompletionRequest, CompletionResponse, InlineCompletionEngine};
+use dardcor_agent_engine::{
+    CompletionChoice, CompletionRequest, CompletionResponse, InlineCompletionEngine,
+};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -20,7 +22,12 @@ pub async fn handle_inline_completions(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CompletionRequest>,
 ) -> Response {
-    let cache_key = format!("{}:{}:{}", req.file_path, req.prefix.len(), req.suffix.len());
+    let cache_key = format!(
+        "{}:{}:{}",
+        req.file_path,
+        req.prefix.len(),
+        req.suffix.len()
+    );
 
     if let Some(cached) = state.inline_completion.get_cached(&cache_key) {
         return (
@@ -50,5 +57,12 @@ pub async fn handle_inline_completions(
         "stream": false
     });
 
-    dispatch_llm(state, WireFormat::OpenAiChat, payload, "openai/gpt-4o-mini", false).await
+    dispatch_llm(
+        state,
+        WireFormat::OpenAiChat,
+        payload,
+        "openai/gpt-4o-mini",
+        false,
+    )
+    .await
 }

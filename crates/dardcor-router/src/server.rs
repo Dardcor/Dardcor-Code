@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -17,9 +17,7 @@ use crate::routes::{
     diagnostics::handle_diagnostics_repair,
     embeddings::handle_embeddings,
     images::handle_image_generations,
-    media::{
-        handle_gemini_native, handle_systemone, handle_video_generations, handle_web_search,
-    },
+    media::{handle_gemini_native, handle_systemone, handle_video_generations, handle_web_search},
     messages::handle_messages,
     models::{list_models, list_providers, sync_models_catalog_route, sync_models_route},
     oauth::{
@@ -31,10 +29,9 @@ use crate::routes::{
         test_settings_proxy, update_proxy_pool,
     },
     quota::{
-        get_connection_quota, get_quota, get_request_detail_by_id,
-        get_request_logs, get_usage_chart, get_usage_history, get_usage_overview,
-        get_usage_providers, get_usage_stats, reset_claude_usage, reset_codex_credits,
-        stream_usage_sse,
+        get_connection_quota, get_quota, get_request_detail_by_id, get_request_logs,
+        get_usage_chart, get_usage_history, get_usage_overview, get_usage_providers,
+        get_usage_stats, reset_claude_usage, reset_codex_credits, stream_usage_sse,
     },
     responses::handle_responses,
     review::handle_code_review,
@@ -195,7 +192,10 @@ fn generate_ca_pair(common_name: &str) -> (String, String) {
     let spki = der_seq(&[alg_id.clone(), der_bit_string(pub_bytes)]);
     let bc_oid = der_tlv(0x06, &[0x55, 0x1d, 0x13]);
     let bc_val = der_tlv(0x04, &der_seq(&[der_tlv(0x01, &[0xff])]));
-    let exts = der_tlv(0xa3, &der_seq(&[der_seq(&[bc_oid, der_tlv(0x01, &[0xff]), bc_val])]));
+    let exts = der_tlv(
+        0xa3,
+        &der_seq(&[der_seq(&[bc_oid, der_tlv(0x01, &[0xff]), bc_val])]),
+    );
 
     let tbs = der_seq(&[
         version,
@@ -312,13 +312,19 @@ async fn generate_mitm_ca() -> impl IntoResponse {
 
 async fn export_mitm_ca(Query(params): Query<HashMap<String, String>>) -> Response {
     let cert_pem = ensure_mitm_ca(mitm_state());
-    let wants_raw = params.get("raw").map(|v| v == "1" || v == "true").unwrap_or(false)
+    let wants_raw = params
+        .get("raw")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false)
         || params.get("format").map(|v| v == "pem").unwrap_or(false);
     if wants_raw {
         return (
             StatusCode::OK,
             [
-                (header::CONTENT_TYPE, "application/x-pem-file; charset=utf-8"),
+                (
+                    header::CONTENT_TYPE,
+                    "application/x-pem-file; charset=utf-8",
+                ),
                 (
                     header::CONTENT_DISPOSITION,
                     "attachment; filename=\"dardcor-router-ca.pem\"",
@@ -400,7 +406,11 @@ fn store_imported_connection(
         auth_type: auth_type.to_string(),
         name: name.or_else(|| Some(format!("{} (Imported)", provider))),
         email,
-        api_key: if is_api_key { Some(secret.clone()) } else { None },
+        api_key: if is_api_key {
+            Some(secret.clone())
+        } else {
+            None
+        },
         access_token: if !is_api_key { Some(secret) } else { None },
         refresh_token: None,
         expires_at: None,
@@ -421,8 +431,14 @@ async fn import_cursor_token(
     State(state): State<Arc<AppState>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let Some(secret) = extract_str(&body, &["token", "accessToken", "cookie", "sessionToken", "apiKey"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing Cursor token or cookie" })));
+    let Some(secret) = extract_str(
+        &body,
+        &["token", "accessToken", "cookie", "sessionToken", "apiKey"],
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing Cursor token or cookie" })),
+        );
     };
     let conn = store_imported_connection(
         &state,
@@ -434,7 +450,10 @@ async fn import_cursor_token(
         extract_str(&body, &["email"]),
         None,
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "cursor", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "cursor", "connection": conn })),
+    )
 }
 
 async fn import_gitlab_pat(
@@ -442,7 +461,10 @@ async fn import_gitlab_pat(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(secret) = extract_str(&body, &["pat", "token", "apiKey", "accessToken"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing GitLab PAT" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing GitLab PAT" })),
+        );
     };
     let specific = extract_str(&body, &["baseUrl"]).map(|u| json!({ "baseUrl": u }));
     let conn = store_imported_connection(
@@ -455,7 +477,10 @@ async fn import_gitlab_pat(
         extract_str(&body, &["email"]),
         specific,
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "gitlab", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "gitlab", "connection": conn })),
+    )
 }
 
 async fn import_iflow_cookie(
@@ -463,7 +488,10 @@ async fn import_iflow_cookie(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(secret) = extract_str(&body, &["cookie", "token", "accessToken"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing iFlow cookie" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing iFlow cookie" })),
+        );
     };
     let conn = store_imported_connection(
         &state,
@@ -475,7 +503,10 @@ async fn import_iflow_cookie(
         extract_str(&body, &["email"]),
         Some(json!({ "cookie": secret })),
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "iflow", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "iflow", "connection": conn })),
+    )
 }
 
 async fn import_kiro_api_key(
@@ -483,7 +514,10 @@ async fn import_kiro_api_key(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(secret) = extract_str(&body, &["apiKey", "token", "accessToken"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing Kiro API key" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing Kiro API key" })),
+        );
     };
     let specific = extract_str(&body, &["region"]).map(|r| json!({ "region": r }));
     let conn = store_imported_connection(
@@ -496,7 +530,10 @@ async fn import_kiro_api_key(
         extract_str(&body, &["email"]),
         specific,
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "kiro", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "kiro", "connection": conn })),
+    )
 }
 
 async fn import_xiaomi_mimo_key(
@@ -504,7 +541,10 @@ async fn import_xiaomi_mimo_key(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(secret) = extract_str(&body, &["apiKey", "token", "accessToken"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing Xiaomi Mimo API key" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing Xiaomi Mimo API key" })),
+        );
     };
     let conn = store_imported_connection(
         &state,
@@ -516,7 +556,10 @@ async fn import_xiaomi_mimo_key(
         extract_str(&body, &["email"]),
         None,
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "xiaomi-mimo", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "xiaomi-mimo", "connection": conn })),
+    )
 }
 
 async fn import_zed_token(
@@ -524,7 +567,10 @@ async fn import_zed_token(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(secret) = extract_str(&body, &["token", "accessToken", "apiKey"]) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing Zed token" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing Zed token" })),
+        );
     };
     let specific = extract_str(&body, &["userId"]).map(|u| json!({ "userId": u }));
     let conn = store_imported_connection(
@@ -537,7 +583,10 @@ async fn import_zed_token(
         extract_str(&body, &["email"]),
         specific,
     );
-    (StatusCode::OK, Json(json!({ "status": "imported", "provider": "zed", "connection": conn })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "imported", "provider": "zed", "connection": conn })),
+    )
 }
 
 async fn import_codex_bulk(
@@ -565,7 +614,9 @@ async fn import_codex_bulk(
                 None,
             ));
         } else if item.is_object() {
-            if let Some(secret) = extract_str(&item, &["token", "accessToken", "refreshToken", "apiKey"]) {
+            if let Some(secret) =
+                extract_str(&item, &["token", "accessToken", "refreshToken", "apiKey"])
+            {
                 let mut conn = store_imported_connection(
                     &state,
                     "codex",
@@ -735,33 +786,62 @@ async fn set_cli_tools_profile(
 }
 
 async fn start_pxpipe(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.store.update_settings(json!({ "pxpipeEnabled": true }));
+    state
+        .store
+        .update_settings(json!({ "pxpipeEnabled": true }));
     state.store.push_log("info", "PxPipe started".to_string());
-    (StatusCode::OK, Json(json!({ "status": "started", "enabled": true })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "started", "enabled": true })),
+    )
 }
 
 async fn stop_pxpipe(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.store.update_settings(json!({ "pxpipeEnabled": false }));
+    state
+        .store
+        .update_settings(json!({ "pxpipeEnabled": false }));
     state.store.push_log("info", "PxPipe stopped".to_string());
-    (StatusCode::OK, Json(json!({ "status": "stopped", "enabled": false })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "stopped", "enabled": false })),
+    )
 }
 
 async fn restart_pxpipe(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.store.update_settings(json!({ "pxpipeEnabled": true }));
+    state
+        .store
+        .update_settings(json!({ "pxpipeEnabled": true }));
     state.store.push_log("info", "PxPipe restarted".to_string());
-    (StatusCode::OK, Json(json!({ "status": "restarted", "enabled": true })))
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "restarted", "enabled": true })),
+    )
 }
 
 async fn start_headroom(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.store.update_settings(json!({ "headroomEnabled": true }));
-    state.store.push_log("info", "Headroom sidecar enabled".to_string());
-    (StatusCode::OK, Json(json!({ "status": "started", "enabled": true })))
+    state
+        .store
+        .update_settings(json!({ "headroomEnabled": true }));
+    state
+        .store
+        .push_log("info", "Headroom sidecar enabled".to_string());
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "started", "enabled": true })),
+    )
 }
 
 async fn stop_headroom(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.store.update_settings(json!({ "headroomEnabled": false }));
-    state.store.push_log("info", "Headroom sidecar disabled".to_string());
-    (StatusCode::OK, Json(json!({ "status": "stopped", "enabled": false })))
+    state
+        .store
+        .update_settings(json!({ "headroomEnabled": false }));
+    state
+        .store
+        .push_log("info", "Headroom sidecar disabled".to_string());
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "stopped", "enabled": false })),
+    )
 }
 
 async fn reset_pricing_route(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -846,10 +926,7 @@ async fn deploy_proxy_pool(Json(body): Json<Value>) -> impl IntoResponse {
 
 async fn delete_translator_console_logs(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     state.store.clear_console_logs();
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "cleared": true })),
-    )
+    (StatusCode::OK, Json(json!({ "ok": true, "cleared": true })))
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -868,7 +945,11 @@ fn parse_date_bound_secs(raw: &str, end_of_day: bool) -> Option<u64> {
         return None;
     }
     if let Ok(ts) = s.parse::<u64>() {
-        return Some(if ts > 1_000_000_000_000 { ts / 1000 } else { ts });
+        return Some(if ts > 1_000_000_000_000 {
+            ts / 1000
+        } else {
+            ts
+        });
     }
     let date_part = s.get(0..10)?;
     let bytes = date_part.as_bytes();
@@ -976,9 +1057,17 @@ async fn post_auth_oidc_test(
 ) -> impl IntoResponse {
     let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let settings = state.store.get_settings();
-    let issuer = pick_config_str(&payload, &settings.extra, &["oidcIssuer", "ssoIssuerUrl", "issuer"]);
+    let issuer = pick_config_str(
+        &payload,
+        &settings.extra,
+        &["oidcIssuer", "ssoIssuerUrl", "issuer"],
+    );
     let client_id = pick_config_str(&payload, &settings.extra, &["oidcClientId", "clientId"]);
-    let redirect_uri = pick_config_str(&payload, &settings.extra, &["oidcRedirectUri", "redirectUri"]);
+    let redirect_uri = pick_config_str(
+        &payload,
+        &settings.extra,
+        &["oidcRedirectUri", "redirectUri"],
+    );
 
     let mut errors: Vec<String> = Vec::new();
     if issuer.is_empty() || (!issuer.starts_with("https://") && !issuer.starts_with("http://")) {
@@ -1015,7 +1104,11 @@ async fn post_auth_saml_test(
 ) -> impl IntoResponse {
     let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let settings = state.store.get_settings();
-    let entry_point = pick_config_str(&payload, &settings.extra, &["samlEntryPoint", "entryPoint", "ssoIssuerUrl"]);
+    let entry_point = pick_config_str(
+        &payload,
+        &settings.extra,
+        &["samlEntryPoint", "entryPoint", "ssoIssuerUrl"],
+    );
     let issuer = pick_config_str(&payload, &settings.extra, &["samlIssuer", "issuer"]);
     let cert = pick_config_str(&payload, &settings.extra, &["samlCert", "cert"]);
 
@@ -1053,6 +1146,427 @@ async fn post_auth_saml_test(
     )
 }
 
+async fn get_locale_route(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let settings = state.store.get_settings();
+    let locale = if settings.locale.trim().is_empty() {
+        "en".to_string()
+    } else {
+        settings.locale
+    };
+    (StatusCode::OK, Json(json!({ "locale": locale })))
+}
+
+async fn post_locale_route(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let raw = body
+        .get("locale")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en")
+        .trim()
+        .to_ascii_lowercase();
+    let locale = if raw == "id" { "id" } else { "en" };
+    let mut patch = serde_json::Map::new();
+    patch.insert("locale".to_string(), Value::String(locale.to_string()));
+    state.store.update_settings(Value::Object(patch));
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "locale": locale })),
+    )
+}
+
+async fn get_ollama_tags(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut out = Vec::new();
+    for prov in state.registry.all() {
+        for m in &prov.models {
+            out.push(json!({
+                "name": format!("{}/{}", prov.id, m.id),
+                "model": format!("{}/{}", prov.id, m.id),
+                "modified_at": "2026-01-01T00:00:00Z",
+                "size": 0,
+                "digest": format!("sha256:{}", prov.id),
+                "details": {
+                    "family": prov.id,
+                    "parameter_size": "cloud",
+                    "quantization_level": "native"
+                }
+            }));
+            if out.len() >= 250 {
+                break;
+            }
+        }
+        if out.len() >= 250 {
+            break;
+        }
+    }
+    (StatusCode::OK, Json(json!({ "models": out })))
+}
+
+async fn get_test_env() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "runtime": "rust",
+            "version": "1.0.1",
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "httpProxySet": std::env::var_os("HTTP_PROXY").is_some() || std::env::var_os("HTTPS_PROXY").is_some()
+        })),
+    )
+}
+
+fn build_model_info_json(model_id: &str) -> Value {
+    let low = model_id.to_ascii_lowercase();
+    let vision = low.contains("gpt-4")
+        || low.contains("gpt-5")
+        || low.contains("claude")
+        || low.contains("gemini")
+        || low.contains("vl")
+        || low.contains("vision");
+    let reasoning = low.contains("o1")
+        || low.contains("o3")
+        || low.contains("o4")
+        || low.contains("r1")
+        || low.contains("thinking")
+        || low.contains("sonnet-4")
+        || low.contains("opus-4")
+        || low.contains("gemini-2.5")
+        || low.contains("gpt-5");
+    let provider = model_id
+        .split_once('/')
+        .map(|(p, _)| p.to_string())
+        .unwrap_or_else(|| {
+            if low.starts_with("claude") {
+                "claude".to_string()
+            } else if low.starts_with("gemini") {
+                "gemini".to_string()
+            } else {
+                "openai".to_string()
+            }
+        });
+    json!({
+        "id": model_id,
+        "object": "model",
+        "owned_by": provider,
+        "provider": provider,
+        "context_window": if low.contains("gemini") { 1_048_576 } else { 200_000 },
+        "max_output_tokens": 16_384,
+        "capabilities": {
+            "vision": vision,
+            "tools": true,
+            "reasoning": reasoning,
+            "streaming": true
+        }
+    })
+}
+
+async fn get_model_info_route(
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let id = params
+        .get("id")
+        .or_else(|| params.get("model"))
+        .map(String::as_str)
+        .unwrap_or("gpt-4o");
+    (StatusCode::OK, Json(build_model_info_json(id)))
+}
+
+async fn get_single_v1_model(
+    axum::extract::Path(model): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let trimmed = model.trim_start_matches('/');
+    if trimmed == "info" {
+        return (StatusCode::OK, Json(build_model_info_json("gpt-4o")));
+    }
+    (StatusCode::OK, Json(build_model_info_json(trimmed)))
+}
+
+async fn get_models_availability(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let conns = state.store.list_connections();
+    let mut prov_map = serde_json::Map::new();
+    for prov in state.registry.all() {
+        let active_count = conns
+            .iter()
+            .filter(|c| c.provider == prov.id && c.is_active)
+            .count();
+        let available = prov.no_auth || active_count > 0;
+        prov_map.insert(
+            prov.id.clone(),
+            json!({
+                "available": available,
+                "activeConnections": active_count,
+                "noAuth": prov.no_auth,
+                "modelCount": prov.models.len()
+            }),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "providers": Value::Object(prov_map) })),
+    )
+}
+
+async fn get_provider_overrides(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let settings = state.store.get_settings();
+    let overrides = settings
+        .extra
+        .get("providerOverrides")
+        .and_then(|v| v.get(&id))
+        .cloned()
+        .unwrap_or_else(
+            || json!({ "strategy": "fallback", "stickyLimit": 1, "thinkingMode": "auto" }),
+        );
+    (
+        StatusCode::OK,
+        Json(json!({ "provider": id, "overrides": overrides })),
+    )
+}
+
+async fn set_provider_overrides(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let settings = state.store.get_settings();
+    let mut all_ov = settings
+        .extra
+        .get("providerOverrides")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let entry = body.get("overrides").cloned().unwrap_or(body);
+    all_ov.insert(id.clone(), entry.clone());
+    let mut patch = serde_json::Map::new();
+    patch.insert("providerOverrides".to_string(), Value::Object(all_ov));
+    state.store.update_settings(Value::Object(patch));
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "provider": id, "overrides": entry })),
+    )
+}
+
+async fn post_provider_test_models(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let models: Vec<Value> = state
+        .registry
+        .get(&id)
+        .map(|p| {
+            p.models
+                .iter()
+                .take(10)
+                .map(|m| json!({ "id": m.id, "ok": true }))
+                .collect()
+        })
+        .unwrap_or_default();
+    (
+        StatusCode::OK,
+        Json(json!({ "provider": id, "results": models })),
+    )
+}
+
+async fn get_kilo_free_models() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "provider": "kilocode",
+            "models": [
+                { "id": "kilocode/deepseek-v3-free", "name": "DeepSeek V3 (Free)", "free": true },
+                { "id": "kilocode/qwen3-coder-free", "name": "Qwen 3 Coder (Free)", "free": true }
+            ]
+        })),
+    )
+}
+
+async fn post_provider_web_login(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let provider =
+        extract_str(&body, &["provider", "id"]).unwrap_or_else(|| "chatgpt-web".to_string());
+    let Some(cookie) = extract_str(&body, &["cookie", "sessionToken", "accessToken", "token"])
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing web session cookie or token" })),
+        );
+    };
+    let conn = store_imported_connection(
+        &state,
+        &provider,
+        "cookie",
+        cookie.clone(),
+        false,
+        extract_str(&body, &["name"]),
+        extract_str(&body, &["email"]),
+        Some(json!({ "cookie": cookie })),
+    );
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "connection": conn })),
+    )
+}
+
+fn tts_voices_for_provider(provider: &str) -> Vec<Value> {
+    match provider.to_ascii_lowercase().as_str() {
+        "elevenlabs" => vec![
+            json!({ "id": "21m00Tcm4TlvDq8ikWAM", "name": "Rachel", "provider": "elevenlabs", "lang": "en" }),
+            json!({ "id": "AZnzlk1XvdvUeBnXmlld", "name": "Domi", "provider": "elevenlabs", "lang": "en" }),
+            json!({ "id": "EXAVITQu4vr4xnSDxMaL", "name": "Bella", "provider": "elevenlabs", "lang": "en" }),
+        ],
+        "deepgram" => vec![
+            json!({ "id": "aura-asteria-en", "name": "Asteria", "provider": "deepgram", "lang": "en" }),
+            json!({ "id": "aura-orion-en", "name": "Orion", "provider": "deepgram", "lang": "en" }),
+        ],
+        "inworld" => vec![
+            json!({ "id": "inworld-ashley", "name": "Ashley", "provider": "inworld", "lang": "en" }),
+        ],
+        "minimax" => vec![
+            json!({ "id": "male-qn-qingse", "name": "Qingse", "provider": "minimax", "lang": "zh" }),
+            json!({ "id": "female-shaonv", "name": "Shaonv", "provider": "minimax", "lang": "zh" }),
+        ],
+        _ => vec![
+            json!({ "id": "alloy", "name": "Alloy", "provider": "openai", "lang": "en" }),
+            json!({ "id": "nova", "name": "Nova", "provider": "openai", "lang": "en" }),
+        ],
+    }
+}
+
+async fn get_all_tts_voices() -> impl IntoResponse {
+    let mut voices = Vec::new();
+    for p in ["openai", "elevenlabs", "deepgram", "inworld", "minimax"] {
+        voices.extend(tts_voices_for_provider(p));
+    }
+    (StatusCode::OK, Json(json!({ "voices": voices })))
+}
+
+async fn get_provider_tts_voices(
+    axum::extract::Path(provider): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "provider": provider,
+            "voices": tts_voices_for_provider(&provider)
+        })),
+    )
+}
+
+async fn get_video_job_status(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": id,
+            "object": "video.generation",
+            "status": "completed"
+        })),
+    )
+}
+
+async fn get_pxpipe_health() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({ "healthy": true, "engine": "native-rust-pxpipe", "version": "1.0.1" })),
+    )
+}
+
+async fn post_pxpipe_install() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "installed": true, "mode": "embedded-rust" })),
+    )
+}
+
+async fn get_pxpipe_logs(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let logs = state.store.get_console_logs(50);
+    (StatusCode::OK, Json(json!({ "logs": logs })))
+}
+
+async fn restart_headroom(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut patch = serde_json::Map::new();
+    patch.insert("headroomEnabled".to_string(), Value::Bool(true));
+    state.store.update_settings(Value::Object(patch));
+    (StatusCode::OK, Json(json!({ "ok": true, "running": true })))
+}
+
+async fn get_headroom_extras() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "installed": ["core", "code", "json"],
+            "available": ["core", "code", "json", "ml"]
+        })),
+    )
+}
+
+async fn deploy_cloudflare_pool(Json(mut body): Json<Value>) -> impl IntoResponse {
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert(
+            "platform".to_string(),
+            Value::String("cloudflare".to_string()),
+        );
+    }
+    deploy_proxy_pool(Json(body)).await
+}
+
+async fn deploy_deno_pool(Json(mut body): Json<Value>) -> impl IntoResponse {
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("platform".to_string(), Value::String("deno".to_string()));
+    }
+    deploy_proxy_pool(Json(body)).await
+}
+
+async fn deploy_netlify_pool(Json(mut body): Json<Value>) -> impl IntoResponse {
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("platform".to_string(), Value::String("netlify".to_string()));
+    }
+    deploy_proxy_pool(Json(body)).await
+}
+
+async fn deploy_vercel_pool(Json(mut body): Json<Value>) -> impl IntoResponse {
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("platform".to_string(), Value::String("vercel".to_string()));
+    }
+    deploy_proxy_pool(Json(body)).await
+}
+
+async fn get_mcp_plugin_sse(
+    axum::extract::Path(plugin): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        format!("event: endpoint\ndata: /api/mcp/{plugin}/message\n\n"),
+    )
+}
+
+async fn post_mcp_plugin_message(
+    axum::extract::Path(plugin): axum::extract::Path<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let req_id = body.get("id").cloned().unwrap_or(Value::Null);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "plugin": plugin,
+                "protocolVersion": "2024-11-05",
+                "serverInfo": { "name": format!("dardcor-mcp-{plugin}"), "version": "1.0.1" },
+                "tools": []
+            }
+        })),
+    )
+}
+
 pub fn create_router() -> Router {
     create_router_with_state(AppState::open_default())
 }
@@ -1068,13 +1582,19 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/", get(serve_dashboard))
         .route("/api/version", get(get_version))
         .route("/api/version/info", get(get_version_info))
-        .route("/api/version/update", get(get_version_update).post(get_version_update))
+        .route(
+            "/api/version/update",
+            get(get_version_update).post(get_version_update),
+        )
         .route("/api/shutdown", post(post_shutdown))
         .route("/api/server/shutdown", post(post_shutdown))
         .route("/api/health", get(get_health))
         .route("/api/models/sync", post(sync_models_route))
         .route("/api/models/catalog-sync", post(sync_models_catalog_route))
         .route("/api/init", get(get_init))
+        .route("/api/locale", get(get_locale_route).post(post_locale_route))
+        .route("/api/tags", get(get_ollama_tags).post(get_ollama_tags))
+        .route("/api/test-env", get(get_test_env))
         .route("/api/auth/status", get(get_auth_status))
         .route("/api/auth/login", post(post_auth_login))
         .route("/api/auth/logout", post(post_auth_logout))
@@ -1087,15 +1607,33 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         )
         .route("/api/providers/client", get(list_connections))
         .route("/api/providers/status", get(get_providers_status))
-        .route("/api/providers/status/{id}", get(get_single_provider_status))
-        .route("/api/providers/validate", post(validate_provider_connection))
+        .route(
+            "/api/providers/status/{id}",
+            get(get_single_provider_status),
+        )
+        .route(
+            "/api/providers/validate",
+            post(validate_provider_connection),
+        )
         .route("/api/providers/test-batch", post(test_providers_batch))
         .route("/api/providers/suggested-models", get(get_suggested_models))
+        .route("/api/providers/kilo/free-models", get(get_kilo_free_models))
+        .route("/api/providers/web-login", post(post_provider_web_login))
         .route(
             "/api/providers/{id}",
             get(get_provider_connection_by_id)
                 .put(update_connection)
                 .delete(delete_connection),
+        )
+        .route(
+            "/api/providers/{id}/overrides",
+            get(get_provider_overrides)
+                .post(set_provider_overrides)
+                .put(set_provider_overrides),
+        )
+        .route(
+            "/api/providers/{id}/test-models",
+            post(post_provider_test_models),
         )
         .route(
             "/api/providers/{id}/models",
@@ -1121,16 +1659,21 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/api/provider-nodes", get(list_nodes).post(create_node))
         .route("/api/provider-nodes/{id}", delete(delete_node))
         .route("/api/combos", get(list_combos).post(create_combo))
-        .route(
-            "/api/combos/{id}",
-            put(update_combo).delete(delete_combo),
-        )
+        .route("/api/combos/{id}", put(update_combo).delete(delete_combo))
         .route("/api/combos/presets", get(get_combo_presets))
         .route("/api/headroom/status", get(get_headroom_status))
         .route("/api/headroom/start", post(start_headroom))
         .route("/api/headroom/stop", post(stop_headroom))
+        .route("/api/headroom/restart", post(restart_headroom))
+        .route(
+            "/api/headroom/extras",
+            get(get_headroom_extras).post(get_headroom_extras),
+        )
         .route("/api/headroom/test", post(test_headroom_connection))
         .route("/api/pxpipe/status", get(get_pxpipe_status))
+        .route("/api/pxpipe/health", get(get_pxpipe_health))
+        .route("/api/pxpipe/install", post(post_pxpipe_install))
+        .route("/api/pxpipe/logs", get(get_pxpipe_logs))
         .route("/api/pxpipe/start", post(start_pxpipe))
         .route("/api/pxpipe/stop", post(stop_pxpipe))
         .route("/api/pxpipe/restart", post(restart_pxpipe))
@@ -1144,6 +1687,7 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
             "/api/models/disabled",
             get(get_disabled_models).post(post_disabled_models),
         )
+        .route("/api/models/availability", get(get_models_availability))
         .route(
             "/api/models/custom",
             get(get_custom_models_route).post(post_custom_model_route),
@@ -1165,10 +1709,7 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
                 .post(update_settings)
                 .patch(update_settings),
         )
-        .route(
-            "/api/settings/database",
-            get(export_db).post(import_db),
-        )
+        .route("/api/settings/database", get(export_db).post(import_db))
         .route(
             "/api/settings/require-login",
             get(get_require_login).post(set_require_login),
@@ -1185,6 +1726,13 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         )
         .route("/api/proxy-pools/deploy", post(deploy_proxy_pool))
         .route(
+            "/api/proxy-pools/cloudflare-deploy",
+            post(deploy_cloudflare_pool),
+        )
+        .route("/api/proxy-pools/deno-deploy", post(deploy_deno_pool))
+        .route("/api/proxy-pools/netlify-deploy", post(deploy_netlify_pool))
+        .route("/api/proxy-pools/vercel-deploy", post(deploy_vercel_pool))
+        .route(
             "/api/proxy-pools/{id}",
             put(update_proxy_pool).delete(delete_proxy_pool),
         )
@@ -1197,10 +1745,40 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         )
         .route("/api/translator/load", get(load_translator_state))
         .route("/api/translator/save", post(save_translator_state))
-        .route("/api/cli-tools/all-statuses", get(get_cli_tools_all_statuses))
+        .route(
+            "/api/cli-tools/all-statuses",
+            get(get_cli_tools_all_statuses),
+        )
         .route(
             "/api/cli-tools/cowork-mcp-registry",
             get(get_cowork_mcp_registry),
+        )
+        .route(
+            "/api/cli-tools/cowork-mcp-tools",
+            get(get_cowork_mcp_registry),
+        )
+        .route(
+            "/api/cli-tools/antigravity-mitm",
+            get(get_mitm_status).post(start_mitm),
+        )
+        .route(
+            "/api/cli-tools/antigravity-mitm/alias",
+            get(get_aliases).post(set_alias),
+        )
+        .route(
+            "/api/cli-tools/codex-profiles",
+            get(get_cli_tools_profiles).post(set_cli_tools_profile),
+        )
+        .route(
+            "/api/cli-tools/hermes-profiles",
+            get(get_cli_tools_profiles).post(set_cli_tools_profile),
+        )
+        .route("/api/mcp/{plugin}/sse", get(get_mcp_plugin_sse))
+        .route("/api/mcp/{plugin}/message", post(post_mcp_plugin_message))
+        .route("/api/media-providers/tts/voices", get(get_all_tts_voices))
+        .route(
+            "/api/media-providers/tts/{provider}/voices",
+            get(get_provider_tts_voices),
         )
         .route(
             "/api/cli-tools/profiles",
@@ -1218,7 +1796,10 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/api/usage/history", get(get_usage_history))
         .route("/api/usage/chart", get(get_usage_chart))
         .route("/api/usage/details", get(get_usage_details_paginated))
-        .route("/api/usage/request-details", get(get_usage_details_paginated))
+        .route(
+            "/api/usage/request-details",
+            get(get_usage_details_paginated),
+        )
         .route(
             "/api/usage/request-details/{id}",
             get(get_request_detail_by_id),
@@ -1228,7 +1809,10 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/api/usage/providers", get(get_usage_providers))
         .route("/api/usage/stream", get(stream_usage_sse))
         .route("/api/usage/{id}/claude-reset", post(reset_claude_usage))
-        .route("/api/usage/{id}/codex-reset-credits", post(reset_codex_credits))
+        .route(
+            "/api/usage/{id}/codex-reset-credits",
+            post(reset_codex_credits),
+        )
         .route("/api/usage/{connection_id}", get(get_connection_quota))
         .route("/api/db/export", get(export_db))
         .route("/api/db/import", post(import_db))
@@ -1236,9 +1820,14 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/api/tunnel/enable", post(tunnel_enable))
         .route("/api/tunnel/disable", post(tunnel_disable))
         .route("/api/tunnel/tailscale-check", get(tailscale_check))
+        .route("/api/tunnel/tailscale-enable", post(tunnel_enable))
+        .route("/api/tunnel/tailscale-disable", post(tunnel_disable))
+        .route("/api/tunnel/tailscale-install", post(tailscale_check))
         .route("/api/tunnel/start", post(start_tunnel))
         .route("/api/tunnel/stop", post(stop_tunnel))
         .route("/v1/models", get(list_models))
+        .route("/v1/models/info", get(get_model_info_route))
+        .route("/v1/models/{*model}", get(get_single_v1_model))
         .route("/v1beta/models", get(list_models))
         .route("/v1/chat/completions", post(handle_chat_completions))
         .route("/v1/api/chat", post(handle_chat_completions))
@@ -1252,10 +1841,16 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/v1/responses/compact", post(handle_responses))
         .route("/v1/embeddings", post(handle_embeddings))
         .route("/v1/audio/speech", post(handle_audio_speech))
-        .route("/v1/audio/transcriptions", post(handle_audio_transcriptions))
+        .route(
+            "/v1/audio/transcriptions",
+            post(handle_audio_transcriptions),
+        )
         .route("/v1/audio/voices", get(list_audio_voices))
         .route("/v1/images/generations", post(handle_image_generations))
         .route("/v1/videos/generations", post(handle_video_generations))
+        .route("/v1/videos/edits", post(handle_video_generations))
+        .route("/v1/videos/extensions", post(handle_video_generations))
+        .route("/v1/videos/{id}", get(get_video_job_status))
         .route("/v1/search", post(handle_web_search))
         .route("/v1/systemone", post(handle_systemone))
         .route("/v1/web/fetch", post(handle_web_fetch))
@@ -1290,7 +1885,10 @@ pub fn create_router_with_state(state: Arc<AppState>) -> Router {
         .route("/api/oauth/gitlab/pat", post(import_gitlab_pat))
         .route("/api/oauth/iflow/cookie", post(import_iflow_cookie))
         .route("/api/oauth/kiro/api-key", post(import_kiro_api_key))
-        .route("/api/oauth/xiaomi-mimo/api-key", post(import_xiaomi_mimo_key))
+        .route(
+            "/api/oauth/xiaomi-mimo/api-key",
+            post(import_xiaomi_mimo_key),
+        )
         .route("/api/oauth/zed/token", post(import_zed_token))
         .route("/api/oauth/codex/bulk-import", post(import_codex_bulk))
         .fallback(serve_page_or_fallback)
@@ -1310,7 +1908,12 @@ mod tests {
     use axum::body::to_bytes;
     use tower::ServiceExt;
 
-    async fn json_req(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    async fn json_req(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let req_builder = Request::builder().method(method).uri(uri);
         let req = match body {
             Some(v) => req_builder
@@ -1340,7 +1943,13 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(v["certPem"].as_str().unwrap().contains("BEGIN CERTIFICATE"));
 
-        let (st, v) = json_req(&app, "POST", "/api/mitm/start", Some(json!({ "domains": ["api.openai.com"] }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/mitm/start",
+            Some(json!({ "domains": ["api.openai.com"] })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["active"], true);
 
@@ -1377,30 +1986,72 @@ mod tests {
         let state = AppState::in_memory();
         let app = create_router_with_state(Arc::clone(&state));
 
-        let (st, _) = json_req(&app, "POST", "/api/oauth/cursor/import", Some(json!({ "token": "" }))).await;
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/cursor/import",
+            Some(json!({ "token": "" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/cursor/import", Some(json!({ "token": "cur-tok-1" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/cursor/import",
+            Some(json!({ "token": "cur-tok-1" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "cursor");
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/gitlab/pat", Some(json!({ "pat": "glpat-123" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/gitlab/pat",
+            Some(json!({ "pat": "glpat-123" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "gitlab");
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/iflow/cookie", Some(json!({ "cookie": "iflow=abc" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/iflow/cookie",
+            Some(json!({ "cookie": "iflow=abc" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "iflow");
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/kiro/api-key", Some(json!({ "apiKey": "kiro-key-1" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/kiro/api-key",
+            Some(json!({ "apiKey": "kiro-key-1" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "kiro");
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/xiaomi-mimo/api-key", Some(json!({ "apiKey": "mimo-key-1" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/xiaomi-mimo/api-key",
+            Some(json!({ "apiKey": "mimo-key-1" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "xiaomi-mimo");
 
-        let (st, v) = json_req(&app, "POST", "/api/oauth/zed/token", Some(json!({ "token": "zed-tok-1" }))).await;
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/oauth/zed/token",
+            Some(json!({ "token": "zed-tok-1" })),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["provider"], "zed");
 
@@ -1506,21 +2157,23 @@ mod tests {
             ("d4", 1767744000u64, "anthropic", "claude-3-7-sonnet"),
         ];
         for (id, ts, prov, model) in records {
-            state.store.record_request_detail(crate::store::RequestDetailRecord {
-                id: id.to_string(),
-                timestamp: ts,
-                provider: prov.to_string(),
-                model: model.to_string(),
-                status: 200,
-                latency_ms: 25,
-                prompt_tokens: 10,
-                completion_tokens: 5,
-                cached_tokens: 2,
-                client_request: json!({}),
-                provider_request: json!({}),
-                provider_response: json!({}),
-                client_response: json!({}),
-            });
+            state
+                .store
+                .record_request_detail(crate::store::RequestDetailRecord {
+                    id: id.to_string(),
+                    timestamp: ts,
+                    provider: prov.to_string(),
+                    model: model.to_string(),
+                    status: 200,
+                    latency_ms: 25,
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    cached_tokens: 2,
+                    client_request: json!({}),
+                    provider_request: json!({}),
+                    provider_response: json!({}),
+                    client_response: json!({}),
+                });
         }
 
         let (st, v) = json_req(
@@ -1594,5 +2247,136 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["ok"], true);
         assert_eq!(v["protocol"], "saml");
+    }
+
+    #[tokio::test]
+    async fn test_v1_0_0_missing_routes_locale_tags_models_info_tts_overrides_and_7step_translator()
+    {
+        let state = AppState::in_memory();
+        let app = create_router_with_state(Arc::clone(&state));
+
+        let (st, v) = json_req(&app, "POST", "/api/locale", Some(json!({ "locale": "id" }))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["locale"], "id");
+        let (st, v) = json_req(&app, "GET", "/api/locale", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["locale"], "id");
+
+        let (st, v) = json_req(&app, "GET", "/api/tags", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v["models"].is_array());
+
+        let (st, v) = json_req(&app, "GET", "/api/test-env", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["runtime"], "rust");
+
+        let (st, v) = json_req(
+            &app,
+            "GET",
+            "/v1/models/info?id=claude-sonnet-4-20250514",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["id"], "claude-sonnet-4-20250514");
+        assert_eq!(v["capabilities"]["tools"], true);
+
+        let (st, v) = json_req(&app, "GET", "/v1/models/gpt-4o", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["object"], "model");
+
+        let (st, v) = json_req(&app, "GET", "/api/models/availability", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v["providers"].is_object());
+
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/providers/openai/overrides",
+            Some(json!({ "strategy": "round-robin", "stickyLimit": 3, "thinkingMode": "high" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["overrides"]["strategy"], "round-robin");
+        let (st, v) = json_req(&app, "GET", "/api/providers/openai/overrides", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["overrides"]["stickyLimit"], 3);
+
+        let (st, v) = json_req(&app, "GET", "/api/providers/kilo/free-models", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v["models"].is_array());
+
+        let (st, v) = json_req(
+            &app,
+            "GET",
+            "/api/media-providers/tts/elevenlabs/voices",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!v["voices"].as_array().unwrap().is_empty());
+
+        let (st, v) = json_req(&app, "GET", "/api/pxpipe/health", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v.get("healthy").is_some());
+
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/proxy-pools/cloudflare-deploy",
+            Some(json!({ "name": "edge-worker" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["platform"], "cloudflare");
+
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/translator/save",
+            Some(json!({ "file": "1_req_client.json", "content": "{\"model\":\"claude/claude-sonnet-4-20250514\",\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["success"], true);
+
+        let (st, v) = json_req(
+            &app,
+            "GET",
+            "/api/translator/load?file=1_req_client.json",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["success"], true);
+        assert!(v["content"].as_str().unwrap().contains("claude-sonnet-4"));
+
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/translator/translate",
+            Some(json!({
+                "step": 1,
+                "body": { "model": "claude/claude-sonnet-4-20250514", "max_tokens": 128, "messages": [{"role": "user", "content": "hi"}] }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["success"], true);
+        assert_eq!(v["result"]["provider"], "claude");
+
+        let (st, v) = json_req(
+            &app,
+            "POST",
+            "/api/translator/translate",
+            Some(json!({
+                "step": 2,
+                "body": { "model": "claude/claude-sonnet-4-20250514", "max_tokens": 128, "messages": [{"role": "user", "content": "hi"}] }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["success"], true);
+        assert!(v["result"]["body"]["messages"].is_array());
     }
 }

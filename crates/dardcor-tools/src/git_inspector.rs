@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -39,6 +39,12 @@ pub struct GitLogEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBranch {
+    pub name: String,
+    pub is_current: bool,
+}
+
 pub struct GitInspector;
 
 impl GitInspector {
@@ -55,7 +61,11 @@ impl GitInspector {
             let line = lines[idx];
             if line.starts_with("<<<<<<<") {
                 let start_line = idx + 1;
-                let current_name = line.strip_prefix("<<<<<<<").unwrap_or("").trim().to_string();
+                let current_name = line
+                    .strip_prefix("<<<<<<<")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 let mut current_lines = Vec::new();
                 let mut ancestor_lines = Vec::new();
                 let mut incoming_lines = Vec::new();
@@ -71,12 +81,20 @@ impl GitInspector {
                     let sub_line = lines[idx];
                     if sub_line.starts_with("|||||||") {
                         in_ancestor = true;
-                        ancestor_name = sub_line.strip_prefix("|||||||").unwrap_or("").trim().to_string();
+                        ancestor_name = sub_line
+                            .strip_prefix("|||||||")
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                     } else if sub_line.starts_with("=======") {
                         in_incoming = true;
                         in_ancestor = false;
                     } else if sub_line.starts_with(">>>>>>>") {
-                        incoming_name = sub_line.strip_prefix(">>>>>>>").unwrap_or("").trim().to_string();
+                        incoming_name = sub_line
+                            .strip_prefix(">>>>>>>")
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                         conflict_found = true;
                         break;
                     } else if in_incoming {
@@ -260,6 +278,148 @@ impl GitInspector {
         Ok(entries)
     }
 
+    pub fn get_file_diff<P: AsRef<Path>>(
+        repo_path: P,
+        path: &str,
+        staged: bool,
+    ) -> Result<String, String> {
+        let mut cmd = Command::new("git");
+        cmd.args(["diff", "--no-color"]);
+        if staged {
+            cmd.arg("--cached");
+        }
+        cmd.args(["--", path]).current_dir(repo_path.as_ref());
+        let output = cmd.output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+
+    pub fn list_branches<P: AsRef<Path>>(repo_path: P) -> Result<Vec<GitBranch>, String> {
+        let current = Self::get_current_branch(&repo_path)?;
+        let output = Command::new("git")
+            .args(["branch", "--format=%(refname:short)"])
+            .current_dir(repo_path.as_ref())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        let mut branches: Vec<GitBranch> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| GitBranch {
+                name: name.to_string(),
+                is_current: name == current,
+            })
+            .collect();
+        branches.sort_by(|a, b| b.is_current.cmp(&a.is_current).then(a.name.cmp(&b.name)));
+        Ok(branches)
+    }
+
+    fn validate_branch_name(repo_path: &Path, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('-') {
+            return Err("Branch name is empty or invalid".into());
+        }
+        let output = Command::new("git")
+            .args(["check-ref-format", "--branch", name])
+            .current_dir(repo_path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!("Invalid branch name '{name}'"));
+        }
+        Ok(())
+    }
+
+    /// Creates a branch and optionally checks it out.
+    pub fn create_branch<P: AsRef<Path>>(
+        repo_path: P,
+        name: &str,
+        checkout: bool,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        Self::validate_branch_name(repo_path.as_ref(), name)?;
+        let mut cmd = Command::new("git");
+        if checkout {
+            cmd.args(["checkout", "-b", name]);
+        } else {
+            cmd.args(["branch", name]);
+        }
+        let output = cmd
+            .current_dir(repo_path.as_ref())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+
+    pub fn checkout_branch<P: AsRef<Path>>(repo_path: P, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        Self::validate_branch_name(repo_path.as_ref(), name)?;
+        let output = Command::new("git")
+            .args(["checkout", name])
+            .current_dir(repo_path.as_ref())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+
+    pub fn delete_branch<P: AsRef<Path>>(
+        repo_path: P,
+        name: &str,
+        force: bool,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        Self::validate_branch_name(repo_path.as_ref(), name)?;
+        if name == Self::get_current_branch(&repo_path)? {
+            return Err("Cannot delete the current branch".into());
+        }
+        let flag = if force { "-D" } else { "-d" };
+        let output = Command::new("git")
+            .args(["branch", flag, name])
+            .current_dir(repo_path.as_ref())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+
+    /// Stages or unstages specific hunks of a tracked file by rewriting the index.
+    pub fn apply_file_hunks<P: AsRef<Path>>(
+        repo_path: P,
+        path: &str,
+        indices: &[usize],
+        reverse: bool,
+    ) -> Result<usize, String> {
+        let staged = reverse;
+        let diff = Self::get_file_diff(repo_path.as_ref(), path, staged)?;
+        if diff.trim().is_empty() {
+            return Err(format!(
+                "No {} changes for {path}",
+                if staged { "staged" } else { "unstaged" }
+            ));
+        }
+        let files = parse_unified_diff(&diff);
+        let file = files
+            .iter()
+            .find(|file| file.path() == path)
+            .or_else(|| files.first())
+            .ok_or_else(|| format!("No diff found for {path}"))?;
+        apply_hunks(repo_path.as_ref(), file, indices, reverse)?;
+        Ok(indices.iter().filter(|&&i| i < file.hunks.len()).count())
+    }
+
     pub fn create_shadow_worktree<P: AsRef<Path>, Q: AsRef<Path>>(
         repo_path: P,
         worktree_path: Q,
@@ -414,7 +574,8 @@ impl DependencyXRay {
                                     continue;
                                 }
                                 let trimmed = line.trim();
-                                if !is_file_target && Self::is_definition_line(trimmed, &search_token)
+                                if !is_file_target
+                                    && Self::is_definition_line(trimmed, &search_token)
                                 {
                                     continue;
                                 }
@@ -433,6 +594,206 @@ impl DependencyXRay {
 
         Ok(results)
     }
+}
+
+/// A single unified-diff hunk. The header keeps the original `@@` range so the
+/// hunk can be applied on its own against the index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    pub header: String,
+    pub lines: Vec<String>,
+}
+
+impl DiffHunk {
+    fn range(&self, prefix: char) -> (usize, usize) {
+        for token in self.header.split_whitespace() {
+            if let Some(rest) = token.strip_prefix(prefix) {
+                let mut parts = rest.split(',');
+                let start = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let count = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+                return (start, count);
+            }
+        }
+        (0, 0)
+    }
+
+    pub fn old_start(&self) -> usize {
+        self.range('-').0
+    }
+
+    pub fn old_line_count(&self) -> usize {
+        self.range('-').1
+    }
+
+    pub fn new_start(&self) -> usize {
+        self.range('+').0
+    }
+
+    pub fn new_line_count(&self) -> usize {
+        self.range('+').1
+    }
+
+    fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&self.header);
+        out.push('\n');
+        for line in &self.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// One file section of a unified diff, split into independently stageable hunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub old_path: String,
+    pub new_path: String,
+    pub preamble: Vec<String>,
+    pub hunks: Vec<DiffHunk>,
+}
+
+impl FileDiff {
+    pub fn path(&self) -> &str {
+        if self.new_path.is_empty() || self.new_path == "/dev/null" {
+            &self.old_path
+        } else {
+            &self.new_path
+        }
+    }
+
+    fn render_hunks(&self, indices: &[usize]) -> String {
+        let mut out = String::new();
+        for line in &self.preamble {
+            out.push_str(line);
+            out.push('\n');
+        }
+        for &index in indices {
+            if let Some(hunk) = self.hunks.get(index) {
+                out.push_str(&hunk.render());
+            }
+        }
+        out
+    }
+}
+
+/// Splits a `git diff` payload into per-file sections and hunks.
+pub fn parse_unified_diff(diff: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut current: Option<FileDiff> = None;
+    let mut current_hunk: Option<DiffHunk> = None;
+
+    let flush_hunk = |file: &mut FileDiff, hunk: &mut Option<DiffHunk>| {
+        if let Some(hunk) = hunk.take() {
+            file.hunks.push(hunk);
+        }
+    };
+
+    for line in diff.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(mut file) = current.take() {
+                flush_hunk(&mut file, &mut current_hunk);
+                files.push(file);
+            }
+            let mut parts = rest.split_whitespace();
+            let old_path = strip_diff_prefix(parts.next().unwrap_or_default());
+            let new_path = strip_diff_prefix(parts.next().unwrap_or_default());
+            current = Some(FileDiff {
+                old_path,
+                new_path,
+                preamble: vec![line.to_string()],
+                hunks: Vec::new(),
+            });
+            continue;
+        }
+        let Some(file) = current.as_mut() else {
+            continue;
+        };
+        if line.starts_with("@@") {
+            flush_hunk(file, &mut current_hunk);
+            current_hunk = Some(DiffHunk {
+                header: line.to_string(),
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        if let Some(hunk) = current_hunk.as_mut() {
+            if line.is_empty() || line == "\\ No newline at end of file" {
+                if !line.is_empty() {
+                    hunk.lines.push(line.to_string());
+                }
+                continue;
+            }
+            hunk.lines.push(line.to_string());
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("--- ") {
+            file.old_path = strip_diff_prefix(path.split('\t').next().unwrap_or(path));
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            file.new_path = strip_diff_prefix(path.split('\t').next().unwrap_or(path));
+        }
+        file.preamble.push(line.to_string());
+    }
+
+    if let Some(mut file) = current.take() {
+        flush_hunk(&mut file, &mut current_hunk);
+        files.push(file);
+    }
+    files
+}
+
+fn strip_diff_prefix(path: &str) -> String {
+    let path = path.trim();
+    let path = path
+        .strip_prefix("a/")
+        .or_else(|| path.strip_prefix("b/"))
+        .unwrap_or(path);
+    path.trim_matches('"').to_string()
+}
+
+/// Stages (or, when `reverse` is set, unstages) the selected hunks of a file.
+pub fn apply_hunks<P: AsRef<Path>>(
+    repo_path: P,
+    file: &FileDiff,
+    indices: &[usize],
+    reverse: bool,
+) -> Result<(), String> {
+    let indices: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&index| index < file.hunks.len())
+        .collect();
+    if indices.is_empty() {
+        return Err("No diff hunks selected".into());
+    }
+    let patch = file.render_hunks(&indices);
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["apply", "--cached", "--whitespace=nowarn"]);
+    if reverse {
+        cmd.arg("--reverse");
+    }
+    cmd.arg("-").current_dir(repo_path.as_ref());
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().ok_or("Cannot open git apply stdin")?;
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -479,7 +840,8 @@ mod tests {
             .unwrap();
         assert!(commit.status.success());
 
-        let created = GitInspector::create_shadow_worktree(&repo, &wt, Some("shadow-test")).unwrap();
+        let created =
+            GitInspector::create_shadow_worktree(&repo, &wt, Some("shadow-test")).unwrap();
         assert!(Path::new(&created).exists());
         assert!(wt.join("README.md").exists());
 
@@ -501,19 +863,198 @@ mod tests {
             "use crate::auth::verify_token;\npub fn handle() { verify_token(\"abc\"); }\n",
         )
         .unwrap();
-        fs::write(
-            dir.path().join("src/other.rs"),
-            "pub fn unrelated() {}\n",
-        )
-        .unwrap();
+        fs::write(dir.path().join("src/other.rs"), "pub fn unrelated() {}\n").unwrap();
 
         let deps = DependencyXRay::find_reverse_dependents(dir.path(), "verify_token").unwrap();
         assert_eq!(deps.len(), 2);
-        assert!(deps.iter().any(|d| d.kind == "import" && d.file_path.ends_with("handler.rs")));
-        assert!(deps.iter().any(|d| d.kind == "call" && d.file_path.ends_with("handler.rs")));
+        assert!(deps
+            .iter()
+            .any(|d| d.kind == "import" && d.file_path.ends_with("handler.rs")));
+        assert!(deps
+            .iter()
+            .any(|d| d.kind == "call" && d.file_path.ends_with("handler.rs")));
 
         let file_deps = DependencyXRay::find_reverse_dependents(dir.path(), "src/auth.rs").unwrap();
         assert_eq!(file_deps.len(), 1);
         assert!(file_deps[0].file_path.ends_with("handler.rs"));
+    }
+
+    fn init_repo(repo: &Path) {
+        fs::create_dir_all(repo).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test User"],
+        ] {
+            assert!(Command::new("git")
+                .args(&args)
+                .current_dir(repo)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+    }
+
+    #[test]
+    fn test_parse_unified_diff_splits_files_and_hunks() {
+        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n\
+index 1111111..2222222 100644\n\
+--- a/src/lib.rs\n\
++++ b/src/lib.rs\n\
+@@ -1,3 +1,3 @@\n\
+ line one\n\
+-old\n\
++new\n\
+ line three\n\
+@@ -20,2 +20,2 @@ fn later()\n\
+ keep\n\
+-older\n\
++newer\n";
+        let files = parse_unified_diff(diff);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path(), "src/lib.rs");
+        assert_eq!(files[0].hunks.len(), 2);
+        assert_eq!(files[0].hunks[0].old_start(), 1);
+        assert_eq!(files[0].hunks[0].old_line_count(), 3);
+        assert_eq!(files[0].hunks[1].new_start(), 20);
+        assert_eq!(files[0].hunks[1].lines.len(), 3);
+    }
+
+    #[test]
+    fn test_stage_and_unstage_a_single_hunk() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let path = repo.join("file.txt");
+        let original: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        fs::write(&path, &original).unwrap();
+        assert!(Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}\n")).collect();
+        lines[1] = "line 2 changed\n".to_string();
+        lines[28] = "line 29 changed\n".to_string();
+        fs::write(&path, lines.concat()).unwrap();
+
+        let diff = GitInspector::get_diff(&repo, false).unwrap();
+        let files = parse_unified_diff(&diff);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].hunks.len(), 2);
+
+        apply_hunks(&repo, &files[0], &[0], false).unwrap();
+        let staged = GitInspector::get_diff(&repo, true).unwrap();
+        let unstaged = GitInspector::get_diff(&repo, false).unwrap();
+        assert!(staged.contains("line 2 changed"));
+        assert!(!staged.contains("line 29 changed"));
+        assert!(unstaged.contains("line 29 changed"));
+        assert!(!unstaged.contains("line 2 changed"));
+
+        apply_hunks(&repo, &files[0], &[0], true).unwrap();
+        assert!(GitInspector::get_diff(&repo, true).unwrap().is_empty());
+        assert!(GitInspector::get_diff(&repo, false)
+            .unwrap()
+            .contains("line 2 changed"));
+
+        assert!(apply_hunks(&repo, &files[0], &[], false).is_err());
+    }
+
+    #[test]
+    fn test_branch_create_list_checkout_and_delete() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        assert!(Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        GitInspector::create_branch(&repo, "feature/x", false).unwrap();
+        let branches = GitInspector::list_branches(&repo).unwrap();
+        assert!(branches
+            .iter()
+            .any(|b| b.name == "feature/x" && !b.is_current));
+
+        GitInspector::checkout_branch(&repo, "feature/x").unwrap();
+        let branches = GitInspector::list_branches(&repo).unwrap();
+        assert!(branches
+            .iter()
+            .any(|b| b.name == "feature/x" && b.is_current));
+
+        assert!(GitInspector::delete_branch(&repo, "feature/x", false).is_err());
+        GitInspector::create_branch(&repo, "temp", true).unwrap();
+        GitInspector::checkout_branch(&repo, "main")
+            .or_else(|_| GitInspector::checkout_branch(&repo, "master"))
+            .unwrap();
+        GitInspector::delete_branch(&repo, "temp", false).unwrap();
+        assert!(!GitInspector::list_branches(&repo)
+            .unwrap()
+            .iter()
+            .any(|b| b.name == "temp"));
+        assert!(GitInspector::create_branch(&repo, "-bad", false).is_err());
+    }
+
+    #[test]
+    fn test_apply_file_hunks_stages_and_unstages_by_path() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let path = repo.join("file.txt");
+        let original: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        fs::write(&path, &original).unwrap();
+        assert!(Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}\n")).collect();
+        lines[1] = "line 2 changed\n".to_string();
+        lines[28] = "line 29 changed\n".to_string();
+        fs::write(&path, lines.concat()).unwrap();
+
+        let staged = GitInspector::apply_file_hunks(&repo, "file.txt", &[1], false).unwrap();
+        assert_eq!(staged, 1);
+        let index_diff = GitInspector::get_file_diff(&repo, "file.txt", true).unwrap();
+        assert!(index_diff.contains("line 29 changed"));
+        assert!(!index_diff.contains("line 2 changed"));
+
+        GitInspector::apply_file_hunks(&repo, "file.txt", &[0], true).unwrap();
+        assert!(GitInspector::get_file_diff(&repo, "file.txt", true)
+            .unwrap()
+            .is_empty());
+        assert!(GitInspector::apply_file_hunks(&repo, "missing.txt", &[0], false).is_err());
     }
 }

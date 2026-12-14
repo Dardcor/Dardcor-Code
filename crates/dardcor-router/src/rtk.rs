@@ -46,7 +46,8 @@ impl RtkStats {
             self.compressed_calls.fetch_add(1, Ordering::Relaxed);
             self.chars_saved.fetch_add(saved, Ordering::Relaxed);
             self.tokens_saved.fetch_add(tokens, Ordering::Relaxed);
-            self.raw_chars_total.fetch_add(raw_chars as u64, Ordering::Relaxed);
+            self.raw_chars_total
+                .fetch_add(raw_chars as u64, Ordering::Relaxed);
         }
     }
 
@@ -58,7 +59,8 @@ impl RtkStats {
             self.compressed_calls.fetch_add(1, Ordering::Relaxed);
             self.chars_saved.fetch_add(saved, Ordering::Relaxed);
             self.tokens_saved.fetch_add(tokens, Ordering::Relaxed);
-            self.raw_chars_total.fetch_add(raw_chars as u64, Ordering::Relaxed);
+            self.raw_chars_total
+                .fetch_add(raw_chars as u64, Ordering::Relaxed);
         }
     }
 
@@ -70,7 +72,8 @@ impl RtkStats {
             self.compressed_calls.fetch_add(1, Ordering::Relaxed);
             self.chars_saved.fetch_add(saved, Ordering::Relaxed);
             self.tokens_saved.fetch_add(tokens, Ordering::Relaxed);
-            self.raw_chars_total.fetch_add(raw_chars as u64, Ordering::Relaxed);
+            self.raw_chars_total
+                .fetch_add(raw_chars as u64, Ordering::Relaxed);
         }
     }
 
@@ -169,9 +172,9 @@ fn filter_enabled(enabled_filters: &[String], name: &str) -> bool {
         return true;
     }
     let norm = name.replace('-', "_");
-    enabled_filters.iter().any(|f| {
-        f.eq_ignore_ascii_case("all") || f.replace('-', "_").eq_ignore_ascii_case(&norm)
-    })
+    enabled_filters
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case("all") || f.replace('-', "_").eq_ignore_ascii_case(&norm))
 }
 
 pub fn compress_tool_output(raw: &str, enabled_filters: &[String]) -> String {
@@ -184,7 +187,8 @@ pub fn compress_tool_output(raw: &str, enabled_filters: &[String]) -> String {
     if filter_enabled(enabled_filters, "git_diff") && text.contains("diff --git ") {
         text = compress_git_diff(&text);
     } else if filter_enabled(enabled_filters, "git_status")
-        && (text.contains("On branch ") && (text.contains("Changes not staged") || text.contains("Untracked files")))
+        && (text.contains("On branch ")
+            && (text.contains("Changes not staged") || text.contains("Untracked files")))
     {
         text = compress_git_status(&text);
     } else if filter_enabled(enabled_filters, "git_log")
@@ -259,9 +263,30 @@ fn looks_like_ls_output(input: &str) -> bool {
 
 fn compress_ls_output(input: &str) -> String {
     const NOISE_DIRS: &[&str] = &[
-        "node_modules", ".git", "target", "__pycache__", ".next", "dist", "build", ".cache",
-        ".turbo", ".vercel", ".pytest_cache", ".mypy_cache", ".tox", ".venv", "venv", "env",
-        "coverage", ".nyc_output", ".DS_Store", "Thumbs.db", ".idea", ".vscode", ".vs", ".eggs",
+        "node_modules",
+        ".git",
+        "target",
+        "__pycache__",
+        ".next",
+        "dist",
+        "build",
+        ".cache",
+        ".turbo",
+        ".vercel",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".tox",
+        ".venv",
+        "venv",
+        "env",
+        "coverage",
+        ".nyc_output",
+        ".DS_Store",
+        "Thumbs.db",
+        ".idea",
+        ".vscode",
+        ".vs",
+        ".eggs",
     ];
     let date_re = ls_date_regex();
     let mut dirs: Vec<String> = Vec::new();
@@ -313,7 +338,11 @@ fn compress_ls_output(input: &str) -> String {
     for (name, sz) in &files {
         out.push_str(&format!("{}  {}\n", name, sz));
     }
-    out.push_str(&format!("\nSummary: {} files, {} dirs", files.len(), dirs.len()));
+    out.push_str(&format!(
+        "\nSummary: {} files, {} dirs",
+        files.len(),
+        dirs.len()
+    ));
     if !by_ext.is_empty() {
         let mut exts: Vec<(String, usize)> = by_ext.into_iter().collect();
         exts.sort_by_key(|a| std::cmp::Reverse(a.1));
@@ -332,7 +361,11 @@ fn compress_ls_output(input: &str) -> String {
 }
 
 fn looks_like_tree_output(input: &str) -> bool {
-    let head = if input.len() > 1024 { &input[..1024] } else { input };
+    let head = if input.len() > 1024 {
+        &input[..1024]
+    } else {
+        input
+    };
     head.contains("├──") || head.contains("└──") || head.contains("│  ")
 }
 
@@ -366,7 +399,11 @@ fn is_path_like(line: &str) -> bool {
         return false;
     }
     let bytes = t.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
         return true;
     }
     if t.contains(':') {
@@ -398,7 +435,11 @@ fn compress_find_output(input: &str) -> String {
         let (dir, base) = match last_sep {
             None => (".".to_string(), (*path).to_string()),
             Some(idx) => {
-                let d = if idx == 0 { "/".to_string() } else { path[..idx].replace('\\', "/") };
+                let d = if idx == 0 {
+                    "/".to_string()
+                } else {
+                    path[..idx].replace('\\', "/")
+                };
                 (d, path[idx + 1..].to_string())
             }
         };
@@ -417,7 +458,10 @@ fn compress_find_output(input: &str) -> String {
         }
     }
     if total_dirs > FIND_TOTAL_DIR_MAX {
-        out.push_str(&format!("\n+{} more dirs\n", total_dirs - FIND_TOTAL_DIR_MAX));
+        out.push_str(&format!(
+            "\n+{} more dirs\n",
+            total_dirs - FIND_TOTAL_DIR_MAX
+        ));
     }
     out
 }
@@ -499,7 +543,12 @@ fn compress_search_list(input: &str) -> String {
         by_dir.entry(dir).or_default().push(name);
     }
     let total_dirs = by_dir.len();
-    let mut out = format!("{}\n{} files in {} dirs:\n\n", header, paths.len(), total_dirs);
+    let mut out = format!(
+        "{}\n{} files in {} dirs:\n\n",
+        header,
+        paths.len(),
+        total_dirs
+    );
     for (dir, names) in by_dir.iter().take(TOTAL_DIR_MAX) {
         out.push_str(&format!("{}/ ({}):\n", dir, names.len()));
         for n in names.iter().take(PER_DIR_MAX) {
@@ -570,7 +619,10 @@ fn compress_git_log(input: &str) -> String {
     for line in input.lines() {
         if let Some(rest) = line.strip_prefix("commit ") {
             current_hash = rest.chars().take(10).collect();
-        } else if line.starts_with("Author:") || line.starts_with("Date:") || line.starts_with("Merge:") {
+        } else if line.starts_with("Author:")
+            || line.starts_with("Date:")
+            || line.starts_with("Merge:")
+        {
             continue;
         } else {
             let trimmed = line.trim();
@@ -670,7 +722,10 @@ fn dedup_repeated_lines(input: &str) -> String {
             repeat_count += 1;
         } else {
             if repeat_count > 1 {
-                out.push(format!("... (previous line repeated {} times)", repeat_count));
+                out.push(format!(
+                    "... (previous line repeated {} times)",
+                    repeat_count
+                ));
             }
             out.push(line.to_string());
             prev = Some(line);
@@ -678,7 +733,10 @@ fn dedup_repeated_lines(input: &str) -> String {
         }
     }
     if repeat_count > 1 {
-        out.push(format!("... (previous line repeated {} times)", repeat_count));
+        out.push(format!(
+            "... (previous line repeated {} times)",
+            repeat_count
+        ));
     }
     out.join("\n")
 }
@@ -775,12 +833,18 @@ pub fn compress_pxpipe_output(raw: &str, min_chars: usize, enabled_filters: &[St
     }
     let omitted = middle_end.saturating_sub(head_count);
     if !highlights.is_empty() {
-        out.push(format!("... [pxpipe: {} lines summarized, key diagnostics preserved] ...", omitted));
+        out.push(format!(
+            "... [pxpipe: {} lines summarized, key diagnostics preserved] ...",
+            omitted
+        ));
         for h in highlights {
             out.push(h.to_string());
         }
     } else if omitted > 0 {
-        out.push(format!("... [pxpipe: {} middle lines omitted] ...", omitted));
+        out.push(format!(
+            "... [pxpipe: {} middle lines omitted] ...",
+            omitted
+        ));
     }
     for l in &lines[middle_end..] {
         out.push((*l).to_string());
@@ -1006,7 +1070,9 @@ pub async fn apply_headroom_compression(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let raw_len = serde_json::to_string(messages).map(|s| s.len()).unwrap_or(0);
+    let raw_len = serde_json::to_string(messages)
+        .map(|s| s.len())
+        .unwrap_or(0);
     let compress_url = format!("{}/v1/compress", base_url);
     let payload = json!({
         "messages": messages,
@@ -1032,7 +1098,9 @@ pub async fn apply_headroom_compression(
     let Some(new_msgs) = val.get("messages").and_then(|m| m.as_array()) else {
         return false;
     };
-    let out_len = serde_json::to_string(new_msgs).map(|s| s.len()).unwrap_or(raw_len);
+    let out_len = serde_json::to_string(new_msgs)
+        .map(|s| s.len())
+        .unwrap_or(raw_len);
     body["messages"] = Value::Array(new_msgs.clone());
     if let Some(st) = stats {
         st.record_headroom(raw_len, out_len);
@@ -1082,7 +1150,10 @@ mod tests {
             if i == 75 {
                 big.push_str("error[E0308]: mismatched types in src/main.rs:42\n");
             } else {
-                big.push_str(&format!("line {} verbose diagnostic output payload data here\n", i));
+                big.push_str(&format!(
+                    "line {} verbose diagnostic output payload data here\n",
+                    i
+                ));
             }
         }
         let mut body = json!({
@@ -1092,8 +1163,12 @@ mod tests {
             ]
         });
         let mut settings = RouterSettings::default();
-        settings.extra.insert("pxpipeEnabled".to_string(), json!(true));
-        settings.extra.insert("pxpipeMinChars".to_string(), json!(1000));
+        settings
+            .extra
+            .insert("pxpipeEnabled".to_string(), json!(true));
+        settings
+            .extra
+            .insert("pxpipeMinChars".to_string(), json!(1000));
         let stats = RtkStats::new();
         apply_token_saver_with_stats(&mut body, &settings, Some(&stats));
 
@@ -1113,7 +1188,10 @@ mod tests {
     fn test_rtk_v1_0_0_filters_ls_tree_find_read_numbered_search_list_and_custom_prompt() {
         let mut ls_raw = String::from("total 64\ndrwxr-xr-x 2 user group 4096 Jan 12 10:00 node_modules\ndrwxr-xr-x 2 user group 4096 Jan 12 10:00 src\n");
         for i in 0..12 {
-            ls_raw.push_str(&format!("-rw-r--r-- 1 user group 2048 Jan 12 10:00 file_{}.rs\n", i));
+            ls_raw.push_str(&format!(
+                "-rw-r--r-- 1 user group 2048 Jan 12 10:00 file_{}.rs\n",
+                i
+            ));
         }
         let ls_out = compress_tool_output(&ls_raw, &["ls".to_string()]);
         assert!(!ls_out.contains("node_modules"));
@@ -1156,9 +1234,10 @@ mod tests {
             "messages": [{ "role": "user", "content": "Hello" }]
         });
         let mut settings = RouterSettings::default();
-        settings
-            .extra
-            .insert("rtkCustomPrompt".to_string(), json!("Always answer in Haiku."));
+        settings.extra.insert(
+            "rtkCustomPrompt".to_string(),
+            json!("Always answer in Haiku."),
+        );
         apply_token_saver(&mut body, &settings);
         let sys = body["messages"][0]["content"].as_str().unwrap();
         assert!(sys.contains("Always answer in Haiku."));

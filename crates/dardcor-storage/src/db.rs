@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -115,6 +115,15 @@ impl StorageDatabase {
         )?;
 
         conn.execute(
+            "CREATE TABLE IF NOT EXISTS workspace_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
+        conn.execute(
             "CREATE TABLE IF NOT EXISTS token_usage (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 provider TEXT NOT NULL,
@@ -147,6 +156,95 @@ impl StorageDatabase {
             created_at: now,
             title: title.to_string(),
         })
+    }
+
+    pub fn list_sessions(&self) -> SqlResult<Vec<SessionRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, title FROM sessions ORDER BY created_at DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SessionRecord {
+                id: row.get(0)?,
+                created_at: row.get(1)?,
+                title: row.get(2)?,
+            })
+        })?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    pub fn rename_session(&self, id: &str, title: &str) -> SqlResult<()> {
+        let conn = self.conn.lock();
+        let updated = conn.execute(
+            "UPDATE sessions SET title = ?1 WHERE id = ?2",
+            params![title, id],
+        )?;
+        if updated == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    /// Removes a session and everything stored under it.
+    pub fn delete_session(&self, id: &str) -> SqlResult<usize> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM messages WHERE session_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM tool_executions WHERE session_id = ?1",
+            params![id],
+        )?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    /// Persists an opaque JSON snapshot (open editors, unsaved buffers, view state)
+    /// so the workbench can restore it after an unclean shutdown.
+    pub fn set_workspace_state(&self, key: &str, value: &str) -> SqlResult<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO workspace_state (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, Self::now_secs()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_workspace_state(&self, key: &str) -> SqlResult<Option<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT value FROM workspace_state WHERE key = ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_workspace_state(&self, prefix: &str) -> SqlResult<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM workspace_state WHERE key LIKE ?1 ORDER BY key ASC")?;
+        let pattern = format!("{prefix}%");
+        let rows = stmt.query_map(params![pattern], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn delete_workspace_state(&self, key: &str) -> SqlResult<usize> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM workspace_state WHERE key = ?1", params![key])
     }
 
     pub fn add_message(&self, msg: &MessageRecord) -> SqlResult<()> {

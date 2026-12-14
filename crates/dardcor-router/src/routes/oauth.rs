@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -59,7 +59,10 @@ pub async fn start_oauth(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<StartOAuthReq>,
 ) -> impl IntoResponse {
-    match state.oauth.start_flow(&payload.provider, &payload.redirect_uri) {
+    match state
+        .oauth
+        .start_flow(&payload.provider, &payload.redirect_uri)
+    {
         Ok((url, session)) => (
             StatusCode::OK,
             Json(json!({
@@ -69,10 +72,7 @@ pub async fn start_oauth(
                 "provider": session.provider
             })),
         ),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err })),
-        ),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))),
     }
 }
 
@@ -117,7 +117,11 @@ pub async fn oauth_callback_get(
             .into_response();
     };
 
-    match state.oauth.exchange_code_with_session(oauth_state, code).await {
+    match state
+        .oauth
+        .exchange_code_with_session(oauth_state, code)
+        .await
+    {
         Ok((session, tokens)) => {
             let conn = persist_oauth_connection(&state.store, &session.provider, &tokens, None);
             let html = format!(
@@ -171,10 +175,7 @@ pub async fn oauth_callback(
                 })),
             )
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err })),
-        ),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))),
     }
 }
 
@@ -205,10 +206,7 @@ pub async fn refresh_oauth(
             }
             (StatusCode::OK, Json(json!(tokens)))
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err })),
-        ),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))),
     }
 }
 

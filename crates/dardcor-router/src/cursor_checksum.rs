@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -46,8 +46,16 @@ impl CursorChecksumGenerator {
         let mut i = 0;
         while i < byte_array.len() {
             let a = byte_array[i] as usize;
-            let b = if i + 1 < byte_array.len() { byte_array[i + 1] as usize } else { 0 };
-            let c = if i + 2 < byte_array.len() { byte_array[i + 2] as usize } else { 0 };
+            let b = if i + 1 < byte_array.len() {
+                byte_array[i + 1] as usize
+            } else {
+                0
+            };
+            let c = if i + 2 < byte_array.len() {
+                byte_array[i + 2] as usize
+            } else {
+                0
+            };
 
             encoded.push(alphabet[a >> 2] as char);
             encoded.push(alphabet[((a & 3) << 4) | (b >> 4)] as char);
@@ -97,10 +105,7 @@ impl CursorChecksumGenerator {
             HeaderValue::from_static("application/connect+proto"),
         );
         headers.insert(USER_AGENT, HeaderValue::from_static("connect-es/1.6.1"));
-        headers.insert(
-            "connect-accept-encoding",
-            HeaderValue::from_static("gzip"),
-        );
+        headers.insert("connect-accept-encoding", HeaderValue::from_static("gzip"));
         headers.insert("connect-protocol-version", HeaderValue::from_static("1"));
         headers.insert(
             "x-amzn-trace-id",

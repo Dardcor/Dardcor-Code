@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -58,10 +58,18 @@ impl GrokWebClient {
             "grok-4" => ("grok-4", "MODEL_MODE_GROK_4", false),
             "grok-4-mini" => ("grok-4-mini", "MODEL_MODE_GROK_4_MINI_THINKING", true),
             "grok-4-thinking" => ("grok-4", "MODEL_MODE_GROK_4_THINKING", true),
-            "grok-4.1-mini" => ("grok-4-1-thinking-1129", "MODEL_MODE_GROK_4_1_MINI_THINKING", true),
+            "grok-4.1-mini" => (
+                "grok-4-1-thinking-1129",
+                "MODEL_MODE_GROK_4_1_MINI_THINKING",
+                true,
+            ),
             "grok-4.1-fast" => ("grok-4-1-thinking-1129", "MODEL_MODE_FAST", false),
             "grok-4.1-expert" => ("grok-4-1-thinking-1129", "MODEL_MODE_EXPERT", true),
-            "grok-4.1-thinking" => ("grok-4-1-thinking-1129", "MODEL_MODE_GROK_4_1_THINKING", true),
+            "grok-4.1-thinking" => (
+                "grok-4-1-thinking-1129",
+                "MODEL_MODE_GROK_4_1_THINKING",
+                true,
+            ),
             _ => ("grok-4-1-thinking-1129", "MODEL_MODE_FAST", false),
         }
     }

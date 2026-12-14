@@ -1,12 +1,17 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 pub mod diff;
+pub mod encoding;
 pub mod piece_tree;
 
 pub use diff::{DiffOperation, FastDiff};
+pub use encoding::{
+    convert_line_endings, decode, detect_encoding, detect_line_ending, encode, load_with_limits,
+    DecodedText, Encoding, LineEnding, LoadLimits, LoadedText,
+};
 pub use piece_tree::{BufferType, Piece, PieceTree};
 
 pub fn version() -> &'static str {
@@ -63,7 +68,10 @@ mod tests {
         assert_eq!(diffs.len(), 4);
         assert_eq!(diffs[0], DiffOperation::Equal("line 1".to_string()));
         assert_eq!(diffs[1], DiffOperation::Delete("line 2".to_string()));
-        assert_eq!(diffs[2], DiffOperation::Insert("line 2 modified".to_string()));
+        assert_eq!(
+            diffs[2],
+            DiffOperation::Insert("line 2 modified".to_string())
+        );
         assert_eq!(diffs[3], DiffOperation::Equal("line 3".to_string()));
     }
 }

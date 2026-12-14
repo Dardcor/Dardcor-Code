@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -48,7 +48,10 @@ impl TerminalSecurityGuard {
             if let Ok(re) = Regex::new(pat) {
                 if re.is_match(trimmed) {
                     risk_level = RiskLevel::Dangerous;
-                    reasons.push(format!("Command matches critical destructive pattern: {}", pat));
+                    reasons.push(format!(
+                        "Command matches critical destructive pattern: {}",
+                        pat
+                    ));
                     break;
                 }
             }
@@ -74,10 +77,14 @@ impl TerminalSecurityGuard {
             }
         }
 
-        if workspace_root.is_some() && risk_level == RiskLevel::Safe
-            && (trimmed.contains("../../../") || trimmed.contains(r"..\..\..\")) {
+        if workspace_root.is_some()
+            && risk_level == RiskLevel::Safe
+            && (trimmed.contains("../../../") || trimmed.contains(r"..\..\..\"))
+        {
             risk_level = RiskLevel::Caution;
-            reasons.push("Command contains deep parent directory traversal outside workspace".to_string());
+            reasons.push(
+                "Command contains deep parent directory traversal outside workspace".to_string(),
+            );
         }
 
         let requires_approval = risk_level == RiskLevel::Dangerous;

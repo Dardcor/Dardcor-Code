@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -102,7 +102,10 @@ fn find_bun_executable() -> Option<std::path::PathBuf> {
     }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
     if let Some(h) = home {
-        let candidate = std::path::PathBuf::from(h).join(".bun").join("bin").join(exe_name);
+        let candidate = std::path::PathBuf::from(h)
+            .join(".bun")
+            .join("bin")
+            .join(exe_name);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -255,7 +258,10 @@ pub fn parse_live_antigravity_models(val: &Value) -> Vec<ModelCatalogEntry> {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(id)
             .to_string();
-        let context_length = info.get("maxTokens").and_then(|v| v.as_u64()).or(Some(1_000_000));
+        let context_length = info
+            .get("maxTokens")
+            .and_then(|v| v.as_u64())
+            .or(Some(1_000_000));
         let max_output = info
             .get("outputTokenLimit")
             .and_then(|v| v.as_u64())
@@ -488,7 +494,12 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-fn error_response(status: StatusCode, incoming: WireFormat, err_type: &str, message: &str) -> Response {
+fn error_response(
+    status: StatusCode,
+    incoming: WireFormat,
+    err_type: &str,
+    message: &str,
+) -> Response {
     let body = if incoming == WireFormat::AnthropicMessages {
         json!({
             "type": "error",
@@ -799,9 +810,10 @@ pub fn build_upstream_headers(
                 HeaderValue::from_static("application/json"),
             );
             for (k, v) in conn.custom_headers() {
-                if let (Ok(hn), Ok(hv)) =
-                    (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v))
-                {
+                if let (Ok(hn), Ok(hv)) = (
+                    HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(&v),
+                ) {
                     headers.insert(hn, hv);
                 }
             }
@@ -817,17 +829,20 @@ pub fn build_upstream_headers(
 
     if let Some(prov) = provider {
         for (k, v) in &prov.headers {
-            if let (Ok(hn), Ok(hv)) =
-                (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
-            {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
                 map.insert(hn, hv);
             }
         }
     }
 
     for (k, v) in conn.custom_headers() {
-        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v))
-        {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
             map.insert(hn, hv);
         }
     }
@@ -959,7 +974,9 @@ fn sign_bedrock_headers(
     let Ok(parsed) = url::Url::parse(url_str) else {
         return;
     };
-    let host = parsed.host_str().unwrap_or("bedrock-runtime.us-east-1.amazonaws.com");
+    let host = parsed
+        .host_str()
+        .unwrap_or("bedrock-runtime.us-east-1.amazonaws.com");
     let canonical_uri = parsed.path();
     let canonical_query = parsed.query().unwrap_or("");
     let region = conn
@@ -1023,8 +1040,9 @@ fn parse_retry_after(headers: &HeaderMap) -> u64 {
 }
 
 fn refresh_lock_for_connection(conn_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        std::sync::OnceLock::new();
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap();
     Arc::clone(
@@ -1064,9 +1082,10 @@ async fn try_refresh_oauth(
         if !resp.status().is_success() {
             let err_body = resp.text().await.unwrap_or_default();
             if crate::oauth::is_unrecoverable_refresh_error(status, &err_body) {
-                state
-                    .store
-                    .deactivate_connection(&conn.id, &format!("OAuth refresh failed ({}): {}", status, err_body));
+                state.store.deactivate_connection(
+                    &conn.id,
+                    &format!("OAuth refresh failed ({}): {}", status, err_body),
+                );
             }
             return None;
         }
@@ -1093,7 +1112,10 @@ async fn try_refresh_oauth(
         return None;
     }
 
-    let mut req = state.http.post(&profile.url).header("Accept", "application/json");
+    let mut req = state
+        .http
+        .post(&profile.url)
+        .header("Accept", "application/json");
     for (k, v) in &profile.headers {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -1109,9 +1131,10 @@ async fn try_refresh_oauth(
     if !resp.status().is_success() {
         let err_body = resp.text().await.unwrap_or_default();
         if crate::oauth::is_unrecoverable_refresh_error(status, &err_body) {
-            state
-                .store
-                .deactivate_connection(&conn.id, &format!("OAuth refresh failed ({}): {}", status, err_body));
+            state.store.deactivate_connection(
+                &conn.id,
+                &format!("OAuth refresh failed ({}): {}", status, err_body),
+            );
         }
         return None;
     }
@@ -1124,9 +1147,12 @@ async fn try_refresh_oauth(
             .as_secs();
         (now + secs).to_string()
     });
-    state
-        .store
-        .update_connection_tokens(&conn.id, tokens.access_token, tokens.refresh_token, expires_at)
+    state.store.update_connection_tokens(
+        &conn.id,
+        tokens.access_token,
+        tokens.refresh_token,
+        expires_at,
+    )
 }
 
 fn extract_usage_tokens(val: &Value) -> (u64, u64, u64) {
@@ -1341,74 +1367,101 @@ async fn execute_web_cookie_connection(
     let prompt = extract_last_user_prompt(raw_body);
     let custom_url = conn.custom_base_url();
 
-    let (url, headers, req_json, raw_form_body): (String, HeaderMap, Option<Value>, Option<String>) =
-        match provider_lower.as_str() {
-            "chatgpt-web" => {
-                let u = custom_url.unwrap_or(CHATGPT_CONVERSATION_URL).to_string();
-                let h = ChatGptWebClient::build_headers(secret);
-                let payload = ChatGptWebClient::build_payload(
-                    &target.model,
-                    &prompt,
-                    &Uuid::new_v4().to_string(),
-                );
-                (u, h, Some(serde_json::to_value(payload).unwrap_or_default()), None)
-            }
-            "deepseek-web" => {
-                let u = custom_url.unwrap_or(DEEPSEEK_COMPLETION_URL).to_string();
-                let h = DeepSeekWebClient::build_headers(secret);
-                let thinking = target.model.to_lowercase().contains("reasoner")
-                    || target.model.to_lowercase().contains("r1");
-                let payload = DeepSeekWebClient::build_payload(
-                    &Uuid::new_v4().to_string(),
-                    None,
-                    &prompt,
-                    thinking,
+    let (url, headers, req_json, raw_form_body): (
+        String,
+        HeaderMap,
+        Option<Value>,
+        Option<String>,
+    ) = match provider_lower.as_str() {
+        "chatgpt-web" => {
+            let u = custom_url.unwrap_or(CHATGPT_CONVERSATION_URL).to_string();
+            let h = ChatGptWebClient::build_headers(secret);
+            let payload = ChatGptWebClient::build_payload(
+                &target.model,
+                &prompt,
+                &Uuid::new_v4().to_string(),
+            );
+            (
+                u,
+                h,
+                Some(serde_json::to_value(payload).unwrap_or_default()),
+                None,
+            )
+        }
+        "deepseek-web" => {
+            let u = custom_url.unwrap_or(DEEPSEEK_COMPLETION_URL).to_string();
+            let h = DeepSeekWebClient::build_headers(secret);
+            let thinking = target.model.to_lowercase().contains("reasoner")
+                || target.model.to_lowercase().contains("r1");
+            let payload = DeepSeekWebClient::build_payload(
+                &Uuid::new_v4().to_string(),
+                None,
+                &prompt,
+                thinking,
+                false,
+            );
+            (
+                u,
+                h,
+                Some(serde_json::to_value(payload).unwrap_or_default()),
+                None,
+            )
+        }
+        "gemini-web" => {
+            let u = custom_url.unwrap_or(GEMINI_CHAT_API).to_string();
+            let snlm0e = conn
+                .specific_str("snlm0e")
+                .or_else(|| conn.specific_str("snlm0eToken"))
+                .unwrap_or("");
+            let sess = GeminiWebSession {
+                secure_1psid: cookie_val.to_string(),
+                snlm0e_token: snlm0e.to_string(),
+            };
+            let h = GeminiWebClient::build_headers(&sess);
+            let form = GeminiWebClient::build_envelope(&prompt, &sess.snlm0e_token);
+            (u, h, None, Some(form))
+        }
+        "grok-web" => {
+            let u = custom_url.unwrap_or(GROK_CHAT_API).to_string();
+            let h = GrokWebClient::build_headers(cookie_val);
+            let payload = GrokWebClient::build_payload(&target.model, &prompt);
+            (
+                u,
+                h,
+                Some(serde_json::to_value(payload).unwrap_or_default()),
+                None,
+            )
+        }
+        _ => {
+            let u = custom_url.unwrap_or("").to_string();
+            if u.is_empty() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Web cookie provider '{}' requires a baseUrl",
+                        target.provider_id
+                    ),
                     false,
-                );
-                (u, h, Some(serde_json::to_value(payload).unwrap_or_default()), None)
+                ));
             }
-            "gemini-web" => {
-                let u = custom_url.unwrap_or(GEMINI_CHAT_API).to_string();
-                let snlm0e = conn
-                    .specific_str("snlm0e")
-                    .or_else(|| conn.specific_str("snlm0eToken"))
-                    .unwrap_or("");
-                let sess = GeminiWebSession {
-                    secure_1psid: cookie_val.to_string(),
-                    snlm0e_token: snlm0e.to_string(),
-                };
-                let h = GeminiWebClient::build_headers(&sess);
-                let form = GeminiWebClient::build_envelope(&prompt, &sess.snlm0e_token);
-                (u, h, None, Some(form))
-            }
-            "grok-web" => {
-                let u = custom_url.unwrap_or(GROK_CHAT_API).to_string();
-                let h = GrokWebClient::build_headers(cookie_val);
-                let payload = GrokWebClient::build_payload(&target.model, &prompt);
-                (u, h, Some(serde_json::to_value(payload).unwrap_or_default()), None)
-            }
-            _ => {
-                let u = custom_url.unwrap_or("").to_string();
-                if u.is_empty() {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        format!("Web cookie provider '{}' requires a baseUrl", target.provider_id),
-                        false,
-                    ));
-                }
-                let h = state
-                    .web_cookies
-                    .build_headers(&provider_lower)
-                    .unwrap_or_default();
-                (u, h, Some(raw_body.clone()), None)
-            }
-        };
+            let h = state
+                .web_cookies
+                .build_headers(&provider_lower)
+                .unwrap_or_default();
+            (u, h, Some(raw_body.clone()), None)
+        }
+    };
 
     let client = build_http_client_for_connection(state, conn, &url, 300);
     let send_res = if let Some(form) = raw_form_body {
         client.post(&url).headers(headers).body(form).send().await
     } else if let Some(ref body_val) = req_json {
-        client.post(&url).headers(headers).json(body_val).send().await
+        client
+            .post(&url)
+            .headers(headers)
+            .json(body_val)
+            .send()
+            .await
     } else {
         client.post(&url).headers(headers).send().await
     };
@@ -1425,11 +1478,14 @@ async fn execute_web_cookie_connection(
     })?;
 
     let status_code = resp.status();
-    let status_axum =
-        StatusCode::from_u16(status_code.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status_axum = StatusCode::from_u16(status_code.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let raw_text = resp.text().await.unwrap_or_default();
     if !status_code.is_success() {
-        return Err((status_axum, raw_text, status_code.as_u16() == 429 || status_code.is_server_error()));
+        return Err((
+            status_axum,
+            raw_text,
+            status_code.as_u16() == 429 || status_code.is_server_error(),
+        ));
     }
 
     let extracted_text = match provider_lower.as_str() {
@@ -1440,7 +1496,11 @@ async fn execute_web_cookie_connection(
                     last = chunk;
                 }
             }
-            if last.is_empty() { raw_text.clone() } else { last }
+            if last.is_empty() {
+                raw_text.clone()
+            } else {
+                last
+            }
         }
         "deepseek-web" => {
             let mut acc = String::new();
@@ -1449,9 +1509,15 @@ async fn execute_web_cookie_connection(
                     acc.push_str(&chunk.content);
                 }
             }
-            if acc.is_empty() { raw_text.clone() } else { acc }
+            if acc.is_empty() {
+                raw_text.clone()
+            } else {
+                acc
+            }
         }
-        "gemini-web" => GeminiWebClient::parse_batse_response(&raw_text).unwrap_or(raw_text.clone()),
+        "gemini-web" => {
+            GeminiWebClient::parse_batse_response(&raw_text).unwrap_or(raw_text.clone())
+        }
         "grok-web" => {
             let mut acc = String::new();
             for line in raw_text.lines() {
@@ -1459,7 +1525,11 @@ async fn execute_web_cookie_connection(
                     acc.push_str(&tok);
                 }
             }
-            if acc.is_empty() { raw_text.clone() } else { acc }
+            if acc.is_empty() {
+                raw_text.clone()
+            } else {
+                acc
+            }
         }
         _ => raw_text.clone(),
     };
@@ -1644,7 +1714,10 @@ pub async fn dispatch_llm_with_headers(
             StatusCode::BAD_REQUEST,
             incoming_format,
             "invalid_request_error",
-            &format!("Unable to resolve target provider for model '{}'", model_str),
+            &format!(
+                "Unable to resolve target provider for model '{}'",
+                model_str
+            ),
         );
     }
 
@@ -1840,7 +1913,11 @@ async fn execute_fusion_candidate(
         .as_str()
         .unwrap_or("")
         .to_string();
-    Some((format!("{}/{}", target.provider_id, target.model), text, oa_json))
+    Some((
+        format!("{}/{}", target.provider_id, target.model),
+        text,
+        oa_json,
+    ))
 }
 
 async fn execute_fusion_combo(
@@ -1856,7 +1933,8 @@ async fn execute_fusion_combo(
         .cloned()
         .map(|t| execute_fusion_candidate(Arc::clone(state), t, prepared_body.clone()))
         .collect();
-    let results: Vec<(String, String, Value)> = join_all(futs).await.into_iter().flatten().collect();
+    let results: Vec<(String, String, Value)> =
+        join_all(futs).await.into_iter().flatten().collect();
     if results.is_empty() {
         return None;
     }
@@ -1951,11 +2029,8 @@ async fn execute_single_connection(
     let mut in_flight_guard = Some(state.track_in_flight(&target.provider_id));
     let (clean_model, thinking_override) =
         executors::resolve_upstream_model(&target.provider_id, provider_info, &target.model);
-    let mut effective_target_fmt = executors::effective_target_format(
-        &target.provider_id,
-        &clean_model,
-        target_format,
-    );
+    let mut effective_target_fmt =
+        executors::effective_target_format(&target.provider_id, &clean_model, target_format);
     if state.is_live_responses_model(&target.provider_id, &clean_model) {
         effective_target_fmt = WireFormat::OpenAiResponses;
     }
@@ -2024,7 +2099,10 @@ async fn execute_single_connection(
         if prepared.urls.is_empty() {
             return Err((
                 StatusCode::BAD_REQUEST,
-                format!("Provider '{}' has no upstream URL configured", target.provider_id),
+                format!(
+                    "Provider '{}' has no upstream URL configured",
+                    target.provider_id
+                ),
                 false,
             ));
         }
@@ -2038,7 +2116,8 @@ async fn execute_single_connection(
             .unwrap_or(300);
         let (started, resp, used_url) = loop {
             let url = &prepared.urls[url_idx];
-            let client = build_http_client_for_connection(state, &current_conn, url, req_timeout_secs);
+            let client =
+                build_http_client_for_connection(state, &current_conn, url, req_timeout_secs);
             let started = Instant::now();
             let mut headers = prepared.headers.clone();
             let body_bytes = prepared.body_bytes.clone();
@@ -2057,12 +2136,8 @@ async fn execute_single_connection(
             } else {
                 None
             };
-            let dispatch_url = prepare_opencode_relay_target(
-                &target.provider_id,
-                url,
-                &mut headers,
-                relay_port,
-            );
+            let dispatch_url =
+                prepare_opencode_relay_target(&target.provider_id, url, &mut headers, relay_port);
 
             let send_res = client
                 .post(&dispatch_url)
@@ -2422,9 +2497,16 @@ pub async fn dispatch_media(
             if let Some(obj) = raw_body.as_object_mut() {
                 obj.insert("model".to_string(), Value::String(target.model.clone()));
             }
-            let headers = build_upstream_headers(provider_info, &conn, WireFormat::OpenAiChat, false);
+            let headers =
+                build_upstream_headers(provider_info, &conn, WireFormat::OpenAiChat, false);
             let client = build_http_client_for_connection(&state, &conn, url, 180);
-            match client.post(url).headers(headers).json(&raw_body).send().await {
+            match client
+                .post(url)
+                .headers(headers)
+                .json(&raw_body)
+                .send()
+                .await
+            {
                 Ok(resp) => {
                     let status = StatusCode::from_u16(resp.status().as_u16())
                         .unwrap_or(StatusCode::BAD_GATEWAY);
@@ -2450,7 +2532,10 @@ pub async fn dispatch_media(
         StatusCode::SERVICE_UNAVAILABLE,
         WireFormat::OpenAiChat,
         "provider_unavailable",
-        &format!("No active upstream provider configured for model '{}'", model_str),
+        &format!(
+            "No active upstream provider configured for model '{}'",
+            model_str
+        ),
     )
 }
 
@@ -2527,7 +2612,10 @@ pub async fn dispatch_media_raw(
         StatusCode::SERVICE_UNAVAILABLE,
         WireFormat::OpenAiChat,
         "provider_unavailable",
-        &format!("No active upstream provider configured for model '{}'", model_str),
+        &format!(
+            "No active upstream provider configured for model '{}'",
+            model_str
+        ),
     )
 }
 
@@ -2592,7 +2680,9 @@ mod tests {
         });
         let (oc_entries, oc_resp_ids) = parse_live_opencode_models(&oc_payload);
         assert_eq!(oc_entries.len(), 2);
-        assert!(oc_entries.iter().any(|m| m.id == "tinsel-alpha-free" && m.vision && m.reasoning));
+        assert!(oc_entries
+            .iter()
+            .any(|m| m.id == "tinsel-alpha-free" && m.vision && m.reasoning));
         assert!(oc_entries.iter().any(|m| m.id == "mimo-v2.6-flash-free"));
         assert!(oc_resp_ids.contains("tinsel-alpha-free"));
 

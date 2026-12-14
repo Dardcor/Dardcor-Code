@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -44,6 +44,7 @@ impl PromptFileParser {
         let mut in_fm = false;
         let mut fm_lines = Vec::new();
         let mut body_lines = Vec::new();
+        let mut closed = false;
 
         for line in lines.by_ref() {
             let t = line.trim();
@@ -52,6 +53,7 @@ impl PromptFileParser {
                     in_fm = true;
                 }
             } else if t == "---" || t == "..." {
+                closed = true;
                 break;
             } else {
                 fm_lines.push(line);
@@ -60,6 +62,13 @@ impl PromptFileParser {
 
         for line in lines {
             body_lines.push(line);
+        }
+
+        if !closed {
+            return PromptFile {
+                body: content.to_string(),
+                ..Default::default()
+            };
         }
 
         let mut prompt = Self::parse_frontmatter_lines(&fm_lines);
@@ -75,13 +84,16 @@ impl PromptFileParser {
     pub fn is_prompt_or_instruction_file<P: AsRef<Path>>(path: P) -> bool {
         let p = path.as_ref();
         let file_name = match p.file_name().and_then(|s| s.to_str()) {
-            Some(name) => name.to_lowercase(),
+            Some(name) => name,
             None => return false,
         };
 
-        file_name.ends_with(".prompt.md")
-            || file_name.ends_with(".instructions.md")
-            || file_name.ends_with(".agent.md")
+        [".prompt.md", ".instructions.md", ".agent.md"]
+            .iter()
+            .any(|suffix| {
+                file_name.len() >= suffix.len()
+                    && file_name[file_name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            })
     }
 
     fn parse_frontmatter_lines(lines: &[&str]) -> PromptFile {
@@ -116,7 +128,9 @@ impl PromptFileParser {
                 }
             }
 
-            if trimmed.starts_with('-') && (line.starts_with("  ") || line.starts_with('\t') || current_list.is_some()) {
+            if trimmed.starts_with('-')
+                && (line.starts_with("  ") || line.starts_with('\t') || current_list.is_some())
+            {
                 let item = trimmed.trim_start_matches('-').trim();
                 let clean_item = Self::clean_quotes(item);
                 if !clean_item.is_empty() {
@@ -223,5 +237,25 @@ impl PromptFileParser {
             .map(|item| Self::clean_quotes(item.trim()))
             .filter(|item| !item.is_empty())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod malformed_frontmatter_tests {
+    use super::*;
+
+    #[test]
+    fn unclosed_frontmatter_is_not_discarded() {
+        let content = "---\nname: agent\nbody is still frontmatter";
+        let parsed = PromptFileParser::parse(content);
+        assert_eq!(parsed.name, None);
+        assert_eq!(parsed.body, content);
+    }
+
+    #[test]
+    fn prompt_filename_extension_check_is_case_insensitive() {
+        assert!(PromptFileParser::is_prompt_or_instruction_file(
+            "agents/Review.AGENT.MD"
+        ));
     }
 }

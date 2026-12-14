@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -35,7 +35,16 @@ pub fn strip_model_modifiers(raw: &str) -> (String, Option<String>) {
             let suffix = s[open + 1..s.len() - 1].trim().to_ascii_lowercase();
             let valid = matches!(
                 suffix.as_str(),
-                "none" | "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                "none"
+                    | "off"
+                    | "auto"
+                    | "minimal"
+                    | "low"
+                    | "medium"
+                    | "high"
+                    | "xhigh"
+                    | "max"
+                    | "ultra"
             ) || (!suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()));
             if valid {
                 thinking_override = Some(suffix);

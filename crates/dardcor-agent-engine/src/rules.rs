@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -159,11 +159,13 @@ impl RuleLoader {
         let mut always_apply = true;
         let mut globs = Vec::new();
         let mut body_lines = Vec::new();
+        let mut closed = false;
 
         for line in lines {
             if in_fm {
                 if line.trim() == "---" {
                     in_fm = false;
+                    closed = true;
                     continue;
                 }
                 let trimmed = line.trim();
@@ -180,6 +182,10 @@ impl RuleLoader {
             }
         }
 
+        if !closed {
+            return (true, Vec::new(), content.to_string());
+        }
+
         (always_apply, globs, body_lines.join("\n"))
     }
 
@@ -187,18 +193,83 @@ impl RuleLoader {
         let norm_pattern = pattern.replace('\\', "/");
         let norm_path = path.replace('\\', "/");
 
-        if norm_pattern == "*" || norm_pattern == "**/*" {
+        let anchored = norm_pattern.starts_with('/');
+        let pattern = norm_pattern.trim_start_matches('/');
+        if pattern == "*" || pattern == "**/*" {
             return true;
         }
 
-        if let Some(ext) = norm_pattern.strip_prefix("*.") {
-            return norm_path.ends_with(&format!(".{}", ext));
+        if pattern.contains('/') || anchored {
+            let segments: Vec<_> = norm_path.split('/').collect();
+            let starts = if anchored {
+                1
+            } else if pattern.starts_with("**/") {
+                segments.len()
+            } else {
+                1
+            };
+            (0..starts).any(|index| glob_matches(pattern, &segments[index..].join("/")))
+        } else {
+            norm_path
+                .split('/')
+                .any(|segment| glob_matches(pattern, segment))
         }
-
-        if let Some(ext) = norm_pattern.strip_prefix("**/*.") {
-            return norm_path.ends_with(&format!(".{}", ext));
-        }
-
-        norm_path.contains(&norm_pattern)
     }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn glob_matches_wildcards_without_substring_false_positives() {
+        assert!(RuleLoader::simple_glob_match(
+            "src/**/*.rs",
+            "src/core/lib.rs"
+        ));
+        assert!(RuleLoader::simple_glob_match("*.rs", "crates/core/lib.rs"));
+        assert!(!RuleLoader::simple_glob_match(
+            "*.rs",
+            "crates/core/lib.rs.txt"
+        ));
+        assert!(!RuleLoader::simple_glob_match(
+            "src/*.rs",
+            "other/src/lib.rs"
+        ));
+    }
+
+    #[test]
+    fn malformed_unclosed_frontmatter_is_preserved_as_rule_body() {
+        let content = "---\nglobs: *.rs\nbody without closing delimiter";
+        let (_, globs, body) = RuleLoader::parse_frontmatter(content);
+        assert!(globs.is_empty());
+        assert_eq!(body, content);
+    }
+}
+
+fn glob_matches(pattern: &str, value: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let value = value.as_bytes();
+    let (mut p, mut v) = (0, 0);
+    let (mut star, mut retry) = (None, 0);
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == value[v]) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            p += 1;
+            retry = v;
+        } else if let Some(star_index) = star {
+            p = star_index + 1;
+            retry += 1;
+            v = retry;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
 }

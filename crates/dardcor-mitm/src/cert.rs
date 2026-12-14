@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -207,7 +207,10 @@ impl CaManager {
         let alg_id = der_ed25519_alg_id();
         let name = der_name_cn(common_name);
         let validity = der_validity();
-        let spki = der_sequence(&[der_ed25519_alg_id(), der_bit_string(key_pair.public_key().as_ref())]);
+        let spki = der_sequence(&[
+            der_ed25519_alg_id(),
+            der_bit_string(key_pair.public_key().as_ref()),
+        ]);
         let extensions = der_basic_constraints_ca();
 
         let tbs = der_sequence(&[

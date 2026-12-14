@@ -1,14 +1,10 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 use crate::upstream::{dispatch_media, AppState, EndpointKind};
-use axum::{
-    extract::State,
-    response::Response,
-    Json,
-};
+use axum::{extract::State, response::Response, Json};
 use serde_json::Value;
 use std::sync::Arc;
 

@@ -114,9 +114,7 @@ fn push_text_edits(out: &mut Vec<WorkspaceTextEdit>, path: &Path, edits: &[Value
         let Some(end_line) = edit.pointer("/range/end/line").and_then(Value::as_u64) else {
             continue;
         };
-        let Some(end_character) = edit
-            .pointer("/range/end/character")
-            .and_then(Value::as_u64)
+        let Some(end_character) = edit.pointer("/range/end/character").and_then(Value::as_u64)
         else {
             continue;
         };
@@ -315,14 +313,12 @@ impl LanguageServer {
             .map_err(|e| format!("Language server queue: {e}"))
     }
 
-    pub fn query(
+    pub fn sync_document(
         &mut self,
         path: &Path,
         language: &str,
         text: &str,
-        cursor: usize,
-        method: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         if !self.ready {
             return Err("Language server is starting".into());
         }
@@ -350,6 +346,18 @@ impl LanguageServer {
             self.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":self.version,"languageId":language,"text":text}}}))?;
         }
         self.document = Some((uri.clone(), position(text, usize::MAX)));
+        Ok(uri)
+    }
+
+    pub fn query(
+        &mut self,
+        path: &Path,
+        language: &str,
+        text: &str,
+        cursor: usize,
+        method: &str,
+    ) -> Result<(), String> {
+        let uri = self.sync_document(path, language, text)?;
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"jsonrpc":"2.0","method":method,"id":id,"params":{"textDocument":{"uri":uri},"position":position(text,cursor)}}))?;
@@ -480,8 +488,8 @@ impl LanguageServer {
                             .iter()
                             .take(200)
                             .filter_map(|loc| {
-                                let target = path_of(&loc["uri"])
-                                    .or_else(|| path_of(&loc["targetUri"]))?;
+                                let target =
+                                    path_of(&loc["uri"]).or_else(|| path_of(&loc["targetUri"]))?;
                                 let start = loc
                                     .pointer("/range/start")
                                     .or_else(|| loc.pointer("/targetSelectionRange/start"))?;
@@ -497,12 +505,34 @@ impl LanguageServer {
                 lines
             } else if method == "textDocument/rename" {
                 let edits = parse_workspace_edit_locations(result);
-                if edits.is_empty() {
+                let mut expected = 0;
+                let mut unsupported = false;
+                if let Some(changes) = result["changes"].as_object() {
+                    for list in changes.values() {
+                        if let Some(items) = list.as_array() {
+                            expected += items.len();
+                        } else {
+                            unsupported = true;
+                        }
+                    }
+                }
+                if let Some(changes) = result["documentChanges"].as_array() {
+                    for change in changes {
+                        if let Some(items) = change["edits"].as_array() {
+                            expected += items.len();
+                        } else {
+                            unsupported = true;
+                        }
+                    }
+                }
+                if unsupported || expected != edits.len() {
+                    "Rename requires unsupported workspace operations".into()
+                } else if edits.is_empty() {
                     "No rename edits returned".into()
                 } else {
                     let count = edits.len();
                     self.last_workspace_edits = edits;
-                    format!("Renamed in {count} edit(s)")
+                    format!("Received {count} rename edit(s)")
                 }
             } else if method == "textDocument/completion" {
                 let items = result.as_array().or_else(|| result["items"].as_array());
@@ -685,7 +715,11 @@ mod tests {
             let replies = server.poll().unwrap();
             assert_eq!(replies.len(), 1);
             match &replies[0] {
-                Reply::Location { source, target: t, pos } => {
+                Reply::Location {
+                    source,
+                    target: t,
+                    pos,
+                } => {
                     assert_eq!(source, &src);
                     assert_eq!(t, &target);
                     assert_eq!(pos["line"], 5);

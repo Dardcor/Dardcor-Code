@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -82,7 +82,9 @@ impl WebCookieManager {
         } else {
             headers.insert(
                 USER_AGENT,
-                HeaderValue::from_static("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+                HeaderValue::from_static(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                ),
             );
         }
 
@@ -105,9 +107,12 @@ impl WebCookieManager {
         url: &str,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let headers = self
-            .build_headers(provider)
-            .ok_or_else(|| format!("No active web session configured for provider: {}", provider))?;
+        let headers = self.build_headers(provider).ok_or_else(|| {
+            format!(
+                "No active web session configured for provider: {}",
+                provider
+            )
+        })?;
 
         let res = self
             .client

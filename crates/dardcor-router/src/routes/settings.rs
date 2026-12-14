@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -131,7 +131,10 @@ pub async fn create_connection(
             Some(Value::Object(m)) => m,
             _ => serde_json::Map::new(),
         };
-        obj.insert("proxyPoolId".to_string(), Value::String(proxy_id.to_string()));
+        obj.insert(
+            "proxyPoolId".to_string(),
+            Value::String(proxy_id.to_string()),
+        );
         provider_specific_data = Some(Value::Object(obj));
     }
 
@@ -246,7 +249,10 @@ pub async fn update_connection(
         }
         let _ = state.store.upsert_connection(conn);
 
-        let name = payload.get("name").and_then(|v| v.as_str()).map(str::to_owned);
+        let name = payload
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let api_key = payload
             .get("apiKey")
             .or_else(|| payload.get("api_key"))
@@ -528,7 +534,11 @@ pub async fn probe_connection_http(state: &AppState, conn: &ProviderConnection) 
                             None
                         } else {
                             let txt = r2.text().await.unwrap_or_default();
-                            Some(format!("HTTP {}: {}", s2, txt.chars().take(240).collect::<String>()))
+                            Some(format!(
+                                "HTTP {}: {}",
+                                s2,
+                                txt.chars().take(240).collect::<String>()
+                            ))
                         };
                         return json!({
                             "success": ok,
@@ -679,7 +689,12 @@ pub async fn validate_provider_connection(
             updated_at: None,
             extra: HashMap::new(),
         }
-    } else if let Some(existing) = state.store.get_available_connections(provider).into_iter().next() {
+    } else if let Some(existing) = state
+        .store
+        .get_available_connections(provider)
+        .into_iter()
+        .next()
+    {
         existing
     } else {
         return (
@@ -962,7 +977,10 @@ pub async fn update_combo(
     Path(id): Path<String>,
     Json(payload): Json<Value>,
 ) -> impl IntoResponse {
-    let name = payload.get("name").and_then(|v| v.as_str()).map(str::to_owned);
+    let name = payload
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
     let kind = payload
         .get("kind")
         .or_else(|| payload.get("strategy"))
@@ -971,7 +989,10 @@ pub async fn update_combo(
     let models = payload.get("models").and_then(|v| v.as_array()).cloned();
     match state.store.update_combo(&id, name, kind, models) {
         Some(updated) => (StatusCode::OK, Json(json!({ "combo": updated }))),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "Combo not found" }))),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Combo not found" })),
+        ),
     }
 }
 
@@ -1016,7 +1037,10 @@ pub async fn create_api_key(
         })
         .unwrap_or_default();
     if restrict || !allowed.is_empty() {
-        if let Some(updated) = state.store.update_api_key_access(&rec.id, restrict, allowed) {
+        if let Some(updated) = state
+            .store
+            .update_api_key_access(&rec.id, restrict, allowed)
+        {
             rec = updated;
         }
     }
@@ -1258,7 +1282,10 @@ pub async fn post_auth_login(
 ) -> impl IntoResponse {
     let settings = state.store.get_settings();
     if !settings.require_login {
-        return (StatusCode::OK, Json(json!({ "success": true, "authenticated": true })));
+        return (
+            StatusCode::OK,
+            Json(json!({ "success": true, "authenticated": true })),
+        );
     }
     let provided = payload
         .get("password")
@@ -1313,7 +1340,9 @@ pub async fn post_auth_reset_password(
     if new_pw.len() < 4 {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "success": false, "error": "New password must be at least 4 characters" })),
+            Json(
+                json!({ "success": false, "error": "New password must be at least 4 characters" }),
+            ),
         );
     }
 
@@ -1470,7 +1499,12 @@ pub async fn test_headroom_connection(
         .get("timeoutMs")
         .or_else(|| body.get("headroomTimeoutMs"))
         .and_then(|v| v.as_u64())
-        .or_else(|| settings.extra.get("headroomTimeoutMs").and_then(|v| v.as_u64()))
+        .or_else(|| {
+            settings
+                .extra
+                .get("headroomTimeoutMs")
+                .and_then(|v| v.as_u64())
+        })
         .unwrap_or(3000);
     let probe = crate::rtk::probe_headroom_status(&state.http, url, timeout_ms).await;
     Json(probe)

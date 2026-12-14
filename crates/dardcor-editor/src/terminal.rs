@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -108,6 +108,8 @@ pub enum TerminalViewportAction {
     },
     CopyText(String),
     Paste(String),
+    RunCommand(String),
+    FreePort(u16),
     Rename,
     Clear,
     NewTerminal,
@@ -368,6 +370,180 @@ pub struct ShellCommandMarker {
     pub abs_row: usize,
     pub exit_code: Option<i32>,
     pub command_started: bool,
+    pub command_line: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalQuickFixAction {
+    RunCommand(String),
+    OpenUrl(String),
+    FreePort(u16),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalQuickFix {
+    pub id: &'static str,
+    pub label: String,
+    pub action: TerminalQuickFixAction,
+}
+
+pub fn find_sticky_command(
+    markers: &[ShellCommandMarker],
+    top_abs_row: usize,
+) -> Option<&ShellCommandMarker> {
+    markers.iter().rev().find(|m| {
+        m.abs_row < top_abs_row
+            && m.command_line
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+    })
+}
+
+fn extract_free_port_number(line: &str) -> Option<u16> {
+    let lower = line.to_ascii_lowercase();
+    let matches_pattern = lower.contains("address already in use")
+        || lower.contains("unable to bind")
+        || lower.contains("can't listen on port")
+        || lower.contains("eaddrinuse");
+    if !matches_pattern {
+        return None;
+    }
+    for token in line.split_whitespace() {
+        let candidate = token
+            .rsplit(':')
+            .next()
+            .unwrap_or(token)
+            .trim_matches(|c: char| !c.is_ascii_digit());
+        if (4..=5).contains(&candidate.len()) {
+            if let Ok(port) = candidate.parse::<u16>() {
+                if port > 0 {
+                    return Some(port);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_terminal_quick_fixes(
+    command_line: &str,
+    output_lines: &[String],
+    exit_code: Option<i32>,
+) -> Vec<TerminalQuickFix> {
+    let mut out = Vec::new();
+    let trimmed_cmd = command_line.trim();
+    let is_git = trimmed_cmd.contains("git");
+    let is_git_push = trimmed_cmd.starts_with("git push") || trimmed_cmd.contains("git push");
+    let is_error = exit_code.is_some_and(|c| c != 0);
+
+    if is_git && is_error {
+        if let Some(pos) = output_lines
+            .iter()
+            .position(|l| l.contains("most similar command"))
+        {
+            for sug in output_lines.iter().skip(pos + 1) {
+                let candidate = sug.trim();
+                if candidate.is_empty() {
+                    continue;
+                }
+                let mut tokens = trimmed_cmd.split_whitespace();
+                let _git = tokens.next();
+                let _bad = tokens.next();
+                let rest: Vec<&str> = tokens.collect();
+                let mut rebuilt = format!("git {candidate}");
+                if !rest.is_empty() {
+                    rebuilt.push(' ');
+                    rebuilt.push_str(&rest.join(" "));
+                }
+                out.push(TerminalQuickFix {
+                    id: "Git Similar",
+                    label: format!("Run `{rebuilt}`"),
+                    action: TerminalQuickFixAction::RunCommand(rebuilt),
+                });
+                break;
+            }
+        }
+
+        for line in output_lines {
+            if let Some(start) = line.find("error: did you mean `--") {
+                let after = &line[start + "error: did you mean `--".len()..];
+                if let Some(end) = after.find('`') {
+                    let flag = &after[..end];
+                    if !flag.is_empty() {
+                        let fixed =
+                            trimmed_cmd.replace(&format!(" -{flag}"), &format!(" --{flag}"));
+                        out.push(TerminalQuickFix {
+                            id: "Git Two Dashes",
+                            label: format!("Run `{fixed}`"),
+                            action: TerminalQuickFixAction::RunCommand(fixed),
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if is_git_push && is_error {
+        for line in output_lines {
+            if let Some(idx) = line.find("git push --set-upstream origin ") {
+                let rest = line[idx + "git push --set-upstream origin ".len()..].trim();
+                if let Some(branch) = rest.split_whitespace().next() {
+                    let cmd = format!("git push --set-upstream origin {branch}");
+                    out.push(TerminalQuickFix {
+                        id: "Git Push Set Upstream",
+                        label: format!("Run `{cmd}`"),
+                        action: TerminalQuickFixAction::RunCommand(cmd),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    if is_git
+        && !is_error
+        && output_lines
+            .iter()
+            .any(|l| l.contains("and can be fast-forwarded"))
+    {
+        out.push(TerminalQuickFix {
+            id: "Git Fast Forward Pull",
+            label: "Run `git pull`".to_string(),
+            action: TerminalQuickFixAction::RunCommand("git pull".to_string()),
+        });
+    }
+
+    if is_git_push && !is_error {
+        for line in output_lines {
+            if let Some(idx) = line.find("https://github.com/") {
+                let candidate = line[idx..].split_whitespace().next().unwrap_or("");
+                if candidate.contains("/pull/new/") {
+                    out.push(TerminalQuickFix {
+                        id: "Git Create Pr",
+                        label: format!("Create PR ({candidate})"),
+                        action: TerminalQuickFixAction::OpenUrl(candidate.to_string()),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    if is_error {
+        for line in output_lines {
+            if let Some(port) = extract_free_port_number(line) {
+                out.push(TerminalQuickFix {
+                    id: "Free Port",
+                    label: format!("Free port {port}"),
+                    action: TerminalQuickFixAction::FreePort(port),
+                });
+                break;
+            }
+        }
+    }
+
+    out
 }
 
 pub struct Terminal {
@@ -663,7 +839,13 @@ pub fn collect_row_runs_with_palette(
 
     for c in 0..cols {
         let Some(cell) = scr.cell(r, c) else {
-            flush(&mut runs, cur_start, &mut cur_span, &mut cur_text, &mut cur_style);
+            flush(
+                &mut runs,
+                cur_start,
+                &mut cur_span,
+                &mut cur_text,
+                &mut cur_style,
+            );
             continue;
         };
         if cell.is_wide_continuation() {
@@ -679,7 +861,13 @@ pub fn collect_row_runs_with_palette(
                     continue;
                 }
             }
-            flush(&mut runs, cur_start, &mut cur_span, &mut cur_text, &mut cur_style);
+            flush(
+                &mut runs,
+                cur_start,
+                &mut cur_span,
+                &mut cur_text,
+                &mut cur_style,
+            );
             continue;
         }
         let mut fg = ansi_color_with_palette(cell.fgcolor(), term_fg, ansi16, cell.bold());
@@ -698,8 +886,18 @@ pub fn collect_row_runs_with_palette(
         let disp_w = str_display_width(&ch);
         let is_wide = cell.is_wide() || disp_w > 1;
         if is_wide {
-            flush(&mut runs, cur_start, &mut cur_span, &mut cur_text, &mut cur_style);
-            let span_cols = if cell.is_wide() { 2 } else { disp_w.max(1) as u16 };
+            flush(
+                &mut runs,
+                cur_start,
+                &mut cur_span,
+                &mut cur_text,
+                &mut cur_style,
+            );
+            let span_cols = if cell.is_wide() {
+                2
+            } else {
+                disp_w.max(1) as u16
+            };
             runs.push(RowRenderRun {
                 start_col: c,
                 col_span: span_cols,
@@ -713,14 +911,26 @@ pub fn collect_row_runs_with_palette(
             cur_text.push_str(&ch);
             cur_span = cur_span.saturating_add(1);
         } else {
-            flush(&mut runs, cur_start, &mut cur_span, &mut cur_text, &mut cur_style);
+            flush(
+                &mut runs,
+                cur_start,
+                &mut cur_span,
+                &mut cur_text,
+                &mut cur_style,
+            );
             cur_start = c;
             cur_span = 1;
             cur_text.push_str(&ch);
             cur_style = Some(style);
         }
     }
-    flush(&mut runs, cur_start, &mut cur_span, &mut cur_text, &mut cur_style);
+    flush(
+        &mut runs,
+        cur_start,
+        &mut cur_span,
+        &mut cur_text,
+        &mut cur_style,
+    );
     runs
 }
 
@@ -1185,23 +1395,24 @@ fn is_path_like_token(token: &str) -> bool {
     if token.len() < 2 {
         return false;
     }
-    if token.starts_with("http://") || token.starts_with("https://") || token.starts_with("file://") {
+    if token.starts_with("http://") || token.starts_with("https://") || token.starts_with("file://")
+    {
         return false;
     }
     let (base, _, _) = split_path_line_col(token);
-    let file_name = base
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(base.as_str());
+    let file_name = base.rsplit(['/', '\\']).next().unwrap_or(base.as_str());
     if is_extensionless_filename(file_name) {
         return true;
     }
     if (base.contains('/') || base.contains('\\'))
-        && !base.chars().all(|c| c.is_ascii_digit() || c == '/' || c == '\\')
+        && !base
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '/' || c == '\\')
         && !base.ends_with('/')
         && !base.ends_with('\\')
     {
-        return base.contains('.') || base.split(['/', '\\']).filter(|s| !s.is_empty()).count() >= 2;
+        return base.contains('.')
+            || base.split(['/', '\\']).filter(|s| !s.is_empty()).count() >= 2;
     }
     false
 }
@@ -1274,7 +1485,8 @@ fn find_link_at_col(line: &str, col: usize) -> Option<(usize, usize, String, boo
     if col < start_col || col >= end_col {
         return None;
     }
-    if token.starts_with("http://") || token.starts_with("https://") || token.starts_with("file://") {
+    if token.starts_with("http://") || token.starts_with("https://") || token.starts_with("file://")
+    {
         return Some((start_col, end_col, token.to_string(), true));
     }
     if is_path_like_token(token) {
@@ -1289,7 +1501,9 @@ fn split_path_line_col(token: &str) -> (String, usize, usize) {
             let base = &stripped[..open_idx];
             let inside = &stripped[open_idx + 1..];
             if let Some((l_str, c_str)) = inside.split_once(',') {
-                if let (Ok(l), Ok(c)) = (l_str.trim().parse::<usize>(), c_str.trim().parse::<usize>()) {
+                if let (Ok(l), Ok(c)) =
+                    (l_str.trim().parse::<usize>(), c_str.trim().parse::<usize>())
+                {
                     if !base.is_empty() {
                         return (base.to_string(), l, c);
                     }
@@ -1455,7 +1669,10 @@ pub fn screen_visible_html(
             if st.underline {
                 css.push_str("text-decoration:underline;");
             }
-            out.push_str(&format!("<span style=\"{css}\">{}</span>", html_escape(&run.text)));
+            out.push_str(&format!(
+                "<span style=\"{css}\">{}</span>",
+                html_escape(&run.text)
+            ));
             cur_col = run.start_col.saturating_add(run.col_span);
         }
         if r + 1 < rows {
@@ -1519,11 +1736,7 @@ fn current_abs_row(parser: &mut vt100::Parser) -> usize {
     max_sb + cur_row as usize
 }
 
-fn apply_osc633_payload(
-    payload: &[u8],
-    abs_row: usize,
-    markers: &mut Vec<ShellCommandMarker>,
-) {
+fn apply_osc633_payload(payload: &[u8], abs_row: usize, markers: &mut Vec<ShellCommandMarker>) {
     let text = String::from_utf8_lossy(payload);
     let mut parts = text.split(';');
     let Some(cmd) = parts.next() else {
@@ -1540,6 +1753,7 @@ fn apply_osc633_payload(
                 abs_row,
                 exit_code: None,
                 command_started: false,
+                command_line: None,
             });
             if markers.len() > 500 {
                 let excess = markers.len() - 500;
@@ -1551,10 +1765,27 @@ fn apply_osc633_payload(
                 last.command_started = true;
             }
         }
-        "D" => {
-            let code = parts
+        "E" => {
+            let cmd_line = parts
                 .next()
-                .and_then(|s| s.trim().parse::<i32>().ok());
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(last) = markers.last_mut() {
+                if cmd_line.is_some() {
+                    last.command_line = cmd_line;
+                }
+            } else if cmd_line.is_some() {
+                markers.push(ShellCommandMarker {
+                    abs_row,
+                    exit_code: None,
+                    command_started: true,
+                    command_line: cmd_line,
+                });
+            }
+        }
+        "D" => {
+            let code = parts.next().and_then(|s| s.trim().parse::<i32>().ok());
             if let Some(last) = markers.iter_mut().rev().find(|m| m.exit_code.is_none()) {
                 last.exit_code = code;
             } else if let Some(last) = markers.last_mut() {
@@ -1834,16 +2065,13 @@ impl Terminal {
     pub fn render_find_option_toggles(&mut self, ui: &mut egui::Ui, palette: &ThemePalette) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            let ww_btn = egui::Button::new(
-                egui::RichText::new("ab")
-                    .size(10.5)
-                    .monospace()
-                    .color(if self.find_whole_word {
-                        palette.accent_bright
-                    } else {
-                        palette.muted
-                    }),
-            )
+            let ww_btn = egui::Button::new(egui::RichText::new("ab").size(10.5).monospace().color(
+                if self.find_whole_word {
+                    palette.accent_bright
+                } else {
+                    palette.muted
+                },
+            ))
             .fill(if self.find_whole_word {
                 palette.list_active
             } else {
@@ -1858,23 +2086,16 @@ impl Terminal {
                 },
             ))
             .min_size(Vec2::new(22.0, 18.0));
-            if ui
-                .add(ww_btn)
-                .on_hover_text("Match Whole Word")
-                .clicked()
-            {
+            if ui.add(ww_btn).on_hover_text("Match Whole Word").clicked() {
                 self.find_whole_word = !self.find_whole_word;
             }
-            let rx_btn = egui::Button::new(
-                egui::RichText::new(".*")
-                    .size(10.5)
-                    .monospace()
-                    .color(if self.find_regex {
-                        palette.accent_bright
-                    } else {
-                        palette.muted
-                    }),
-            )
+            let rx_btn = egui::Button::new(egui::RichText::new(".*").size(10.5).monospace().color(
+                if self.find_regex {
+                    palette.accent_bright
+                } else {
+                    palette.muted
+                },
+            ))
             .fill(if self.find_regex {
                 palette.list_active
             } else {
@@ -2125,7 +2346,8 @@ impl Terminal {
 
         let mut guard = self.screen.lock().unwrap();
         let max_scrollback = safe_set_scrollback(&mut guard, SCROLLBACK_LINES);
-        let clamped_offset = safe_set_scrollback(&mut guard, self.scroll_offset.min(max_scrollback));
+        let clamped_offset =
+            safe_set_scrollback(&mut guard, self.scroll_offset.min(max_scrollback));
         self.scroll_offset = clamped_offset;
 
         let mut match_spans: Vec<(u16, u16, u16)> = Vec::new();
@@ -2439,7 +2661,8 @@ impl Terminal {
 
         if max_scrollback > 0 {
             let total_lines = (max_scrollback + rows as usize) as f32;
-            let thumb_h = ((rows as f32 / total_lines) * sb_rect.height()).clamp(20.0, sb_rect.height());
+            let thumb_h =
+                ((rows as f32 / total_lines) * sb_rect.height()).clamp(20.0, sb_rect.height());
             let frac = 1.0 - (clamped_offset as f32 / max_scrollback as f32);
             let thumb_y = sb_rect.top() + frac * (sb_rect.height() - thumb_h);
             let thumb_rect = Rect::from_min_size(
@@ -2504,8 +2727,10 @@ impl Terminal {
         if resp.dragged() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if self.dragging_scrollbar && max_scrollback > 0 {
-                    let frac = ((pos.y - sb_rect.top()) / sb_rect.height().max(1.0)).clamp(0.0, 1.0);
-                    pending_scroll_offset = Some(((1.0 - frac) * max_scrollback as f32).round() as usize);
+                    let frac =
+                        ((pos.y - sb_rect.top()) / sb_rect.height().max(1.0)).clamp(0.0, 1.0);
+                    pending_scroll_offset =
+                        Some(((1.0 - frac) * max_scrollback as f32).round() as usize);
                 } else if self.dragging_selection {
                     let cell = cell_at_pos(pos);
                     if let Some((start, _)) = self.selection {
@@ -2523,7 +2748,10 @@ impl Terminal {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let cp = cell_at_pos(pos);
                 self.selection = Some((
-                    TermCellPos { row: cp.row, col: 0 },
+                    TermCellPos {
+                        row: cp.row,
+                        col: 0,
+                    },
                     TermCellPos {
                         row: cp.row,
                         col: cols.saturating_sub(1),
@@ -2563,8 +2791,10 @@ impl Terminal {
         } else if resp.clicked() && !link_hover_tip {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if max_scrollback > 0 && sb_rect.contains(pos) {
-                    let frac = ((pos.y - sb_rect.top()) / sb_rect.height().max(1.0)).clamp(0.0, 1.0);
-                    pending_scroll_offset = Some(((1.0 - frac) * max_scrollback as f32).round() as usize);
+                    let frac =
+                        ((pos.y - sb_rect.top()) / sb_rect.height().max(1.0)).clamp(0.0, 1.0);
+                    pending_scroll_offset =
+                        Some(((1.0 - frac) * max_scrollback as f32).round() as usize);
                 } else if ui.input(|i| i.modifiers.shift) {
                     let cp = cell_at_pos(pos);
                     if let Some((anchor, _)) = self.selection {
@@ -2580,14 +2810,65 @@ impl Terminal {
             }
         }
 
+        let sticky_cmd = if clamped_offset > 0 {
+            find_sticky_command(&cmd_markers, top_abs_row)
+                .and_then(|m| m.command_line.clone().map(|cmd| (m.abs_row, cmd)))
+        } else {
+            None
+        };
+        let tail_lines: Vec<String> = (0..rows)
+            .map(|r| row_plain_text(scr, r, cols))
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let last_marker = cmd_markers.last().cloned();
+        let last_cmd_line = last_marker
+            .as_ref()
+            .and_then(|m| m.command_line.clone())
+            .unwrap_or_default();
+        let quick_fixes = detect_terminal_quick_fixes(
+            &last_cmd_line,
+            &tail_lines,
+            last_marker.as_ref().and_then(|m| m.exit_code),
+        );
+
         if let Some(next_off) = pending_scroll_offset {
             self.scroll_offset = safe_set_scrollback(&mut guard, next_off);
         }
+
         if expanded_for_scroll {
             guard.set_size(rows, cols);
             let _ = safe_set_scrollback(&mut guard, self.scroll_offset);
         }
         drop(guard);
+
+        if let Some((sticky_row, ref sticky_text)) = sticky_cmd {
+            let sticky_rect = Rect::from_min_size(
+                Pos2::new(grid_left, rect.top() + 1.0),
+                Vec2::new(grid_w.max(80.0), cell_h + 4.0),
+            );
+            painter.rect_filled(sticky_rect, Rounding::same(2.0), palette.elevated);
+            painter.line_segment(
+                [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
+                Stroke::new(1.0_f32, palette.border),
+            );
+            let clipped: String = sticky_text.chars().take(72).collect();
+            painter.text(
+                Pos2::new(sticky_rect.left() + 6.0, sticky_rect.center().y),
+                Align2::LEFT_CENTER,
+                format!("> {clipped}"),
+                FontId::monospace((self.font_size - 1.5).max(9.5)),
+                palette.accent_bright,
+            );
+            if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    if sticky_rect.contains(pos) {
+                        let next_off = max_scrollback.saturating_sub(sticky_row);
+                        let mut g = self.screen.lock().unwrap();
+                        self.scroll_offset = safe_set_scrollback(&mut g, next_off);
+                    }
+                }
+            }
+        }
 
         let shift_held = ui.input(|i| i.modifiers.shift);
         if mouse_mode != vt100::MouseProtocolMode::None && !shift_held {
@@ -2686,7 +2967,9 @@ impl Terminal {
                 ui.close_menu();
             }
             if ui.button("Copy as HTML").clicked() {
-                actions.push(TerminalViewportAction::CopyText(self.copy_visible_as_html()));
+                actions.push(TerminalViewportAction::CopyText(
+                    self.copy_visible_as_html(),
+                ));
                 ui.close_menu();
             }
             if ui.button("Select All").clicked() {
@@ -2731,6 +3014,32 @@ impl Terminal {
                 }
             });
             ui.separator();
+            if !last_cmd_line.is_empty() {
+                let preview: String = last_cmd_line.chars().take(36).collect();
+                if ui.button(format!("Rerun Command: {preview}")).clicked() {
+                    actions.push(TerminalViewportAction::RunCommand(last_cmd_line.clone()));
+                    ui.close_menu();
+                }
+            }
+            for qf in &quick_fixes {
+                if ui.button(format!("Quick Fix: {}", qf.label)).clicked() {
+                    match &qf.action {
+                        TerminalQuickFixAction::RunCommand(cmd) => {
+                            actions.push(TerminalViewportAction::RunCommand(cmd.clone()));
+                        }
+                        TerminalQuickFixAction::OpenUrl(url) => {
+                            actions.push(TerminalViewportAction::OpenUrl(url.clone()));
+                        }
+                        TerminalQuickFixAction::FreePort(port) => {
+                            actions.push(TerminalViewportAction::FreePort(*port));
+                        }
+                    }
+                    ui.close_menu();
+                }
+            }
+            if !last_cmd_line.is_empty() || !quick_fixes.is_empty() {
+                ui.separator();
+            }
             if ui.button("Find...   Ctrl+F").clicked() {
                 actions.push(TerminalViewportAction::OpenFind);
                 ui.close_menu();
@@ -2853,7 +3162,10 @@ impl Terminal {
 
         if find.is_some() {
             let toggle_rect = Rect::from_min_size(
-                Pos2::new((rect.right() - scrollbar_w - 58.0).max(rect.left()), rect.top() + 4.0),
+                Pos2::new(
+                    (rect.right() - scrollbar_w - 58.0).max(rect.left()),
+                    rect.top() + 4.0,
+                ),
                 Vec2::new(54.0, 22.0),
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(toggle_rect), |ui| {
@@ -2945,10 +3257,7 @@ mod tests {
             encode_key_event(&key_event(Key::C, Modifiers::CTRL)),
             Some(vec![0x03])
         );
-        assert_eq!(
-            encode_key_event(&key_event(Key::V, Modifiers::CTRL)),
-            None
-        );
+        assert_eq!(encode_key_event(&key_event(Key::V, Modifiers::CTRL)), None);
         assert_eq!(
             encode_key_event_ext(&Event::Paste("echo hi".into()), false, true),
             Some(b"\x1b[200~echo hi\x1b[201~".to_vec())
@@ -3109,8 +3418,14 @@ mod tests {
 
     #[test]
     fn test_decscusr_parsing_and_cursor_contrast() {
-        assert_eq!(parse_decscusr(b"\x1b[1 q"), Some((TermCursorStyle::Block, true)));
-        assert_eq!(parse_decscusr(b"\x1b[2 q"), Some((TermCursorStyle::Block, false)));
+        assert_eq!(
+            parse_decscusr(b"\x1b[1 q"),
+            Some((TermCursorStyle::Block, true))
+        );
+        assert_eq!(
+            parse_decscusr(b"\x1b[2 q"),
+            Some((TermCursorStyle::Block, false))
+        );
         assert_eq!(
             parse_decscusr(b"\x1b[3 q"),
             Some((TermCursorStyle::Underline, true))
@@ -3119,8 +3434,14 @@ mod tests {
             parse_decscusr(b"\x1b[4 q"),
             Some((TermCursorStyle::Underline, false))
         );
-        assert_eq!(parse_decscusr(b"\x1b[5 q"), Some((TermCursorStyle::Line, true)));
-        assert_eq!(parse_decscusr(b"\x1b[6 q"), Some((TermCursorStyle::Line, false)));
+        assert_eq!(
+            parse_decscusr(b"\x1b[5 q"),
+            Some((TermCursorStyle::Line, true))
+        );
+        assert_eq!(
+            parse_decscusr(b"\x1b[6 q"),
+            Some((TermCursorStyle::Line, false))
+        );
         assert_eq!(
             contrast_fg_for_bg(Color32::from_rgb(240, 240, 100)),
             Color32::BLACK
@@ -3271,14 +3592,106 @@ mod tests {
                 abs_row: 1,
                 exit_code: Some(0),
                 command_started: true,
+                command_line: Some("echo 1".to_string()),
             },
             ShellCommandMarker {
                 abs_row: 4,
                 exit_code: Some(2),
                 command_started: true,
+                command_line: Some("false".to_string()),
             },
         ]));
         let osc_rows = collect_command_rows(&mut parser, &osc_markers);
         assert_eq!(osc_rows, vec![1, 4]);
+    }
+
+    #[test]
+    fn test_terminal_quick_fixes_sticky_and_osc633_command_line() {
+        let mut parser = vt100::Parser::new(6, 60, 100);
+        let mut osc_tail = Vec::new();
+        let mut markers = Vec::new();
+        process_chunk_with_osc633(
+            &mut parser,
+            b"\x1b]633;A\x07$ \x1b]633;E;git staus\x07\x1b]633;C\x07\r\n\x1b]633;D;1\x07",
+            &mut osc_tail,
+            &mut markers,
+        );
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].command_line.as_deref(), Some("git staus"));
+
+        assert!(find_sticky_command(&markers, 0).is_none());
+        assert_eq!(
+            find_sticky_command(&markers, 3).and_then(|m| m.command_line.as_deref()),
+            Some("git staus")
+        );
+
+        let similar = detect_terminal_quick_fixes(
+            "git staus",
+            &[
+                "git: 'staus' is not a git command. See 'git --help'.".to_string(),
+                "The most similar command is".to_string(),
+                "    status".to_string(),
+            ],
+            Some(1),
+        );
+        assert!(similar.iter().any(|q| matches!(
+            &q.action,
+            TerminalQuickFixAction::RunCommand(cmd) if cmd == "git status"
+        )));
+
+        let upstream = detect_terminal_quick_fixes(
+            "git push",
+            &[
+                "fatal: The current branch feat/x has no upstream branch.".to_string(),
+                "    git push --set-upstream origin feat/x".to_string(),
+            ],
+            Some(128),
+        );
+        assert!(upstream.iter().any(|q| matches!(
+            &q.action,
+            TerminalQuickFixAction::RunCommand(cmd) if cmd == "git push --set-upstream origin feat/x"
+        )));
+
+        let two_dash = detect_terminal_quick_fixes(
+            "git log -all",
+            &["error: did you mean `--all` (with two dashes)?".to_string()],
+            Some(129),
+        );
+        assert!(two_dash.iter().any(|q| matches!(
+            &q.action,
+            TerminalQuickFixAction::RunCommand(cmd) if cmd == "git log --all"
+        )));
+
+        let ff = detect_terminal_quick_fixes(
+            "git status",
+            &[
+                "Your branch is behind 'origin/main' by 2 commits, and can be fast-forwarded."
+                    .to_string(),
+            ],
+            Some(0),
+        );
+        assert!(ff.iter().any(|q| matches!(
+            &q.action,
+            TerminalQuickFixAction::RunCommand(cmd) if cmd == "git pull"
+        )));
+
+        let pr = detect_terminal_quick_fixes(
+            "git push origin feat/x",
+            &["remote:   https://github.com/org/repo/pull/new/feat/x".to_string()],
+            Some(0),
+        );
+        assert!(pr.iter().any(|q| matches!(
+            &q.action,
+            TerminalQuickFixAction::OpenUrl(url) if url == "https://github.com/org/repo/pull/new/feat/x"
+        )));
+
+        let port = detect_terminal_quick_fixes(
+            "node server.js",
+            &["Error: listen EADDRINUSE: address already in use 0.0.0.0:3000".to_string()],
+            Some(1),
+        );
+        assert!(port
+            .iter()
+            .any(|q| matches!(&q.action, TerminalQuickFixAction::FreePort(3000))));
     }
 }

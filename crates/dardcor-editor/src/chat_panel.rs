@@ -20,8 +20,8 @@ use dardcor_tools::{
     TodoListManager, TodoStatus, TreeScannerOptions, WebFetchTool,
 };
 use eframe::egui::{
-    self, text::LayoutJob, Color32, FontId, Key, Modifiers, Pos2, RichText, Rounding, ScrollArea,
-    Sense, Stroke, TextFormat, Vec2,
+    self, text::LayoutJob, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Rounding,
+    ScrollArea, Sense, Stroke, TextFormat, Vec2,
 };
 use egui_extras::syntax_highlighting::{highlight, CodeTheme};
 use ignore::WalkBuilder;
@@ -42,6 +42,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BUILTIN_SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/explain", "Explain active file or selected code"),
     ("/fix", "Diagnose and fix bugs or compiler errors"),
+    ("/doc", "Generate documentation comments for active code"),
     ("/review", "Review workspace changes for issues and risks"),
     ("/tests", "Generate unit tests for active code"),
     ("/refactor", "Refactor code for clarity and performance"),
@@ -50,13 +51,28 @@ const BUILTIN_SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/clear", "Archive current chat and start fresh"),
     ("/new", "Archive current chat and start a new session"),
     ("/newNotebook", "Create a new Jupyter notebook (.ipynb)"),
-    ("/semanticSearch", "Run semantic search across the workspace"),
+    (
+        "/semanticSearch",
+        "Run semantic search across the workspace",
+    ),
     ("/setupTests", "Set up testing framework and initial tests"),
-    ("/error", "Diagnose and fix current compiler/workspace errors"),
+    (
+        "/error",
+        "Diagnose and fix current compiler/workspace errors",
+    ),
     ("/search", "Search across workspace files and symbols"),
-    ("/init", "Initialize workspace instructions (DARDCOR.md / .dardcorrules)"),
-    ("/pr-comments", "Review diff and draft or address PR comments"),
-    ("/security-review", "Perform a security audit of workspace and changes"),
+    (
+        "/init",
+        "Initialize workspace instructions (DARDCOR.md / .dardcorrules)",
+    ),
+    (
+        "/pr-comments",
+        "Review diff and draft or address PR comments",
+    ),
+    (
+        "/security-review",
+        "Perform a security audit of workspace and changes",
+    ),
     ("/simplify", "Simplify and clean up recent code changes"),
     ("/agents", "List available .agent.md agents and subagents"),
     ("/hooks", "Inspect or configure workspace hooks"),
@@ -129,7 +145,7 @@ impl ChatMode {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Self::Agent => "Describe what to build or fix (@ to mention, / for commands)",
+            Self::Agent => "Describe what to build",
             Self::Ask => "Ask a question about your codebase (@ to mention, / for commands)",
             Self::Edit => "Describe code changes to apply (@ to mention, / for commands)",
             Self::Plan => "Describe a feature to plan step by step (@ to mention)",
@@ -158,6 +174,7 @@ pub enum PermissionMode {
     Default,
     AutoApproveEdits,
     FullAuto,
+    Autopilot,
 }
 
 impl PermissionMode {
@@ -166,14 +183,24 @@ impl PermissionMode {
             Self::Default => "Default permissions",
             Self::AutoApproveEdits => "Auto-approve edits",
             Self::FullAuto => "Full Auto",
+            Self::Autopilot => "Autopilot (Preview)",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Default => "Ask approval before editing files, deleting files, or running commands",
-            Self::AutoApproveEdits => "Auto-approve file edits; ask before deletions, commands, or web fetch",
-            Self::FullAuto => "Auto-approve all safe workspace tools (dangerous commands remain blocked)",
+            Self::Default => {
+                "Ask approval before editing files, deleting files, or running commands"
+            }
+            Self::AutoApproveEdits => {
+                "Auto-approve file edits; ask before deletions, commands, or web fetch"
+            }
+            Self::FullAuto => {
+                "Auto-approve all safe workspace tools (dangerous commands remain blocked)"
+            }
+            Self::Autopilot => {
+                "Auto-approve all tool calls and continue autonomously until the task is complete"
+            }
         }
     }
 }
@@ -199,7 +226,8 @@ pub fn tool_requires_approval(
     {
         return false;
     }
-    if session_auto_approved || mode == PermissionMode::FullAuto {
+    if session_auto_approved || matches!(mode, PermissionMode::FullAuto | PermissionMode::Autopilot)
+    {
         return false;
     }
     match mode {
@@ -215,7 +243,7 @@ pub fn tool_requires_approval(
                 | "web_fetch"
                 | "web_search"
         ),
-        PermissionMode::FullAuto => false,
+        PermissionMode::FullAuto | PermissionMode::Autopilot => false,
     }
 }
 
@@ -395,6 +423,22 @@ pub struct ArchivedSession {
     pub title: String,
     pub updated_at_ms: u64,
     pub messages: Vec<ChatMessage>,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChatArtifactKind {
+    Plan,
+    Screenshot,
+    DevServer,
+    File,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChatArtifact {
+    pub label: String,
+    pub uri_or_path: String,
+    pub kind: ChatArtifactKind,
 }
 
 pub enum ChatEvent {
@@ -506,7 +550,12 @@ impl PendingUserQuestion {
                 chosen.sort();
                 parts.extend(chosen);
             }
-            if let Some(custom) = self.custom_answers.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(custom) = self
+                .custom_answers
+                .first()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 parts.push(custom.to_string());
             }
             if parts.is_empty() {
@@ -528,7 +577,12 @@ impl PendingUserQuestion {
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(custom) = self.custom_answers.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(custom) = self
+                .custom_answers
+                .get(idx)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 parts.push(custom.to_string());
             }
             let ans = if parts.is_empty() {
@@ -634,6 +688,7 @@ pub struct ChatState {
     pub history_search: String,
     pub maximized: bool,
     pub focus_input: bool,
+    composer_focused: bool,
     pub prompt: String,
     pub model: String,
     pub model_search: String,
@@ -692,6 +747,20 @@ pub struct ChatState {
     pub actual_prompt_tokens: Option<usize>,
     pub actual_completion_tokens: Option<usize>,
     active_chip_preview: Option<ContextChip>,
+    pub queued_prompts: VecDeque<String>,
+    pub session_goal: Option<String>,
+    pub goal_dismissed: bool,
+    pub active_user_prompt_cursor: Option<usize>,
+    pub scroll_to_msg_idx: Option<usize>,
+    pub find_open: bool,
+    pub find_query: String,
+    pub find_case_sensitive: bool,
+    pub find_match_cursor: usize,
+    focus_find_input: bool,
+    pub artifacts_expanded: bool,
+    pub artifacts_dismissed: bool,
+    renaming_active_thread: bool,
+    renaming_active_title: String,
 }
 
 impl ChatState {
@@ -710,6 +779,7 @@ impl ChatState {
             history_search: String::new(),
             maximized: false,
             focus_input: false,
+            composer_focused: false,
             prompt: String::new(),
             model: default_model,
             model_search: String::new(),
@@ -768,7 +838,320 @@ impl ChatState {
             actual_prompt_tokens: None,
             actual_completion_tokens: None,
             active_chip_preview: None,
+            queued_prompts: VecDeque::new(),
+            session_goal: None,
+            goal_dismissed: false,
+            active_user_prompt_cursor: None,
+            scroll_to_msg_idx: None,
+            find_open: false,
+            find_query: String::new(),
+            find_case_sensitive: false,
+            find_match_cursor: 0,
+            focus_find_input: false,
+            artifacts_expanded: false,
+            artifacts_dismissed: false,
+            renaming_active_thread: false,
+            renaming_active_title: String::new(),
         }
+    }
+
+    pub fn find_matching_message_indices(&self) -> Vec<usize> {
+        let q = self.find_query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let q_lower = if self.find_case_sensitive {
+            String::new()
+        } else {
+            q.to_ascii_lowercase()
+        };
+        self.messages
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, m)| {
+                let matched = if self.find_case_sensitive {
+                    m.content.contains(q) || m.thinking.contains(q)
+                } else {
+                    m.content.to_ascii_lowercase().contains(&q_lower)
+                        || m.thinking.to_ascii_lowercase().contains(&q_lower)
+                };
+                if matched {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub fn step_find_match(&mut self, reverse: bool) -> Option<usize> {
+        let matches = self.find_matching_message_indices();
+        if matches.is_empty() {
+            self.find_match_cursor = 0;
+            return None;
+        }
+        let next_pos =
+            if self.scroll_to_msg_idx.is_none() && self.find_match_cursor == 0 && !reverse {
+                0
+            } else if reverse {
+                if self.find_match_cursor == 0 {
+                    matches.len() - 1
+                } else {
+                    self.find_match_cursor - 1
+                }
+            } else {
+                (self.find_match_cursor + 1) % matches.len()
+            };
+        self.find_match_cursor = next_pos;
+        let msg_idx = matches[next_pos];
+        self.scroll_to_msg_idx = Some(msg_idx);
+        self.feed_at_bottom = false;
+        Some(msg_idx)
+    }
+
+    pub fn open_find_bar(&mut self) {
+        self.show_history = false;
+        self.find_open = true;
+        self.focus_find_input = true;
+    }
+
+    pub fn prepare_implement_plan(&mut self) -> String {
+        self.mode = ChatMode::Agent;
+        "Implement the approved plan above step by step and verify all changes.".to_string()
+    }
+
+    pub fn navigate_user_prompt(&mut self, reverse: bool) -> Option<usize> {
+        let user_indices: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| if m.role == "user" { Some(i) } else { None })
+            .collect();
+        if user_indices.is_empty() {
+            return None;
+        }
+        let next_pos = match self.active_user_prompt_cursor {
+            None => {
+                if reverse {
+                    user_indices.len() - 1
+                } else {
+                    0
+                }
+            }
+            Some(cur) => {
+                if reverse {
+                    cur.saturating_sub(1)
+                } else {
+                    (cur + 1).min(user_indices.len() - 1)
+                }
+            }
+        };
+        self.active_user_prompt_cursor = Some(next_pos);
+        let msg_idx = user_indices[next_pos];
+        self.scroll_to_msg_idx = Some(msg_idx);
+        self.feed_at_bottom = false;
+        Some(msg_idx)
+    }
+
+    pub fn set_session_goal(&mut self, goal: &str) {
+        let trimmed = goal.trim();
+        if trimmed.is_empty() {
+            self.session_goal = None;
+        } else {
+            self.goal_dismissed = false;
+            self.session_goal = Some(trimmed.chars().take(120).collect());
+        }
+    }
+
+    pub fn dismiss_goal(&mut self) {
+        self.session_goal = None;
+        self.goal_dismissed = true;
+    }
+
+    pub fn rename_active_thread(&mut self, new_title: &str) -> bool {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.thread_title = trimmed.to_string();
+        if let Some(sess) = self
+            .history_sessions
+            .iter_mut()
+            .find(|s| s.id == self.session_id)
+        {
+            sess.title = self.thread_title.clone();
+        }
+        self.persist_current_session();
+        true
+    }
+
+    pub fn collect_session_artifacts(&self) -> Vec<ChatArtifact> {
+        let mut out: Vec<ChatArtifact> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let is_img_path = |p: &str| {
+            let low = p.to_ascii_lowercase();
+            low.ends_with(".png")
+                || low.ends_with(".jpg")
+                || low.ends_with(".jpeg")
+                || low.ends_with(".webp")
+                || low.ends_with(".svg")
+        };
+        let mut push_artifact = |kind: ChatArtifactKind, label: String, uri_or_path: String| {
+            if seen.insert(uri_or_path.clone()) {
+                out.push(ChatArtifact {
+                    label,
+                    uri_or_path,
+                    kind,
+                });
+            }
+        };
+
+        for img in &self.attached_images {
+            let p = img.to_string_lossy().into_owned();
+            let base = img
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.clone());
+            push_artifact(ChatArtifactKind::Screenshot, base, p);
+        }
+
+        for ef in &self.edited_files {
+            let p = ef.rel_path.clone();
+            let base = ef
+                .rel_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&ef.rel_path)
+                .to_string();
+            let kind = if is_img_path(&p) {
+                ChatArtifactKind::Screenshot
+            } else {
+                ChatArtifactKind::File
+            };
+            push_artifact(kind, base, p);
+        }
+
+        for (mi, msg) in self.messages.iter().enumerate() {
+            if msg.role == "assistant" && msg.mode_tag == "Plan" && !msg.content.trim().is_empty() {
+                push_artifact(
+                    ChatArtifactKind::Plan,
+                    format!("Plan: {}", self.thread_title),
+                    format!("plan://{mi}"),
+                );
+            }
+            for tool in &msg.tools {
+                if let Some(ref fp) = tool.file_path {
+                    let base = fp.rsplit(['/', '\\']).next().unwrap_or(fp).to_string();
+                    let kind = if is_img_path(fp) {
+                        ChatArtifactKind::Screenshot
+                    } else {
+                        ChatArtifactKind::File
+                    };
+                    push_artifact(kind, base, fp.clone());
+                }
+                for tok in tool.summary.split_whitespace() {
+                    if tok.starts_with("http://localhost:") || tok.starts_with("http://127.0.0.1:")
+                    {
+                        let cleaned = tok
+                            .trim_end_matches([')', ']', ',', '.', '"', '\''])
+                            .to_string();
+                        push_artifact(ChatArtifactKind::DevServer, cleaned.clone(), cleaned);
+                    }
+                }
+            }
+            for tok in msg.content.split_whitespace() {
+                if tok.starts_with("http://localhost:") || tok.starts_with("http://127.0.0.1:") {
+                    let cleaned = tok
+                        .trim_end_matches([')', ']', ',', '.', '"', '\''])
+                        .to_string();
+                    push_artifact(ChatArtifactKind::DevServer, cleaned.clone(), cleaned);
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(dead_code)]
+    pub fn suggested_followups(&self) -> Vec<(&'static str, &'static str)> {
+        if self.stream_rx.is_some() {
+            return Vec::new();
+        }
+        let Some(last) = self.messages.last() else {
+            return Vec::new();
+        };
+        if last.role != "assistant" || last.content.trim().is_empty() {
+            return Vec::new();
+        }
+        suggested_followups_for_message(last, self.edited_files.len())
+    }
+
+    pub fn export_session_json(&self) -> String {
+        let msgs = serialize_messages_json(&self.messages);
+        let payload = json!({
+            "id": sanitize_session_id(&self.session_id),
+            "title": self.thread_title,
+            "model": self.model,
+            "mode": self.mode.label(),
+            "session_goal": self.session_goal,
+            "updated_at_ms": now_epoch_ms(),
+            "messages": msgs,
+        });
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn import_session_json(&mut self, json_str: &str) -> Result<(), String> {
+        let val: Value =
+            serde_json::from_str(json_str).map_err(|e| format!("Invalid JSON: {e}"))?;
+        let messages = deserialize_messages_json(&val)
+            .ok_or_else(|| "Missing or invalid 'messages' array in chat session".to_string())?;
+        let id = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(sanitize_session_id)
+            .unwrap_or_else(generate_session_id);
+        let title = val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("IMPORTED CHAT")
+            .to_string();
+        if let Some(model) = val
+            .get("model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            self.model = model.to_string();
+        }
+        if let Some(mode_lbl) = val.get("mode").and_then(|v| v.as_str()) {
+            if let Some(parsed) = parse_chat_mode(mode_lbl) {
+                self.mode = parsed;
+            }
+        }
+        self.session_id = id;
+        self.thread_title = title;
+        self.messages = messages;
+        self.session_goal = val
+            .get("session_goal")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        self.goal_dismissed = false;
+        self.last_error_banner = None;
+        self.scroll_to_bottom_requested = true;
+        self.feed_at_bottom = true;
+        Ok(())
+    }
+
+    pub fn enqueue_prompt(&mut self, text: String) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            self.queued_prompts.push_back(trimmed.to_string());
+        }
+    }
+
+    pub fn pop_queued_prompt(&mut self) -> Option<String> {
+        self.queued_prompts.pop_front()
     }
 
     pub fn take_extra_actions(&mut self) -> Vec<ChatExtraAction> {
@@ -781,11 +1164,18 @@ impl ChatState {
         }
         let forked_msgs: Vec<ChatMessage> = self.messages[..=msg_idx].to_vec();
         if !self.messages.is_empty() {
+            let prev_pinned = self
+                .history_sessions
+                .iter()
+                .find(|s| s.id == self.session_id)
+                .map(|s| s.pinned)
+                .unwrap_or(false);
             let archived = ArchivedSession {
                 id: self.session_id.clone(),
                 title: self.thread_title.clone(),
                 updated_at_ms: now_epoch_ms(),
                 messages: std::mem::take(&mut self.messages),
+                pinned: prev_pinned,
             };
             self.history_sessions.retain(|s| s.id != archived.id);
             self.history_sessions.insert(0, archived);
@@ -910,15 +1300,20 @@ impl ChatState {
         self.confirm_undo_all = false;
         self.pending_workspace_refresh = true;
         self.inline_notice = Some(format!("Restored checkpoint for {}", entry.rel_path));
-        self.extra_actions.push(ChatExtraAction::StatusMessage(format!(
-            "Restored {}",
-            entry.rel_path
-        )));
+        self.extra_actions
+            .push(ChatExtraAction::StatusMessage(format!(
+                "Restored {}",
+                entry.rel_path
+            )));
         Ok(())
     }
 
     pub fn restore_all_checkpoints(&mut self) -> usize {
-        let paths: Vec<PathBuf> = self.edited_files.iter().map(|e| e.abs_path.clone()).collect();
+        let paths: Vec<PathBuf> = self
+            .edited_files
+            .iter()
+            .map(|e| e.abs_path.clone())
+            .collect();
         let mut restored = 0usize;
         for p in paths {
             if self.restore_file_checkpoint(&p).is_ok() {
@@ -1120,11 +1515,16 @@ impl ChatState {
                 if last.role == "assistant" {
                     let prev = last.thinking_duration_ms.unwrap_or(0);
                     last.thinking_duration_ms = Some(prev.saturating_add(ms));
-                    if let Some(ChatPart::Thinking { duration_ms, .. }) = last
-                        .parts
-                        .iter_mut()
-                        .rev()
-                        .find(|p| matches!(p, ChatPart::Thinking { duration_ms: None, .. }))
+                    if let Some(ChatPart::Thinking { duration_ms, .. }) =
+                        last.parts.iter_mut().rev().find(|p| {
+                            matches!(
+                                p,
+                                ChatPart::Thinking {
+                                    duration_ms: None,
+                                    ..
+                                }
+                            )
+                        })
                     {
                         *duration_ms = Some(ms);
                     }
@@ -1247,11 +1647,12 @@ impl ChatState {
                 }
                 Ok(ChatStreamEvent::OpenFile { abs_path, line }) => {
                     if let Some(ln) = line {
-                        self.extra_actions.push(ChatExtraAction::StatusMessage(format!(
-                            "Opened {} at line {}",
-                            abs_path.file_name().unwrap_or_default().to_string_lossy(),
-                            ln
-                        )));
+                        self.extra_actions
+                            .push(ChatExtraAction::StatusMessage(format!(
+                                "Opened {} at line {}",
+                                abs_path.file_name().unwrap_or_default().to_string_lossy(),
+                                ln
+                            )));
                     }
                     self.extra_actions.push(ChatExtraAction::OpenFile(abs_path));
                 }
@@ -1296,8 +1697,10 @@ impl ChatState {
                         });
                     }
 
-                    if let Some(existing) =
-                        self.edited_files.iter_mut().find(|e| e.abs_path == abs_path)
+                    if let Some(existing) = self
+                        .edited_files
+                        .iter_mut()
+                        .find(|e| e.abs_path == abs_path)
                     {
                         existing.current_content = current_content.clone();
                         let (a, r) = count_diff_lines(
@@ -1333,9 +1736,8 @@ impl ChatState {
                 }
                 Ok(ChatStreamEvent::Usage(usage)) => {
                     self.actual_prompt_tokens = Some(usage.prompt_tokens);
-                    self.actual_completion_tokens = Some(
-                        self.actual_completion_tokens.unwrap_or(0) + usage.completion_tokens,
-                    );
+                    self.actual_completion_tokens =
+                        Some(self.actual_completion_tokens.unwrap_or(0) + usage.completion_tokens);
                 }
                 Ok(ChatStreamEvent::Done) => {
                     finished = true;
@@ -1366,6 +1768,11 @@ impl ChatState {
         last_error
     }
 
+    #[cfg(test)]
+    pub fn set_sessions_dir_override(&mut self, dir: Option<PathBuf>) {
+        self.sessions_dir_override = dir;
+    }
+
     fn effective_sessions_dir(&self) -> Option<PathBuf> {
         self.sessions_dir_override
             .clone()
@@ -1376,11 +1783,18 @@ impl ChatState {
         if self.messages.is_empty() {
             return;
         }
+        let prev_pinned = self
+            .history_sessions
+            .iter()
+            .find(|s| s.id == self.session_id)
+            .map(|s| s.pinned)
+            .unwrap_or(false);
         let sess = ArchivedSession {
             id: self.session_id.clone(),
             title: self.thread_title.clone(),
             updated_at_ms: now_epoch_ms(),
             messages: self.messages.clone(),
+            pinned: prev_pinned,
         };
         if let Some(dir) = self.effective_sessions_dir() {
             let _ = save_session_to_dir(&dir, &sess);
@@ -1391,11 +1805,18 @@ impl ChatState {
         if self.messages.is_empty() {
             return;
         }
+        let prev_pinned = self
+            .history_sessions
+            .iter()
+            .find(|s| s.id == self.session_id)
+            .map(|s| s.pinned)
+            .unwrap_or(false);
         let sess = ArchivedSession {
             id: self.session_id.clone(),
             title: self.thread_title.clone(),
             updated_at_ms: now_epoch_ms(),
             messages: std::mem::take(&mut self.messages),
+            pinned: prev_pinned,
         };
         if let Some(dir) = self.effective_sessions_dir() {
             let _ = save_session_to_dir(&dir, &sess);
@@ -1452,6 +1873,34 @@ impl ChatState {
         true
     }
 
+    pub fn toggle_pin_history_session(&mut self, history_index: usize) -> bool {
+        if history_index >= self.history_sessions.len() {
+            return false;
+        }
+        self.history_sessions[history_index].pinned = !self.history_sessions[history_index].pinned;
+        if let Some(dir) = self.effective_sessions_dir() {
+            let _ = save_session_to_dir(&dir, &self.history_sessions[history_index]);
+        }
+        true
+    }
+
+    pub fn clear_history_sessions(&mut self, keep_pinned: bool) -> usize {
+        let dir = self.effective_sessions_dir();
+        let mut removed = 0usize;
+        self.history_sessions.retain(|sess| {
+            if keep_pinned && sess.pinned {
+                true
+            } else {
+                if let Some(ref d) = dir {
+                    let _ = delete_session_in_dir(d, &sess.id);
+                }
+                removed += 1;
+                false
+            }
+        });
+        removed
+    }
+
     pub fn new_thread(&mut self) {
         self.stop_streaming();
         if !self.messages.is_empty() {
@@ -1479,6 +1928,18 @@ impl ChatState {
         self.feed_at_bottom = true;
         self.scroll_to_bottom_requested = false;
         self.active_chip_preview = None;
+        self.queued_prompts.clear();
+        self.session_goal = None;
+        self.goal_dismissed = false;
+        self.active_user_prompt_cursor = None;
+        self.scroll_to_msg_idx = None;
+        self.find_open = false;
+        self.find_query.clear();
+        self.find_match_cursor = 0;
+        self.artifacts_expanded = false;
+        self.artifacts_dismissed = false;
+        self.renaming_active_thread = false;
+        self.renaming_active_title.clear();
         self.show_history = false;
         self.thread_title = "NEW CHAT".to_string();
     }
@@ -1560,6 +2021,7 @@ impl ChatState {
         }
         self.ensure_workspace_rules(rctx.workspace_root);
         self.ensure_workspace_prompts(rctx.workspace_root);
+        let mut dispatch_text: Option<String> = None;
 
         let active_conns = rctx
             .router_state
@@ -1575,7 +2037,7 @@ impl ChatState {
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
                 let lbl = ui.label(
-                    RichText::new("CHAT")
+                    RichText::new("Chat")
                         .size(11.0)
                         .color(if palette.dark {
                             Color32::WHITE
@@ -1655,6 +2117,12 @@ impl ChatState {
                                 self.show_history = !self.show_history;
                                 ui.close_menu();
                             }
+                            if ui.button("Find in Chat (Ctrl+F)").clicked() {
+                                self.show_history = false;
+                                self.find_open = true;
+                                self.focus_find_input = true;
+                                ui.close_menu();
+                            }
                             if ui.button("Compact Context (/compact)").clicked() {
                                 let _ = self.compact_conversation();
                                 ui.close_menu();
@@ -1667,6 +2135,41 @@ impl ChatState {
                                     .collect::<Vec<_>>()
                                     .join("\n");
                                 events.push(ChatEvent::CopyText(full));
+                                ui.close_menu();
+                            }
+                            if ui.button("Export Chat...").clicked() {
+                                let exported = self.export_session_json();
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("chat.json")
+                                    .add_filter("Chat Session", &["json"])
+                                    .save_file()
+                                {
+                                    if std::fs::write(&path, &exported).is_ok() {
+                                        self.inline_notice =
+                                            Some(format!("Chat exported to {}.", path.display()));
+                                    }
+                                }
+                                ui.close_menu();
+                            }
+                            if ui.button("Import Chat...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Chat Session", &["json"])
+                                    .pick_file()
+                                {
+                                    if let Ok(raw) = std::fs::read_to_string(&path) {
+                                        match self.import_session_json(&raw) {
+                                            Ok(()) => {
+                                                self.inline_notice = Some(format!(
+                                                    "Imported chat from {}.",
+                                                    path.display()
+                                                ));
+                                            }
+                                            Err(err) => {
+                                                self.last_error_banner = Some(err);
+                                            }
+                                        }
+                                    }
+                                }
                                 ui.close_menu();
                             }
                             if ui.button("Export Trace").clicked() {
@@ -1801,21 +2304,56 @@ impl ChatState {
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sub_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
-                    let display_title: String = if self.show_history {
-                        format!("HISTORY ({})", self.history_sessions.len())
+                    if self.show_history {
+                        ui.label(
+                            RichText::new(format!("HISTORY ({})", self.history_sessions.len()))
+                                .size(11.0)
+                                .color(if palette.dark {
+                                    Color32::WHITE
+                                } else {
+                                    palette.text
+                                })
+                                .strong(),
+                        );
+                    } else if self.renaming_active_thread {
+                        let te = ui.add(
+                            egui::TextEdit::singleline(&mut self.renaming_active_title)
+                                .desired_width(140.0),
+                        );
+                        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                        if enter || ui.small_button("Save").clicked() {
+                            let next = self.renaming_active_title.clone();
+                            let _ = self.rename_active_thread(&next);
+                            self.renaming_active_thread = false;
+                        } else if esc || ui.small_button("Cancel").clicked() {
+                            self.renaming_active_thread = false;
+                        }
                     } else {
-                        self.thread_title.chars().take(32).collect()
-                    };
-                    ui.label(
-                        RichText::new(display_title)
-                            .size(11.0)
-                            .color(if palette.dark {
-                                Color32::WHITE
-                            } else {
-                                palette.text
-                            })
-                            .strong(),
-                    );
+                        let display_title: String = self.thread_title.chars().take(32).collect();
+                        ui.label(
+                            RichText::new(display_title)
+                                .size(11.0)
+                                .color(if palette.dark {
+                                    Color32::WHITE
+                                } else {
+                                    palette.text
+                                })
+                                .strong(),
+                        );
+                        if icon_button(
+                            ui,
+                            UiIcon::Replace,
+                            palette.muted,
+                            palette.list_hover,
+                            "Rename chat thread",
+                        )
+                        .clicked()
+                        {
+                            self.renaming_active_thread = true;
+                            self.renaming_active_title = self.thread_title.clone();
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
                         let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -1828,9 +2366,50 @@ impl ChatState {
                                 palette.muted
                             },
                         );
+                        if !self.show_history && self.messages.iter().any(|m| m.role == "user") {
+                            if icon_button(
+                                ui,
+                                UiIcon::ChevronDown,
+                                palette.muted,
+                                palette.list_hover,
+                                "Next User Prompt (Ctrl+Alt+Down)",
+                            )
+                            .clicked()
+                            {
+                                self.navigate_user_prompt(false);
+                            }
+                            if icon_button(
+                                ui,
+                                UiIcon::ChevronUp,
+                                palette.muted,
+                                palette.list_hover,
+                                "Previous User Prompt (Ctrl+Alt+Up)",
+                            )
+                            .clicked()
+                            {
+                                self.navigate_user_prompt(true);
+                            }
+                        }
                     });
                 });
             });
+        }
+
+        if !self.show_history && !self.messages.is_empty() {
+            let nav_up =
+                ui.input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(Key::ArrowUp));
+            let nav_down = ui
+                .input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(Key::ArrowDown));
+            if nav_up {
+                self.navigate_user_prompt(true);
+            } else if nav_down {
+                self.navigate_user_prompt(false);
+            }
+        }
+
+        if self.show_history {
+            self.render_history_view(ui, palette);
+            return events;
         }
 
         let (prog_rect, _) =
@@ -1846,27 +2425,94 @@ impl ChatState {
             );
         }
 
-        if self.show_history {
-            self.render_history_view(ui, palette);
-            return events;
+        if self.find_open && !self.show_history {
+            let matches = self.find_matching_message_indices();
+            egui::Frame::none()
+                .fill(palette.elevated)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let edit_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.find_query)
+                                .hint_text("Find in chat...")
+                                .desired_width((ui.available_width() - 140.0).max(80.0)),
+                        );
+                        if self.focus_find_input {
+                            edit_resp.request_focus();
+                            self.focus_find_input = false;
+                        }
+                        if edit_resp.changed() {
+                            self.find_match_cursor = 0;
+                        }
+                        let cur_disp = if matches.is_empty() {
+                            "0/0".to_string()
+                        } else {
+                            let pos = (self.find_match_cursor % matches.len()) + 1;
+                            format!("{pos}/{}", matches.len())
+                        };
+                        ui.label(RichText::new(cur_disp).size(10.0).color(palette.muted));
+                        if ui
+                            .selectable_label(
+                                self.find_case_sensitive,
+                                RichText::new("Aa").size(10.5).monospace(),
+                            )
+                            .on_hover_text("Match Case")
+                            .clicked()
+                        {
+                            self.find_case_sensitive = !self.find_case_sensitive;
+                            self.find_match_cursor = 0;
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::ChevronUp,
+                            palette.muted,
+                            palette.list_hover,
+                            "Previous Match (Shift+Enter)",
+                        )
+                        .clicked()
+                            || (edit_resp.has_focus()
+                                && ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.shift))
+                        {
+                            self.step_find_match(true);
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::ChevronDown,
+                            palette.muted,
+                            palette.list_hover,
+                            "Next Match (Enter)",
+                        )
+                        .clicked()
+                            || (edit_resp.has_focus()
+                                && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift))
+                        {
+                            self.step_find_match(false);
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::Close,
+                            palette.muted,
+                            palette.list_hover,
+                            "Close Find (Escape)",
+                        )
+                        .clicked()
+                            || (edit_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)))
+                        {
+                            self.find_open = false;
+                        }
+                    });
+                });
         }
 
-        let ws_name = rctx
-            .workspace_root
-            .file_name()
-            .unwrap_or(rctx.workspace_root.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let stack_name = detect_workspace_stack(rctx.workspace_root);
-
-        let mut dispatch_text: Option<String> = None;
         let mut retry_idx: Option<usize> = None;
         let mut fork_idx: Option<usize> = None;
         let mut feedback_toggle: Option<(usize, MessageFeedback)> = None;
         let mut handoff_cmd: Option<String> = None;
         let mut edit_resend: Option<(usize, String)> = None;
         let mut starter_prompt: Option<String> = None;
-        let mut restore_session_idx: Option<usize> = None;
+        let mut implement_plan_clicked = false;
         let mut restore_path: Option<PathBuf> = None;
         let mut keep_path: Option<PathBuf> = None;
         let mut keep_all = false;
@@ -2078,24 +2724,250 @@ impl ChatState {
 
                 self.render_composer_popups(ui, &rctx, &mut events, &mut dispatch_text);
 
-                let composer_fill = palette.elevated;
-                let is_working = self.stream_rx.is_some();
-                let composer_border = if is_working {
-                    let phase = ((ui.ctx().input(|i| i.time) * 2.5).sin() * 0.5 + 0.5) as f32;
-                    ui.ctx().request_repaint();
-                    let r = (124.0 + (179.0 - 124.0) * phase) as u8;
-                    let g = (77.0 + (136.0 - 77.0) * phase) as u8;
-                    Color32::from_rgb(r, g, 255)
-                } else {
-                    palette.border
-                };
+                if !self.goal_dismissed {
+                    if let Some(goal_txt) = self.session_goal.clone() {
+                        let mut dismissed = false;
+                        egui::Frame::none()
+                            .fill(palette.elevated)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                            .outer_margin(egui::Margin::symmetric(10.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (ic_r, _) = ui.allocate_exact_size(
+                                        Vec2::splat(13.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_ui_icon(
+                                        &ui.painter_at(ic_r),
+                                        ic_r.center(),
+                                        UiIcon::Sparkle,
+                                        palette.accent_bright,
+                                        0.78,
+                                    );
+                                    ui.label(
+                                        RichText::new("Goal")
+                                            .size(10.5)
+                                            .color(palette.accent_bright)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(goal_txt).size(10.5).color(palette.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                UiIcon::Close,
+                                                palette.muted,
+                                                palette.list_hover,
+                                                "Dismiss goal",
+                                            )
+                                            .clicked()
+                                            {
+                                                dismissed = true;
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        if dismissed {
+                            self.dismiss_goal();
+                        }
+                    }
+                }
+
+                if !self.artifacts_dismissed {
+                    let artifacts = self.collect_session_artifacts();
+                    if !artifacts.is_empty() {
+                        egui::Frame::none()
+                            .fill(palette.elevated)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                            .outer_margin(egui::Margin::symmetric(10.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let chev = if self.artifacts_expanded {
+                                        UiIcon::ChevronDown
+                                    } else {
+                                        UiIcon::ChevronRight
+                                    };
+                                    if icon_button(
+                                        ui,
+                                        chev,
+                                        palette.muted,
+                                        palette.list_hover,
+                                        "Toggle session artifacts",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.artifacts_expanded = !self.artifacts_expanded;
+                                    }
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} Artifact{}",
+                                            artifacts.len(),
+                                            if artifacts.len() == 1 { "" } else { "s" }
+                                        ))
+                                        .size(10.5)
+                                        .color(palette.text)
+                                        .strong(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                UiIcon::Close,
+                                                palette.muted,
+                                                palette.list_hover,
+                                                "Hide artifacts",
+                                            )
+                                            .clicked()
+                                            {
+                                                self.artifacts_dismissed = true;
+                                            }
+                                        },
+                                    );
+                                });
+                                if self.artifacts_expanded {
+                                    ui.add_space(3.0);
+                                    for art in &artifacts {
+                                        let tag = match art.kind {
+                                            ChatArtifactKind::Plan => "Plan",
+                                            ChatArtifactKind::Screenshot => "Image",
+                                            ChatArtifactKind::DevServer => "Server",
+                                            ChatArtifactKind::File => "File",
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("[{tag}]"))
+                                                    .size(9.5)
+                                                    .color(palette.accent_bright)
+                                                    .strong(),
+                                            );
+                                            if ui
+                                                .selectable_label(
+                                                    false,
+                                                    RichText::new(&art.label)
+                                                        .size(10.5)
+                                                        .color(palette.text),
+                                                )
+                                                .on_hover_text(&art.uri_or_path)
+                                                .clicked()
+                                            {
+                                                match art.kind {
+                                                    ChatArtifactKind::DevServer => {
+                                                        events.push(ChatEvent::CopyText(
+                                                            art.uri_or_path.clone(),
+                                                        ));
+                                                    }
+                                                    ChatArtifactKind::Plan => {
+                                                        if let Some(plan_msg) = self
+                                                            .messages
+                                                            .iter()
+                                                            .rev()
+                                                            .find(|m| m.mode_tag == "Plan")
+                                                        {
+                                                            self.extra_actions.push(
+                                                                ChatExtraAction::OpenPlanDocument {
+                                                                    title: art.label.clone(),
+                                                                    markdown: plan_msg
+                                                                        .content
+                                                                        .clone(),
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                    ChatArtifactKind::File
+                                                    | ChatArtifactKind::Screenshot => {
+                                                        if let Ok(abs) = resolve_workspace_path(
+                                                            rctx.workspace_root,
+                                                            &art.uri_or_path,
+                                                        ) {
+                                                            self.extra_actions.push(
+                                                                ChatExtraAction::OpenFile(abs),
+                                                            );
+                                                        } else {
+                                                            let p =
+                                                                PathBuf::from(&art.uri_or_path);
+                                                            if p.is_file() {
+                                                                self.extra_actions.push(
+                                                                    ChatExtraAction::OpenFile(p),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                    }
+                }
+
+                if !self.queued_prompts.is_empty() {
+                    egui::Frame::none()
+                        .fill(palette.elevated)
+                        .stroke(Stroke::new(1.0_f32, palette.border))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                        .outer_margin(egui::Margin::symmetric(10.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("QUEUED ({})", self.queued_prompts.len()))
+                                        .size(9.5)
+                                        .color(palette.accent_bright)
+                                        .strong(),
+                                );
+                            });
+                            let mut remove_q_idx = None;
+                            for (qi, qp) in self.queued_prompts.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let preview: String = qp.chars().take(48).collect();
+                                    ui.label(
+                                        RichText::new(preview).size(10.5).color(palette.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                UiIcon::Close,
+                                                palette.muted,
+                                                palette.list_hover,
+                                                "Remove queued prompt",
+                                            )
+                                            .clicked()
+                                            {
+                                                remove_q_idx = Some(qi);
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            if let Some(qi) = remove_q_idx {
+                                self.queued_prompts.remove(qi);
+                            }
+                        });
+                }
+
+                let composer_fill = palette.panel;
                 egui::Frame::none()
                     .fill(composer_fill)
-                    .stroke(Stroke::new(if is_working { 1.4_f32 } else { 1.0_f32 }, composer_border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(8.0))
+                    .stroke(Stroke::new(1.0_f32, palette.border))
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                     .outer_margin(egui::Margin::symmetric(10.0, 3.0))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.set_max_width(ui.available_width());
                         let has_active_file =
                             self.include_active_file && rctx.active_file_info.is_some();
                         let has_selection = self.include_selection
@@ -2265,22 +3137,67 @@ impl ChatState {
                                 i.key_pressed(Key::Enter)
                                     && !i.modifiers.matches_logically(Modifiers::SHIFT)
                             });
-                        let rows = self.prompt.lines().count().clamp(2, 6);
+                        let rows = self.prompt.lines().count().clamp(1, 6);
                         let edit = egui::TextEdit::multiline(&mut self.prompt)
                             .hint_text(self.mode.placeholder())
                             .frame(false)
                             .desired_rows(rows)
                             .desired_width(f32::INFINITY);
-                        let resp = ui.add(edit);
+                        let input_rect = ui.available_rect_before_wrap();
+                        let input_area = Rect::from_min_size(
+                            input_rect.min,
+                            Vec2::new(
+                                input_rect.width(),
+                                (rows as f32 * 20.0).clamp(20.0, 120.0),
+                            ),
+                        );
+                        let resp = ui
+                            .put(input_area, edit)
+                            .on_hover_cursor(egui::CursorIcon::Text);
+                        self.composer_focused = resp.has_focus();
                         if self.focus_input {
                             resp.request_focus();
                             self.focus_input = false;
                         }
 
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(input_rect.left(), input_rect.bottom()),
+                                Pos2::new(input_rect.right(), input_rect.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, palette.border),
+                        );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            if icon_button(
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            if ui.available_width() < 355.0 {
+    let id=ui.make_persistent_id("chat_attach_menu");
+    let btn=icon_button(ui, UiIcon::Plus, palette.muted, palette.list_hover, "Add Context");
+    if btn.clicked(){ui.memory_mut(|m|m.toggle_popup(id));}
+    egui::popup_above_or_below_widget(ui,id,&btn,egui::AboveOrBelow::Above,egui::PopupCloseBehavior::CloseOnClickOutside,|ui|{
+        ui.set_min_width(155.0);
+        if ui.button("Files...").clicked(){
+            ui.memory_mut(|m|m.close_popup());
+            events.push(ChatEvent::PickContextFile);
+        }
+        if ui.button("Image...").clicked(){
+            ui.memory_mut(|m|m.close_popup());
+            if let Some(files) = rfd::FileDialog::new()
+                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+                                    .pick_files()
+                                {
+                                    for f in files {
+                                        if !self.attached_images.contains(&f) {
+                                            self.attached_images.push(f);
+                                        }
+                                    }
+                                }
+
+        }
+        ui.checkbox(&mut self.include_active_file,"Include active editor");
+    });
+} else {
+if icon_button(
                                 ui,
                                 UiIcon::Plus,
                                 palette.muted,
@@ -2327,7 +3244,9 @@ impl ChatState {
                             {
                                 self.include_active_file = !self.include_active_file;
                             }
-                            let ctools_id = ui.make_persistent_id("chat_composer_tools_popup");
+
+}
+let ctools_id = ui.make_persistent_id("chat_composer_tools_popup");
                             let ctools_resp = icon_button(
                                 ui,
                                 UiIcon::Sliders,
@@ -2374,6 +3293,26 @@ impl ChatState {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if self.stream_rx.is_some() {
+                                        if !self.prompt.trim().is_empty() {
+                                            let queue_clicked = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Queue")
+                                                            .size(10.5)
+                                                            .color(Color32::WHITE)
+                                                            .strong(),
+                                                    )
+                                                    .fill(palette.accent)
+                                                    .rounding(Rounding::same(5.0))
+                                                    .min_size(Vec2::new(46.0, 22.0)),
+                                                )
+                                                .on_hover_text("Queue follow-up prompt (Enter)")
+                                                .clicked();
+                                            if queue_clicked || (resp.has_focus() && send_enter) {
+                                                let text = std::mem::take(&mut self.prompt);
+                                                self.enqueue_prompt(text);
+                                            }
+                                        }
                                         if icon_button(
                                             ui,
                                             UiIcon::Stop,
@@ -2386,24 +3325,32 @@ impl ChatState {
                                             self.stop_streaming();
                                         }
                                     } else {
+                                        if dispatch_text.is_none() {
+                                            dispatch_text = self.pop_queued_prompt();
+                                        }
                                         let can_send = !self.prompt.trim().is_empty();
-                                        let send_col = if can_send {
-                                            if palette.dark {
-                                                Color32::WHITE
-                                            } else {
-                                                palette.accent
-                                            }
+                                        let send_fg = if can_send {
+                                            Color32::WHITE
                                         } else {
                                             palette.muted
                                         };
-                                        let clicked = icon_button(
-                                            ui,
-                                            UiIcon::ArrowUp,
-                                            send_col,
-                                            palette.button,
-                                            "Send prompt (Enter)",
+                                        let send_bg = if can_send {
+                                            palette.accent
+                                        } else {
+                                            palette.elevated
+                                        };
+                                        let send_btn = egui::Button::new(
+                                            RichText::new(ui_icon_glyph(UiIcon::ArrowUp))
+                                                .font(codicon_font(13.5))
+                                                .color(send_fg),
                                         )
-                                        .clicked();
+                                        .fill(send_bg)
+                                        .rounding(Rounding::same(11.0))
+                                        .min_size(Vec2::splat(22.0));
+                                        let clicked = ui
+                                            .add(send_btn)
+                                            .on_hover_text("Send prompt (Enter)")
+                                            .clicked();
                                         if (clicked || (resp.has_focus() && send_enter))
                                             && can_send
                                         {
@@ -2414,8 +3361,8 @@ impl ChatState {
                                             }
                                         }
                                         let voice_btn = egui::Button::new(
-                                            RichText::new("Mic")
-                                                .size(10.0)
+                                            RichText::new(ui_icon_glyph(UiIcon::Mic))
+                                                .font(codicon_font(13.0))
                                                 .color(if self.voice_listening {
                                                     palette.accent_bright
                                                 } else {
@@ -2427,15 +3374,16 @@ impl ChatState {
                                         } else {
                                             Color32::TRANSPARENT
                                         })
+                                        .rounding(Rounding::same(5.0))
                                         .stroke(Stroke::new(
                                             1.0_f32,
                                             if self.voice_listening {
                                                 palette.accent
                                             } else {
-                                                palette.border
+                                                Color32::TRANSPARENT
                                             },
                                         ))
-                                        .min_size(Vec2::new(28.0, 20.0));
+                                        .min_size(Vec2::new(22.0, 22.0));
                                         if ui
                                             .add(voice_btn)
                                             .on_hover_text("Voice dictation")
@@ -2452,6 +3400,62 @@ impl ChatState {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
+                    if active_conns == 0 && ui.link("Configure Model").clicked() {
+                        events.push(ChatEvent::OpenRouterDashboard);
+                    }
+                    let active_len = rctx
+                        .active_file_info
+                        .as_ref()
+                        .map(|(_, content)| content.len())
+                        .unwrap_or(0);
+                    let breakdown = self.estimated_context_breakdown(active_len);
+                    let est_tokens = breakdown.total();
+                    let ctx_limit = model_context_limit(rctx.router_state, &self.model);
+                    let ratio = (est_tokens as f32 / ctx_limit.max(1) as f32).clamp(0.0, 1.0);
+                    let ring_col = if ratio >= 0.8 {
+                        semantic_err(palette)
+                    } else if ratio >= 0.6 {
+                        semantic_warn(palette)
+                    } else {
+                        semantic_ok(palette)
+                    };
+                    let actual_line = match (
+                        self.actual_prompt_tokens,
+                        self.actual_completion_tokens,
+                    ) {
+                        (Some(prompt), Some(completion)) => format!(
+                            "\nReported Usage: {} prompt + {} completion",
+                            format_tokens_short(prompt),
+                            format_tokens_short(completion)
+                        ),
+                        (Some(prompt), None) => {
+                            format!("\nReported Prompt: {}", format_tokens_short(prompt))
+                        }
+                        _ => String::new(),
+                    };
+                    let ring_tip = format!(
+                        "Context Window: {} / {} ({:.0}%)\nSystem & Rules: {}\nActive File & Chips: {}\nMessages: {}\nTool Outputs: {}\nDraft Prompt: {}{}\nClick to compact conversation",
+                        format_tokens_short(est_tokens),
+                        format_tokens_short(ctx_limit),
+                        ratio * 100.0,
+                        format_tokens_short(breakdown.system_and_rules),
+                        format_tokens_short(breakdown.active_and_chips),
+                        format_tokens_short(breakdown.messages),
+                        format_tokens_short(breakdown.tools),
+                        format_tokens_short(breakdown.draft_prompt),
+                        actual_line,
+                    );
+                    let ring_response =
+                        render_context_usage_ring(ui, ratio, ring_col, palette)
+                            .on_hover_text(ring_tip);
+                    if ring_response.clicked() {
+                        let _ = self.compact_conversation();
+                    }
+                });
+
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
                     let target_popup_id = ui.make_persistent_id("chat_target_env_popup");
                     let target_tip = match self.target_env.as_str() {
                         "Background Agent" => {
@@ -2462,13 +3466,14 @@ impl ChatState {
                         }
                         _ => "Local: interactive workspace session with configured permission policy",
                     };
-                    let target_resp = ui
+                    let target_response = ui
                         .horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            let (m_rect, mr) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                            let (icon_rect, icon_response) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
                             paint_ui_icon(
-                                &ui.painter_at(m_rect),
-                                m_rect.center(),
+                                &ui.painter_at(icon_rect),
+                                icon_rect.center(),
                                 if self.target_env == "Cloud Agent" {
                                     UiIcon::CloudUpload
                                 } else {
@@ -2481,7 +3486,7 @@ impl ChatState {
                                 },
                                 0.85,
                             );
-                            let lr = ui.add(
+                            let label_response = ui.add(
                                 egui::Label::new(
                                     RichText::new(&self.target_env)
                                         .size(11.0)
@@ -2489,25 +3494,25 @@ impl ChatState {
                                 )
                                 .sense(Sense::click()),
                             );
-                            mr.union(lr)
+                            icon_response.union(label_response)
                         })
                         .inner
                         .on_hover_text(target_tip);
-                    if target_resp.hovered() {
+                    if target_response.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if target_resp.clicked() {
-                        ui.memory_mut(|m| m.toggle_popup(target_popup_id));
+                    if target_response.clicked() {
+                        ui.memory_mut(|memory| memory.toggle_popup(target_popup_id));
                     }
                     egui::popup_above_or_below_widget(
                         ui,
                         target_popup_id,
-                        &target_resp,
+                        &target_response,
                         egui::AboveOrBelow::Above,
                         egui::PopupCloseBehavior::CloseOnClick,
                         |ui| {
                             ui.set_min_width(220.0);
-                            for (tgt, desc) in [
+                            for (target, description) in [
                                 ("Local", "Interactive local session"),
                                 (
                                     "Background Agent",
@@ -2518,92 +3523,26 @@ impl ChatState {
                                     "Remote Router inference, strict local guards",
                                 ),
                             ] {
-                                let active = self.target_env == tgt;
-                                if ui.selectable_label(active, tgt).clicked() {
-                                    self.target_env = tgt.to_string();
-                                    if tgt == "Background Agent"
+                                let active = self.target_env == target;
+                                if ui.selectable_label(active, target).clicked() {
+                                    self.target_env = target.to_string();
+                                    if target == "Background Agent"
                                         && self.permission_mode == PermissionMode::Default
                                     {
                                         self.permission_mode = PermissionMode::AutoApproveEdits;
                                     }
                                 }
-                                ui.label(RichText::new(desc).size(9.5).color(palette.muted));
+                                ui.label(
+                                    RichText::new(description)
+                                        .size(9.5)
+                                        .color(palette.muted),
+                                );
                                 ui.add_space(2.0);
                             }
                         },
                     );
                     ui.add_space(6.0);
-
                     self.render_permission_selector(ui, palette);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        let status_text = if active_conns > 0 {
-                            format!("{active_conns} active")
-                        } else {
-                            "Setup Model".into()
-                        };
-                        if ui
-                            .selectable_label(
-                                false,
-                                RichText::new(status_text)
-                                    .size(10.5)
-                                    .color(palette.accent_bright),
-                            )
-                            .on_hover_text("Open Dardcor Router Provider Configuration")
-                            .clicked()
-                        {
-                            events.push(ChatEvent::OpenRouterDashboard);
-                        }
-                        let active_len = rctx
-                            .active_file_info
-                            .as_ref()
-                            .map(|(_, c)| c.len())
-                            .unwrap_or(0);
-                        let breakdown = self.estimated_context_breakdown(active_len);
-                        let est_tokens = breakdown.total();
-                        let ctx_limit = model_context_limit(rctx.router_state, &self.model);
-                        let ratio = (est_tokens as f32 / ctx_limit.max(1) as f32).clamp(0.0, 1.0);
-                        let pct = ratio * 100.0;
-                        let ring_col = if ratio >= 0.8 {
-                            semantic_err(palette)
-                        } else if ratio >= 0.6 {
-                            semantic_warn(palette)
-                        } else {
-                            semantic_ok(palette)
-                        };
-                        let actual_line = match (
-                            self.actual_prompt_tokens,
-                            self.actual_completion_tokens,
-                        ) {
-                            (Some(p), Some(c)) => format!(
-                                "\nReported Usage: {} prompt + {} completion",
-                                format_tokens_short(p),
-                                format_tokens_short(c)
-                            ),
-                            (Some(p), None) => {
-                                format!("\nReported Prompt: {}", format_tokens_short(p))
-                            }
-                            _ => String::new(),
-                        };
-                        let ring_tip = format!(
-                            "Context Window: {} / {} ({:.0}%)\nSystem & Rules: {}\nActive File & Chips: {}\nMessages: {}\nTool Outputs: {}\nDraft Prompt: {}{}\nClick to compact conversation",
-                            format_tokens_short(est_tokens),
-                            format_tokens_short(ctx_limit),
-                            pct,
-                            format_tokens_short(breakdown.system_and_rules),
-                            format_tokens_short(breakdown.active_and_chips),
-                            format_tokens_short(breakdown.messages),
-                            format_tokens_short(breakdown.tools),
-                            format_tokens_short(breakdown.draft_prompt),
-                            actual_line,
-                        );
-                        let ring_resp = render_context_usage_ring(ui, ratio, ring_col, palette)
-                            .on_hover_text(ring_tip);
-                        if ring_resp.clicked() {
-                            let _ = self.compact_conversation();
-                        }
-                    });
                 });
                 ui.add_space(4.0);
             });
@@ -2618,192 +3557,6 @@ impl ChatState {
                     .stick_to_bottom(self.feed_at_bottom || jump_to_bottom)
                     .show(ui, |ui| {
                         ui.add_space(10.0);
-                        if self.messages.is_empty() {
-                            let top_pad = (ui.available_height() * 0.12).clamp(14.0, 84.0);
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(top_pad);
-                                if let Some(tex) = rctx.logos {
-                                    ui.add(
-                                        egui::Image::new(&tex.small_icon)
-                                            .fit_to_exact_size(Vec2::splat(40.0)),
-                                    );
-                                }
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new("Dardcor Code")
-                                        .size(16.0)
-                                        .color(if palette.dark {
-                                            Color32::WHITE
-                                        } else {
-                                            palette.text
-                                        })
-                                        .strong(),
-                                );
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(format!("{ws_name} ({stack_name})"))
-                                        .size(11.5)
-                                        .color(palette.muted),
-                                );
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    let row_w = 190.0_f32.min(ui.available_width());
-                                    let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
-                                    ui.add_space(pad);
-                                    render_hint_pill(ui, "@", "context", palette);
-                                    ui.add_space(8.0);
-                                    render_hint_pill(ui, "/", "commands", palette);
-                                });
-                                if active_conns == 0 {
-                                    ui.add_space(12.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Open Dardcor Router")
-                                                    .size(11.5)
-                                                    .color(Color32::WHITE)
-                                                    .strong(),
-                                            )
-                                            .fill(palette.button)
-                                            .rounding(Rounding::same(6.0))
-                                            .min_size(Vec2::new(168.0, 28.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        events.push(ChatEvent::OpenRouterDashboard);
-                                    }
-                                }
-                                ui.add_space(14.0);
-                            });
-
-                            egui::Frame::none()
-                                .inner_margin(egui::Margin::symmetric(14.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                        for (label, full_prompt) in [
-                                            (
-                                                "Explain architecture",
-                                                "Explain the architecture of this workspace",
-                                            ),
-                                            (
-                                                "Find bugs",
-                                                "Find potential bugs in the active file",
-                                            ),
-                                            (
-                                                "Summarize modules",
-                                                "Inspect project files and summarize key modules",
-                                            ),
-                                            (
-                                                "Review git changes",
-                                                "/review",
-                                            ),
-                                            (
-                                                "Write tests",
-                                                "/tests",
-                                            ),
-                                        ] {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(label)
-                                                            .size(11.0)
-                                                            .color(palette.text),
-                                                    )
-                                                    .fill(palette.elevated)
-                                                    .stroke(Stroke::new(1.0_f32, palette.border))
-                                                    .rounding(Rounding::same(14.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                starter_prompt = Some(full_prompt.to_string());
-                                            }
-                                        }
-                                    });
-                                });
-
-                            if !self.history_sessions.is_empty() {
-                                ui.add_space(14.0);
-                                egui::Frame::none()
-                                    .inner_margin(egui::Margin::symmetric(14.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("RECENT SESSIONS")
-                                                .size(9.5)
-                                                .color(palette.muted)
-                                                .strong(),
-                                        );
-                                        ui.add_space(4.0);
-                                        let now_ms = now_epoch_ms();
-                                        let recent: Vec<(usize, String, usize, u64)> = self
-                                            .history_sessions
-                                            .iter()
-                                            .enumerate()
-                                            .rev()
-                                            .take(3)
-                                            .map(|(i, s)| {
-                                                (i, s.title.clone(), s.messages.len(), s.updated_at_ms)
-                                            })
-                                            .collect();
-                                        for (h_idx, title, count, ts) in recent {
-                                            let row_resp = egui::Frame::none()
-                                                .fill(palette.elevated)
-                                                .stroke(Stroke::new(1.0_f32, palette.border))
-                                                .rounding(Rounding::same(5.0))
-                                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let (ic, _) = ui.allocate_exact_size(
-                                                            Vec2::splat(14.0),
-                                                            Sense::hover(),
-                                                        );
-                                                        paint_ui_icon(
-                                                            &ui.painter_at(ic),
-                                                            ic.center(),
-                                                            UiIcon::History,
-                                                            palette.muted,
-                                                            0.82,
-                                                        );
-                                                        let short_t: String =
-                                                            title.chars().take(26).collect();
-                                                        let btn = ui.selectable_label(
-                                                            false,
-                                                            RichText::new(short_t)
-                                                                .size(11.0)
-                                                                .color(palette.text),
-                                                        );
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.label(
-                                                                    RichText::new(format!(
-                                                                        "{} - {}m",
-                                                                        format_relative_time(
-                                                                            ts, now_ms
-                                                                        ),
-                                                                        count
-                                                                    ))
-                                                                    .size(9.5)
-                                                                    .color(palette.muted),
-                                                                );
-                                                            },
-                                                        );
-                                                        btn.clicked()
-                                                    })
-                                                    .inner
-                                                })
-                                                .inner;
-                                            if row_resp {
-                                                restore_session_idx = Some(h_idx);
-                                            }
-                                            ui.add_space(3.0);
-                                        }
-                                    });
-                            }
-                        }
-
                         let msg_count = self.messages.len();
                         let thinking_elapsed_secs = self
                             .thinking_started_at
@@ -2812,10 +3565,12 @@ impl ChatState {
                         let workspace_root = rctx.workspace_root;
                         let mut edit_start: Option<(usize, String)> = None;
                         let mut edit_cancel = false;
+                        let target_scroll_idx = self.scroll_to_msg_idx;
+                        let mut scrolled_target = false;
                         for (idx, msg) in self.messages.iter().enumerate() {
                             if msg.role == "user" {
                                 let is_editing = self.editing_user_msg_idx == Some(idx);
-                                egui::Frame::none()
+                                let frame_resp = egui::Frame::none()
                                     .inner_margin(egui::Margin::symmetric(14.0, 4.0))
                                     .show(ui, |ui| {
                                         if is_editing {
@@ -2931,13 +3686,48 @@ impl ChatState {
                                             });
                                         }
                                     });
+                                if target_scroll_idx == Some(idx) {
+                                    ui.scroll_to_rect(
+                                        frame_resp.response.rect,
+                                        Some(egui::Align::TOP),
+                                    );
+                                    scrolled_target = true;
+                                }
                             } else {
                                 let is_live_msg = idx + 1 == msg_count && self.stream_rx.is_some();
-                                egui::Frame::none()
+                                let asst_resp = egui::Frame::none()
                                     .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                                     .show(ui, |ui| {
-                                        if !msg.mode_tag.is_empty() && msg.mode_tag != "Agent" {
-                                            ui.horizontal(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let (av_rect, _) = ui.allocate_exact_size(
+                                                Vec2::splat(20.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle(
+                                                av_rect.center(),
+                                                9.5,
+                                                palette.elevated,
+                                                Stroke::new(1.0_f32, palette.border),
+                                            );
+                                            paint_ui_icon(
+                                                &ui.painter_at(av_rect),
+                                                av_rect.center(),
+                                                UiIcon::ChatSparkle,
+                                                palette.accent_bright,
+                                                0.78,
+                                            );
+                                            ui.label(
+                                                RichText::new("Dardcor")
+                                                    .size(11.5)
+                                                    .color(if palette.dark {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        palette.text
+                                                    })
+                                                    .strong(),
+                                            );
+                                            if !msg.mode_tag.is_empty() && msg.mode_tag != "Agent" {
                                                 egui::Frame::none()
                                                     .fill(palette.selection)
                                                     .rounding(Rounding::same(3.0))
@@ -2949,8 +3739,8 @@ impl ChatState {
                                                                 .color(palette.accent_bright),
                                                         );
                                                     });
-                                            });
-                                        }
+                                            }
+                                        });
                                         if !msg.parts.is_empty() {
                                             let parts_len = msg.parts.len();
                                             let mut seen_markdown_after = vec![false; parts_len];
@@ -3094,6 +3884,48 @@ impl ChatState {
                                             });
                                         }
 
+                                        let mut followup_prompt: Option<String> = None;
+                                        if idx + 1 == msg_count
+                                            && self.stream_rx.is_none()
+                                            && !msg.content.trim().is_empty()
+                                        {
+                                            let followups = suggested_followups_for_message(
+                                                msg,
+                                                self.edited_files.len(),
+                                            );
+                                            if !followups.is_empty() {
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        Vec2::new(6.0, 4.0);
+                                                    for (label, prompt) in followups {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(label)
+                                                                        .size(10.5)
+                                                                        .color(palette.accent_bright),
+                                                                )
+                                                                .fill(palette.elevated)
+                                                                .stroke(Stroke::new(
+                                                                    1.0_f32,
+                                                                    palette.border,
+                                                                ))
+                                                                .rounding(Rounding::same(12.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            followup_prompt =
+                                                                Some(prompt.to_string());
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        if let Some(fp) = followup_prompt {
+                                            starter_prompt = Some(fp);
+                                        }
+
                                         if !is_live_msg {
                                             ui.add_space(4.0);
                                             ui.horizontal(|ui| {
@@ -3140,7 +3972,11 @@ impl ChatState {
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
-                                                            RichText::new("+1").size(10.0).color(
+                                                            RichText::new(ui_icon_glyph(
+                                                                UiIcon::ThumbsUp,
+                                                            ))
+                                                            .font(codicon_font(12.5))
+                                                            .color(
                                                                 if up_active {
                                                                     semantic_ok(palette)
                                                                 } else {
@@ -3156,7 +3992,7 @@ impl ChatState {
                                                         .stroke(Stroke::NONE)
                                                         .min_size(Vec2::new(20.0, 18.0)),
                                                     )
-                                                    .on_hover_text("Thumbs Up")
+                                                    .on_hover_text("Helpful")
                                                     .clicked()
                                                 {
                                                     feedback_toggle =
@@ -3165,7 +4001,11 @@ impl ChatState {
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
-                                                            RichText::new("-1").size(10.0).color(
+                                                            RichText::new(ui_icon_glyph(
+                                                                UiIcon::ThumbsDown,
+                                                            ))
+                                                            .font(codicon_font(12.5))
+                                                            .color(
                                                                 if down_active {
                                                                     semantic_err(palette)
                                                                 } else {
@@ -3181,7 +4021,7 @@ impl ChatState {
                                                         .stroke(Stroke::NONE)
                                                         .min_size(Vec2::new(20.0, 18.0)),
                                                     )
-                                                    .on_hover_text("Thumbs Down")
+                                                    .on_hover_text("Unhelpful")
                                                     .clicked()
                                                 {
                                                     feedback_toggle =
@@ -3191,6 +4031,23 @@ impl ChatState {
                                                     && !msg.content.trim().is_empty()
                                                 {
                                                     ui.add_space(4.0);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Implement Plan")
+                                                                    .size(11.0)
+                                                                    .color(Color32::WHITE)
+                                                                    .strong(),
+                                                            )
+                                                            .fill(palette.accent),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Switch to Agent mode and execute this plan",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        implement_plan_clicked = true;
+                                                    }
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
@@ -3250,6 +4107,13 @@ impl ChatState {
                                             }
                                         }
                                     });
+                                if target_scroll_idx == Some(idx) {
+                                    ui.scroll_to_rect(
+                                        asst_resp.response.rect,
+                                        Some(egui::Align::TOP),
+                                    );
+                                    scrolled_target = true;
+                                }
 
                                 if !is_live_msg {
                                     if let Some(tc) = self
@@ -3294,6 +4158,9 @@ impl ChatState {
                                 }
                             }
                             ui.add_space(4.0);
+                        }
+                        if scrolled_target {
+                            self.scroll_to_msg_idx = None;
                         }
                         if let Some((e_idx, e_txt)) = edit_start {
                             self.editing_user_msg_idx = Some(e_idx);
@@ -3403,9 +4270,6 @@ impl ChatState {
         } else if let Some(t_idx) = restore_turn_idx {
             let _ = self.restore_turn_checkpoint(t_idx);
         }
-        if let Some(h_idx) = restore_session_idx {
-            let _ = self.restore_session(h_idx);
-        }
         if let Some((u_idx, new_text)) = edit_resend {
             if self.stream_rx.is_none() && u_idx < self.messages.len() {
                 self.editing_user_msg_idx = None;
@@ -3415,6 +4279,9 @@ impl ChatState {
                     .retain(|tc| tc.assistant_msg_idx < u_idx);
                 self.handle_user_submission(&ctx, &rctx, new_text);
             }
+        }
+        if implement_plan_clicked && starter_prompt.is_none() {
+            starter_prompt = Some(self.prepare_implement_plan());
         }
         if let Some(sp) = starter_prompt {
             if self.stream_rx.is_none() {
@@ -3451,24 +4318,48 @@ impl ChatState {
                 self.handle_user_submission(&ctx, &rctx, cmd);
             }
         }
-
         events
     }
 
     fn render_history_view(&mut self, ui: &mut egui::Ui, palette: &ThemePalette) {
+        let mut clear_clicked = false;
         egui::Frame::none()
             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.history_search)
-                        .hint_text("Search chat sessions...")
-                        .desired_width(f32::INFINITY),
-                );
+                ui.horizontal(|ui| {
+                    let w = if self.history_sessions.is_empty() {
+                        ui.available_width()
+                    } else {
+                        (ui.available_width() - 28.0).max(80.0)
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.history_search)
+                            .hint_text("Search chat sessions...")
+                            .desired_width(w),
+                    );
+                    if !self.history_sessions.is_empty()
+                        && icon_button(
+                            ui,
+                            UiIcon::Trash,
+                            palette.muted,
+                            palette.list_hover,
+                            "Clear unpinned history (click again to clear pinned)",
+                        )
+                        .clicked()
+                    {
+                        clear_clicked = true;
+                    }
+                });
             });
+        if clear_clicked {
+            let has_unpinned = self.history_sessions.iter().any(|s| !s.pinned);
+            let _ = self.clear_history_sessions(has_unpinned);
+        }
         let q = self.history_search.trim().to_ascii_lowercase();
         let now_ms = now_epoch_ms();
         let mut restore_idx = None;
         let mut delete_idx = None;
+        let mut pin_idx = None;
         let mut rename_start: Option<(String, String)> = None;
         let mut rename_commit: Option<(usize, String)> = None;
         let mut rename_cancel = false;
@@ -3478,7 +4369,7 @@ impl ChatState {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                let matching: Vec<(usize, String, String, u64, usize, String)> = self
+                let mut matching: Vec<(usize, String, String, u64, usize, String, bool)> = self
                     .history_sessions
                     .iter()
                     .enumerate()
@@ -3503,9 +4394,11 @@ impl ChatState {
                             s.updated_at_ms,
                             s.messages.len(),
                             preview,
+                            s.pinned,
                         )
                     })
                     .collect();
+                matching.sort_by_key(|m| !m.6);
 
                 if matching.is_empty() {
                     ui.horizontal(|ui| {
@@ -3521,14 +4414,14 @@ impl ChatState {
                         );
                     });
                 } else {
-                    for (i, sess_id, title, updated_at_ms, msg_len, preview) in matching {
+                    for (i, sess_id, title, updated_at_ms, msg_len, preview, pinned) in matching {
                         let is_renaming =
                             self.renaming_history_id.as_deref() == Some(sess_id.as_str());
                         egui::Frame::none()
                             .fill(palette.elevated)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                if is_renaming {
+                                if is_renaming || pinned {
                                     palette.accent
                                 } else {
                                     palette.border
@@ -3576,6 +4469,14 @@ impl ChatState {
                                                 {
                                                     restore_idx = Some(i);
                                                 }
+                                                if pinned {
+                                                    ui.label(
+                                                        RichText::new("Pinned")
+                                                            .size(9.0)
+                                                            .color(palette.accent_bright)
+                                                            .strong(),
+                                                    );
+                                                }
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "{} | {} msgs",
@@ -3619,6 +4520,25 @@ impl ChatState {
                                                 {
                                                     rename_start = Some((sess_id, title));
                                                 }
+                                                if icon_button(
+                                                    ui,
+                                                    UiIcon::Bookmark,
+                                                    if pinned {
+                                                        palette.accent_bright
+                                                    } else {
+                                                        palette.muted
+                                                    },
+                                                    palette.list_hover,
+                                                    if pinned {
+                                                        "Unpin session"
+                                                    } else {
+                                                        "Pin session"
+                                                    },
+                                                )
+                                                .clicked()
+                                                {
+                                                    pin_idx = Some(i);
+                                                }
                                             },
                                         );
                                     });
@@ -3640,7 +4560,9 @@ impl ChatState {
             self.renaming_history_title.clear();
         }
 
-        if let Some(i) = delete_idx {
+        if let Some(i) = pin_idx {
+            let _ = self.toggle_pin_history_session(i);
+        } else if let Some(i) = delete_idx {
             let _ = self.delete_history_session(i);
         } else if let Some(i) = restore_idx {
             let _ = self.restore_session(i);
@@ -3733,7 +4655,9 @@ impl ChatState {
                         }
                         if self.confirm_undo_all {
                             if ui
-                                .small_button(RichText::new("Cancel").size(10.0).color(palette.muted))
+                                .small_button(
+                                    RichText::new("Cancel").size(10.0).color(palette.muted),
+                                )
                                 .clicked()
                             {
                                 self.confirm_undo_all = false;
@@ -3977,15 +4901,13 @@ impl ChatState {
                                 cycle_idx = Some(idx);
                             }
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(&item.step)
-                                        .size(11.5)
-                                        .color(if item.status == TodoStatus::Completed {
-                                            palette.muted
-                                        } else {
-                                            palette.text
-                                        }),
-                                )
+                                egui::Label::new(RichText::new(&item.step).size(11.5).color(
+                                    if item.status == TodoStatus::Completed {
+                                        palette.muted
+                                    } else {
+                                        palette.text
+                                    },
+                                ))
                                 .wrap()
                                 .selectable(true),
                             );
@@ -4109,7 +5031,8 @@ impl ChatState {
                     );
                     for (name, desc) in matching {
                         let mut enabled = !self.disabled_tools.contains(name);
-                        let resp = ui.checkbox(&mut enabled, RichText::new(name).monospace().size(11.0));
+                        let resp =
+                            ui.checkbox(&mut enabled, RichText::new(name).monospace().size(11.0));
                         if resp.changed() {
                             if enabled {
                                 self.disabled_tools.remove(name);
@@ -4229,8 +5152,8 @@ impl ChatState {
             return;
         }
 
-        if let Some((start_idx, q_low)) = active_at_mention(&self.prompt)
-            .map(|(s, q)| (s, q.to_ascii_lowercase()))
+        if let Some((start_idx, q_low)) =
+            active_at_mention(&self.prompt).map(|(s, q)| (s, q.to_ascii_lowercase()))
         {
             self.ensure_workspace_files_cache(rctx.workspace_root);
             let file_query = q_low.strip_prefix("file:").unwrap_or(&q_low);
@@ -4240,11 +5163,31 @@ impl ChatState {
 
             let mentions = [
                 ("@file", "Pick a workspace file to attach", None),
-                ("@selection", "Current editor selection", Some(ContextChip::Selection)),
-                ("@problems", "Workspace diagnostics and compiler errors", Some(ContextChip::Problems)),
-                ("@git", "Current Git branch, status, and diff", Some(ContextChip::Git)),
-                ("@terminal", "Recent terminal and command output", Some(ContextChip::Terminal)),
-                ("@workspace", "Workspace directory structure overview", Some(ContextChip::Workspace)),
+                (
+                    "@selection",
+                    "Current editor selection",
+                    Some(ContextChip::Selection),
+                ),
+                (
+                    "@problems",
+                    "Workspace diagnostics and compiler errors",
+                    Some(ContextChip::Problems),
+                ),
+                (
+                    "@git",
+                    "Current Git branch, status, and diff",
+                    Some(ContextChip::Git),
+                ),
+                (
+                    "@terminal",
+                    "Recent terminal and command output",
+                    Some(ContextChip::Terminal),
+                ),
+                (
+                    "@workspace",
+                    "Workspace directory structure overview",
+                    Some(ContextChip::Workspace),
+                ),
             ];
 
             let matched_builtins: Vec<(&str, &str, Option<ContextChip>)> = mentions
@@ -4252,24 +5195,24 @@ impl ChatState {
                 .filter(|(tag, _, _)| q_low.is_empty() || tag[1..].starts_with(&q_low))
                 .collect();
 
-            let matched_files: Vec<PathBuf> = if !file_query.is_empty() || q_low.starts_with("file:")
-            {
-                self.cached_files
-                    .iter()
-                    .filter(|p| {
-                        let rel = p
-                            .strip_prefix(rctx.workspace_root)
-                            .unwrap_or(p)
-                            .to_string_lossy()
-                            .to_ascii_lowercase();
-                        file_query.is_empty() || rel.contains(file_query)
-                    })
-                    .take(6)
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let matched_files: Vec<PathBuf> =
+                if !file_query.is_empty() || q_low.starts_with("file:") {
+                    self.cached_files
+                        .iter()
+                        .filter(|p| {
+                            let rel = p
+                                .strip_prefix(rctx.workspace_root)
+                                .unwrap_or(p)
+                                .to_string_lossy()
+                                .to_ascii_lowercase();
+                            file_query.is_empty() || rel.contains(file_query)
+                        })
+                        .take(6)
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
             let total_items = matched_builtins.len() + matched_files.len();
             if total_items > 0 {
@@ -4378,9 +5321,10 @@ impl ChatState {
         let palette = rctx.palette;
         let popup_id = ui.make_persistent_id("chat_searchable_model_picker");
         let pretty = pretty_model_name(&self.model);
-        let max_pill_chars = (((ui.available_width() - 48.0).max(52.0)) / 6.6)
-            .clamp(7.0, 22.0) as usize;
-        let short_lbl: String = if pretty.chars().count() > max_pill_chars {
+        let max_pill_chars = ((ui.available_width() - 98.0) / 6.6).clamp(1.0, 22.0) as usize;
+        let short_lbl: String = if max_pill_chars < 4 {
+            String::new()
+        } else if pretty.chars().count() > max_pill_chars {
             format!(
                 "{}...",
                 pretty
@@ -4608,11 +5552,24 @@ impl ChatState {
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                let perm_icon = if self.mode.is_read_only() {
+                    UiIcon::Shield
+                } else {
+                    match self.permission_mode {
+                        PermissionMode::Default => UiIcon::Shield,
+                        PermissionMode::AutoApproveEdits => UiIcon::Sparkle,
+                        PermissionMode::FullAuto => UiIcon::WarningTriangle,
+                        PermissionMode::Autopilot => UiIcon::Sparkle,
+                    }
+                };
                 paint_ui_icon(
                     &ui.painter_at(s_rect),
                     s_rect.center(),
-                    UiIcon::Shield,
-                    if self.permission_mode == PermissionMode::FullAuto && !self.mode.is_read_only()
+                    perm_icon,
+                    if matches!(
+                        self.permission_mode,
+                        PermissionMode::FullAuto | PermissionMode::Autopilot
+                    ) && !self.mode.is_read_only()
                     {
                         semantic_warn(palette)
                     } else {
@@ -4663,6 +5620,7 @@ impl ChatState {
                     PermissionMode::Default,
                     PermissionMode::AutoApproveEdits,
                     PermissionMode::FullAuto,
+                    PermissionMode::Autopilot,
                 ] {
                     let active = self.permission_mode == pm;
                     let clicked = ui
@@ -4736,6 +5694,14 @@ impl ChatState {
             } else {
                 format!("Diagnose and fix: {extra}")
             }
+        } else if let Some(rest) = trimmed.strip_prefix("/doc") {
+            let extra = rest.trim();
+            if extra.is_empty() {
+                "Generate concise, accurate documentation comments for the active file or symbol."
+                    .to_string()
+            } else {
+                format!("Generate concise documentation comments for: {extra}")
+            }
         } else if let Some(rest) = trimmed.strip_prefix("/review") {
             self.toggle_context_chip(ContextChip::Git);
             let extra = rest.trim();
@@ -4793,7 +5759,8 @@ impl ChatState {
             self.toggle_context_chip(ContextChip::Problems);
             let extra = rest.trim();
             if extra.is_empty() {
-                "Inspect all current compiler/workspace errors (@problems:errors) and fix them.".to_string()
+                "Inspect all current compiler/workspace errors (@problems:errors) and fix them."
+                    .to_string()
             } else {
                 format!("Diagnose and fix this error: {extra}")
             }
@@ -4890,7 +5857,11 @@ impl ChatState {
     ) {
         self.last_error_banner = None;
         if self.messages.is_empty() {
-            self.thread_title = generate_semantic_title(&user_text);
+            let title = generate_semantic_title(&user_text);
+            self.thread_title = title.clone();
+            if !self.goal_dismissed && self.session_goal.is_none() {
+                self.set_session_goal(&title);
+            }
         }
         self.messages.push(ChatMessage {
             role: "user".to_string(),
@@ -5250,9 +6221,7 @@ fn expand_inline_context_mentions(
                     .unwrap_or_else(|| quick_workspace_diagnostics_text(root));
                 let clipped: String = summary.chars().take(3000).collect();
                 sections.push(format!("@problems:\n{clipped}"));
-            } else if tok.eq_ignore_ascii_case("@git")
-                || tok.eq_ignore_ascii_case("@git-changes")
-            {
+            } else if tok.eq_ignore_ascii_case("@git") || tok.eq_ignore_ascii_case("@git-changes") {
                 let summary = editor_ctx
                     .git_summary
                     .clone()
@@ -5499,24 +6468,39 @@ fn semantic_warn(palette: &ThemePalette) -> Color32 {
     }
 }
 
-fn render_hint_pill(ui: &mut egui::Ui, key: &str, label: &str, palette: &ThemePalette) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        egui::Frame::none()
-            .fill(palette.elevated)
-            .stroke(Stroke::new(1.0_f32, palette.border))
-            .rounding(Rounding::same(3.0))
-            .inner_margin(egui::Margin::symmetric(4.0, 0.5))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(key)
-                        .size(10.0)
-                        .monospace()
-                        .color(palette.accent_bright),
-                );
-            });
-        ui.label(RichText::new(label).size(10.5).color(palette.muted));
-    });
+#[allow(dead_code)]
+fn render_hint_pill(ui: &mut egui::Ui, key: &str, label: &str, palette: &ThemePalette) -> bool {
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let k = egui::Frame::none()
+                .fill(palette.elevated)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .rounding(Rounding::same(3.0))
+                .inner_margin(egui::Margin::symmetric(4.0, 0.5))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(key)
+                                .size(10.0)
+                                .monospace()
+                                .color(palette.accent_bright),
+                        )
+                        .sense(Sense::click()),
+                    )
+                })
+                .inner;
+            let l = ui.add(
+                egui::Label::new(RichText::new(label).size(10.5).color(palette.muted))
+                    .sense(Sense::click()),
+            );
+            k.union(l)
+        })
+        .inner;
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 fn render_context_usage_ring(
@@ -5689,9 +6673,8 @@ fn render_thinking_card(
         let pulse = 0.5 + 0.5 * (t * 4.5).sin() as f32;
         let b = palette.border;
         let a = palette.accent_bright;
-        let lerp = |x: u8, y: u8| -> u8 {
-            ((x as f32) + ((y as f32) - (x as f32)) * pulse).round() as u8
-        };
+        let lerp =
+            |x: u8, y: u8| -> u8 { ((x as f32) + ((y as f32) - (x as f32)) * pulse).round() as u8 };
         let col = Color32::from_rgb(lerp(b.r(), a.r()), lerp(b.g(), a.g()), lerp(b.b(), a.b()));
         (Stroke::new(1.25_f32, col), Some(t))
     } else {
@@ -5802,19 +6785,21 @@ fn render_user_question_card(
             ui.add_space(4.0);
             let cur_q = q.questions[idx].clone();
             ui.add(
-                egui::Label::new(RichText::new(&cur_q.question).size(11.5).color(palette.text))
-                    .wrap()
-                    .selectable(true),
+                egui::Label::new(
+                    RichText::new(&cur_q.question)
+                        .size(11.5)
+                        .color(palette.text),
+                )
+                .wrap()
+                .selectable(true),
             );
             if !cur_q.options.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     for (opt_idx, opt) in cur_q.options.iter().enumerate() {
-                        let is_selected = q
-                            .selections
-                            .get(idx)
-                            .is_some_and(|s| s.contains(&opt_idx));
+                        let is_selected =
+                            q.selections.get(idx).is_some_and(|s| s.contains(&opt_idx));
                         let fill = if is_selected {
                             palette.selection
                         } else {
@@ -5830,9 +6815,7 @@ fn render_user_question_card(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(label)
-                                        .size(11.0)
-                                        .color(palette.accent_bright),
+                                    RichText::new(label).size(11.0).color(palette.accent_bright),
                                 )
                                 .fill(fill)
                                 .stroke(Stroke::new(1.0_f32, palette.accent))
@@ -5884,7 +6867,9 @@ fn render_user_question_card(
                         && ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Next").size(10.5).color(palette.accent_bright),
+                                    RichText::new("Next")
+                                        .size(10.5)
+                                        .color(palette.accent_bright),
                                 )
                                 .fill(palette.panel)
                                 .stroke(Stroke::new(1.0_f32, palette.accent)),
@@ -6056,7 +7041,10 @@ fn render_approval_card(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Allow").size(11.5).color(Color32::WHITE).strong(),
+                            RichText::new("Allow")
+                                .size(11.5)
+                                .color(Color32::WHITE)
+                                .strong(),
                         )
                         .fill(palette.button),
                     )
@@ -6088,7 +7076,10 @@ fn render_approval_card(
                         .fill(palette.panel)
                         .stroke(Stroke::new(1.0_f32, palette.border)),
                     )
-                    .on_hover_text(format!("Always auto-approve '{}' across sessions", req.tool_name))
+                    .on_hover_text(format!(
+                        "Always auto-approve '{}' across sessions",
+                        req.tool_name
+                    ))
                     .clicked()
                 {
                     choice = Some(ApprovalDecision::AllowAlways);
@@ -6126,7 +7117,10 @@ fn tool_icon(name: &str) -> UiIcon {
         "find_files" | "grep_search" | "workspace_search" | "semantic_search"
         | "search_symbols" | "find_test_files" => UiIcon::Search,
         "list_directory" | "read_project_structure" => UiIcon::ListTree,
-        "run_command" | "run_tests" | "get_terminal_output" | "send_to_terminal"
+        "run_command"
+        | "run_tests"
+        | "get_terminal_output"
+        | "send_to_terminal"
         | "kill_terminal" => UiIcon::TerminalPrompt,
         "git_status" | "git_diff" | "git_log" | "code_review" => UiIcon::GitBranch,
         "get_diagnostics" => UiIcon::WarningTriangle,
@@ -6284,12 +7278,52 @@ fn tool_natural_title(tool: &ToolRunCard) -> String {
     }
 }
 
+fn suggested_followups_for_message(
+    msg: &ChatMessage,
+    edited_files_count: usize,
+) -> Vec<(&'static str, &'static str)> {
+    if edited_files_count > 0
+        || msg
+            .tools
+            .iter()
+            .any(|t| t.name.contains("edit") || t.name.contains("write"))
+    {
+        vec![
+            ("Run tests", "/tests"),
+            ("Review changes", "/review"),
+            ("Explain changes", "Explain the changes you just made"),
+        ]
+    } else if msg.content.contains("```") {
+        vec![
+            ("Explain code", "Explain the code above in detail"),
+            ("Write tests", "/tests"),
+        ]
+    } else {
+        vec![
+            ("Continue", "Continue"),
+            ("Summarize", "Summarize the key points concisely"),
+        ]
+    }
+}
+
 fn format_duration_short(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms}ms")
     } else {
         format!("{:.1}s", (ms as f64) / 1000.0)
     }
+}
+
+pub fn format_tool_card_output(tool: &ToolRunCard) -> String {
+    let mut parts = vec![format!("[{}]", tool.name)];
+    let trimmed_args = tool.args_full.trim();
+    if !trimmed_args.is_empty() && trimmed_args != "{}" {
+        parts.push(format!("Args: {trimmed_args}"));
+    }
+    if !tool.summary.trim().is_empty() {
+        parts.push(tool.summary.clone());
+    }
+    parts.join("\n")
 }
 
 fn render_tool_card(
@@ -6319,9 +7353,8 @@ fn render_tool_card(
         let pulse = 0.5 + 0.5 * (t * 4.5).sin() as f32;
         let b = palette.border;
         let a = palette.accent_bright;
-        let lerp = |x: u8, y: u8| -> u8 {
-            ((x as f32) + ((y as f32) - (x as f32)) * pulse).round() as u8
-        };
+        let lerp =
+            |x: u8, y: u8| -> u8 { ((x as f32) + ((y as f32) - (x as f32)) * pulse).round() as u8 };
         let col = Color32::from_rgb(lerp(b.r(), a.r()), lerp(b.g(), a.g()), lerp(b.b(), a.b()));
         (Stroke::new(1.25_f32, col), Some(t))
     } else {
@@ -6468,7 +7501,9 @@ fn render_tool_card(
                                                         22,
                                                     ),
                                                 ),
-                                                '@' => (palette.accent_bright, Color32::TRANSPARENT),
+                                                '@' => {
+                                                    (palette.accent_bright, Color32::TRANSPARENT)
+                                                }
                                                 _ => (palette.muted, Color32::TRANSPARENT),
                                             };
                                             let formatted = if *prefix == '@' {
@@ -6518,12 +7553,31 @@ fn render_tool_card(
                             });
                         ui.add_space(4.0);
                     }
-                    ui.label(
-                        RichText::new("Output")
-                            .size(9.5)
-                            .color(palette.muted)
-                            .strong(),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Output")
+                                .size(9.5)
+                                .color(palette.muted)
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icon_button(
+                                ui,
+                                UiIcon::Copy,
+                                palette.muted,
+                                palette.list_hover,
+                                "Copy tool output",
+                            )
+                            .clicked()
+                            {
+                                ui.ctx().copy_text(format_tool_card_output(tool));
+                                extra_actions.push(ChatExtraAction::StatusMessage(format!(
+                                    "Copied {} output",
+                                    tool.name
+                                )));
+                            }
+                        });
+                    });
                     egui::Frame::none()
                         .fill(palette.editor)
                         .rounding(Rounding::same(4.0))
@@ -6667,12 +7721,8 @@ fn tool_category(name: &str) -> &'static str {
         | "read_project_structure"
         | "open_file"
         | "view_image" => "Files",
-        "find_files"
-        | "grep_search"
-        | "workspace_search"
-        | "semantic_search"
-        | "search_symbols"
-        | "find_test_files" => "Search & Symbols",
+        "find_files" | "grep_search" | "workspace_search" | "semantic_search"
+        | "search_symbols" | "find_test_files" => "Search & Symbols",
         "edit_file" | "multi_edit" | "apply_patch" => "Edit & Patch",
         "run_command"
         | "get_terminal_output"
@@ -6680,13 +7730,8 @@ fn tool_category(name: &str) -> &'static str {
         | "kill_terminal"
         | "run_tests"
         | "get_diagnostics" => "Terminal & Tests",
-        "git_status"
-        | "git_diff"
-        | "git_log"
-        | "code_review"
-        | "create_checkpoint"
-        | "list_checkpoints"
-        | "restore_checkpoint" => "Git & Review",
+        "git_status" | "git_diff" | "git_log" | "code_review" | "create_checkpoint"
+        | "list_checkpoints" | "restore_checkpoint" => "Git & Review",
         "web_fetch" | "web_search" | "memory" => "Web & Memory",
         _ => "Agent",
     }
@@ -7755,7 +8800,11 @@ fn read_background_output(id: &str, tail_lines: usize) -> Result<String, String>
     };
     let output = if let Ok(buf) = term.buffer.lock() {
         let skip = buf.len().saturating_sub(tail_lines);
-        buf.iter().skip(skip).cloned().collect::<Vec<_>>().join("\n")
+        buf.iter()
+            .skip(skip)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         String::new()
     };
@@ -7852,7 +8901,10 @@ fn build_approval_request(
                         diff.push_str(&format!("+{l}\n"));
                     }
                 }
-                (format!("Apply {} multi-file replacement(s)", reps.len()), diff)
+                (
+                    format!("Apply {} multi-file replacement(s)", reps.len()),
+                    diff,
+                )
             } else {
                 let rel = arg_path(args);
                 let count = args
@@ -7912,7 +8964,8 @@ fn build_approval_request(
                 .get("checkpoint_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            caution = Some("Restoring a git checkpoint resets tracked workspace files.".to_string());
+            caution =
+                Some("Restoring a git checkpoint resets tracked workspace files.".to_string());
             (format!("Restore checkpoint {cid}"), cid.to_string())
         }
         "run_command" => {
@@ -7934,7 +8987,10 @@ fn build_approval_request(
                     ToolRiskBadge::High
                 }
             };
-            (format!("Run command in {}", root.display()), cmd.to_string())
+            (
+                format!("Run command in {}", root.display()),
+                cmd.to_string(),
+            )
         }
         "run_tests" => {
             risk = ToolRiskBadge::Low;
@@ -8007,10 +9063,8 @@ fn record_file_checkpoint(
     original_content: Option<String>,
     current_content: Option<String>,
 ) {
-    let (added, removed) = count_diff_lines(
-        original_content.as_deref(),
-        current_content.as_deref(),
-    );
+    let (added, removed) =
+        count_diff_lines(original_content.as_deref(), current_content.as_deref());
     rt.last_added_lines = rt.last_added_lines.saturating_add(added);
     rt.last_removed_lines = rt.last_removed_lines.saturating_add(removed);
     let key = abs_path.to_string_lossy().into_owned();
@@ -8069,7 +9123,10 @@ fn execute_workspace_tool(
         if !matches!(cmd.as_str(), "view" | "list") {
             return (
                 false,
-                format!("Memory command '{cmd}' is disabled in {} mode (read-only).", mode.label()),
+                format!(
+                    "Memory command '{cmd}' is disabled in {} mode (read-only).",
+                    mode.label()
+                ),
                 false,
             );
         }
@@ -8083,7 +9140,10 @@ fn execute_workspace_tool(
             if ignore_rules.is_ignored(rel) {
                 return (
                     false,
-                    format!("Access denied: '{}' is ignored by .dardcorignore / .gitignore", rel),
+                    format!(
+                        "Access denied: '{}' is ignored by .dardcorignore / .gitignore",
+                        rel
+                    ),
                     false,
                 );
             }
@@ -8140,7 +9200,11 @@ fn execute_workspace_tool(
                                 original,
                                 Some(content.to_string()),
                             );
-                            (true, format!("Wrote {} bytes to {rel}", content.len()), true)
+                            (
+                                true,
+                                format!("Wrote {} bytes to {rel}", content.len()),
+                                true,
+                            )
                         }
                         Err(e) => (false, e.to_string(), false),
                     }
@@ -8256,7 +9320,10 @@ fn execute_workspace_tool(
                                     );
                                     (
                                         true,
-                                        format!("Updated {rel} (matched layer {})", res.layer_matched),
+                                        format!(
+                                            "Updated {rel} (matched layer {})",
+                                            res.layer_matched
+                                        ),
                                         true,
                                     )
                                 }
@@ -8395,7 +9462,13 @@ fn execute_workspace_tool(
             }
             let parsed = match PatchParser::parse_patch(input) {
                 Ok(files) if !files.is_empty() => files,
-                Ok(_) => return (false, "Patch contained no file operations".to_string(), false),
+                Ok(_) => {
+                    return (
+                        false,
+                        "Patch contained no file operations".to_string(),
+                        false,
+                    )
+                }
                 Err(e) => return (false, format!("Patch parse failed: {e}"), false),
             };
 
@@ -8484,7 +9557,9 @@ fn execute_workspace_tool(
                     PatchActionType::Move => {
                         let orig = match std::fs::read_to_string(&abs) {
                             Ok(s) => s,
-                            Err(e) => return (false, format!("Cannot read {}: {e}", pf.file_path), false),
+                            Err(e) => {
+                                return (false, format!("Cannot read {}: {e}", pf.file_path), false)
+                            }
                         };
                         let dest_rel = pf.move_path.unwrap_or_else(|| pf.file_path.clone());
                         let dest_abs = match resolve_workspace_path(rt.root, &dest_rel) {
@@ -8553,11 +9628,7 @@ fn execute_workspace_tool(
                         return (false, format!("File not found: {rel}"), false);
                     }
                     if path.is_dir() {
-                        return (
-                            false,
-                            format!("Refusing to delete directory: {rel}"),
-                            false,
-                        );
+                        return (false, format!("Refusing to delete directory: {rel}"), false);
                     }
                     let orig = std::fs::read_to_string(&path).ok();
                     match std::fs::remove_file(&path) {
@@ -8585,10 +9656,18 @@ fn execute_workspace_tool(
             }
         }
         "move_file" => {
-            let from_rel = args.get("from").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let from_rel = args
+                .get("from")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let to_rel = args.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
             if from_rel.is_empty() || to_rel.is_empty() {
-                return (false, "Both 'from' and 'to' paths are required".to_string(), false);
+                return (
+                    false,
+                    "Both 'from' and 'to' paths are required".to_string(),
+                    false,
+                );
             }
             let from_abs = match resolve_workspace_path(rt.root, from_rel) {
                 Ok(p) => p,
@@ -8630,14 +9709,20 @@ fn execute_workspace_tool(
         }
         "open_file" => {
             let rel = arg_path(args);
-            let line = args.get("line").and_then(|v| v.as_u64()).map(|n| n as usize);
+            let line = args
+                .get("line")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
             match resolve_workspace_path(rt.root, rel) {
                 Ok(abs) => {
                     if !abs.is_file() {
                         return (false, format!("File not found: {rel}"), false);
                     }
                     rt.last_file_path = Some(rel.to_string());
-                    let _ = rt.send.send(ChatStreamEvent::OpenFile { abs_path: abs, line });
+                    let _ = rt.send.send(ChatStreamEvent::OpenFile {
+                        abs_path: abs,
+                        line,
+                    });
                     let msg = match line {
                         Some(l) => format!("Opened {rel} at line {l}."),
                         None => format!("Opened {rel} in editor."),
@@ -8734,7 +9819,11 @@ fn execute_workspace_tool(
             }
         }
         "find_files" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if query.is_empty() {
                 return (false, "Empty file search query".to_string(), false);
             }
@@ -8751,7 +9840,11 @@ fn execute_workspace_tool(
             }
         }
         "grep_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if query.is_empty() {
                 return (false, "Empty grep query".to_string(), false);
             }
@@ -8845,7 +9938,11 @@ fn execute_workspace_tool(
             }
         }
         "workspace_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if query.is_empty() {
                 return (false, "Empty workspace search query".to_string(), false);
             }
@@ -8858,7 +9955,11 @@ fn execute_workspace_tool(
             (true, out, false)
         }
         "search_symbols" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let search_root = match args.get("path").and_then(|v| v.as_str()) {
                 Some(p) if !p.trim().is_empty() => match resolve_workspace_path(rt.root, p) {
                     Ok(rp) => rp,
@@ -8879,7 +9980,11 @@ fn execute_workspace_tool(
             }
         }
         "find_test_files" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let file_paths: Vec<String> = args
                 .get("file_paths")
                 .and_then(|v| v.as_array())
@@ -9012,12 +10117,16 @@ fn execute_workspace_tool(
             run_workspace_tests_tool(&target_dir, filter, timeout, rt.cancel)
         }
         "git_status" => {
-            let branch = GitInspector::get_current_branch(rt.root)
-                .unwrap_or_else(|_| "unknown".to_string());
+            let branch =
+                GitInspector::get_current_branch(rt.root).unwrap_or_else(|_| "unknown".to_string());
             match GitInspector::get_status(rt.root) {
                 Ok(files) => {
                     if files.is_empty() {
-                        (true, format!("Branch: {branch}\nWorking tree clean."), false)
+                        (
+                            true,
+                            format!("Branch: {branch}\nWorking tree clean."),
+                            false,
+                        )
                     } else {
                         let lines: Vec<String> = files
                             .into_iter()
@@ -9027,7 +10136,11 @@ fn execute_workspace_tool(
                                 format!("[{scope}] {} {}", f.status_code, f.path)
                             })
                             .collect();
-                        (true, format!("Branch: {branch}\n{}", lines.join("\n")), false)
+                        (
+                            true,
+                            format!("Branch: {branch}\n{}", lines.join("\n")),
+                            false,
+                        )
                     }
                 }
                 Err(e) => (false, e, false),
@@ -9126,13 +10239,10 @@ fn execute_workspace_tool(
                             cmd.arg("--cached");
                         }
                         cmd.arg("--").arg(&rel_norm).current_dir(rt.root);
-                        let git_out = run_process_cancellable(
-                            &mut cmd,
-                            Duration::from_secs(15),
-                            rt.cancel,
-                        )
-                        .map(|(_, s)| s)
-                        .unwrap_or_default();
+                        let git_out =
+                            run_process_cancellable(&mut cmd, Duration::from_secs(15), rt.cancel)
+                                .map(|(_, s)| s)
+                                .unwrap_or_default();
                         if !git_out.trim().is_empty() {
                             git_out
                         } else if abs.is_file() {
@@ -9209,13 +10319,25 @@ fn execute_workspace_tool(
                 }
             }
             if urls.is_empty() {
-                return (false, "Missing 'url' or 'urls' parameter.".to_string(), false);
+                return (
+                    false,
+                    "Missing 'url' or 'urls' parameter.".to_string(),
+                    false,
+                );
             }
             let per_url_budget = (max_chars / urls.len()).max(800);
             let mut sections = Vec::new();
             let mut any_ok = false;
             for u in &urls {
-                match safe_web_fetch(u, if query.is_some() { 24_000 } else { per_url_budget }, rt.cancel) {
+                match safe_web_fetch(
+                    u,
+                    if query.is_some() {
+                        24_000
+                    } else {
+                        per_url_budget
+                    },
+                    rt.cancel,
+                ) {
                     Ok(text) => {
                         any_ok = true;
                         let body = if let Some(q) = query {
@@ -9237,7 +10359,11 @@ fn execute_workspace_tool(
             (any_ok, sections.join("\n\n"), false)
         }
         "web_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if query.is_empty() {
                 return (false, "Empty web search query".to_string(), false);
             }
@@ -9389,11 +10515,7 @@ fn execute_workspace_tool(
             }
             let (resp_tx, resp_rx) = mpsc::channel();
             let _ = rt.send.send(ChatStreamEvent::UserQuestion(
-                PendingUserQuestion::from_items(
-                    format!("q_{}", now_epoch_ms()),
-                    items,
-                    resp_tx,
-                ),
+                PendingUserQuestion::from_items(format!("q_{}", now_epoch_ms()), items, resp_tx),
             ));
             let answer = wait_for_user_answer(&resp_rx, rt.cancel);
             (true, format!("User answered: {answer}"), false)
@@ -9418,7 +10540,11 @@ fn execute_workspace_tool(
         }
         "list_skills_and_rules" => (true, list_workspace_skills_and_rules(rt.root), false),
         "run_subagent" => {
-            let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let task = args
+                .get("task")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if task.is_empty() {
                 return (false, "Missing 'task' for subagent".to_string(), false);
             }
@@ -9435,9 +10561,17 @@ fn execute_workspace_tool(
             run_nested_subagent(rt, task, role, read_only)
         }
         "execution_subagent" => {
-            let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let task = args
+                .get("task")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if task.is_empty() {
-                return (false, "Missing 'task' for execution_subagent".to_string(), false);
+                return (
+                    false,
+                    "Missing 'task' for execution_subagent".to_string(),
+                    false,
+                );
             }
             let role = args
                 .get("role")
@@ -9458,14 +10592,19 @@ fn execute_workspace_tool(
                 .unwrap_or("")
                 .trim();
             if skill_name.is_empty() {
-                return (false, "Missing 'name' parameter for skill".to_string(), false);
+                return (
+                    false,
+                    "Missing 'name' parameter for skill".to_string(),
+                    false,
+                );
             }
             let mut search_roots = vec![
                 rt.root.join(".dardcor").join("skills"),
                 rt.root.join(".agents").join("skills"),
                 rt.root.join(".github").join("skills"),
             ];
-            if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+            {
                 let h = PathBuf::from(home);
                 search_roots.push(h.join(".dardcor").join("skills"));
                 search_roots.push(h.join(".agents").join("skills"));
@@ -9475,58 +10614,119 @@ fn execute_workspace_tool(
                 let skill_file = skill_dir.join("SKILL.md");
                 if skill_file.is_file() {
                     if let Ok(content) = std::fs::read_to_string(&skill_file) {
-                        let clipped = ContextCompactor::truncate_tool_output(&content, Some(8000), Some(240));
+                        let clipped =
+                            ContextCompactor::truncate_tool_output(&content, Some(8000), Some(240));
                         return (
                             true,
-                            format!("Skill '{skill_name}' ({}):\n{}", skill_file.display(), clipped.text),
+                            format!(
+                                "Skill '{skill_name}' ({}):\n{}",
+                                skill_file.display(),
+                                clipped.text
+                            ),
                             false,
                         );
                     }
                 }
             }
-            (false, format!("Skill '{skill_name}' not found in workspace or user skill directories."), false)
+            (
+                false,
+                format!("Skill '{skill_name}' not found in workspace or user skill directories."),
+                false,
+            )
         }
         "dardcor_lsp" => {
-            let op = args.get("operation").and_then(|v| v.as_str()).unwrap_or("workspaceSymbol");
-            let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let op = args
+                .get("operation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("workspaceSymbol");
+            let symbol = args
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let target_rel = arg_path(args);
             if !target_rel.is_empty() && op == "documentSymbol" {
                 match resolve_workspace_path(rt.root, target_rel) {
                     Ok(p) => {
                         let syms = extract_workspace_symbols(rt.root, &p, "", 60);
-                        (true, if syms.is_empty() { "No symbols found.".to_string() } else { syms.join("\n") }, false)
+                        (
+                            true,
+                            if syms.is_empty() {
+                                "No symbols found.".to_string()
+                            } else {
+                                syms.join("\n")
+                            },
+                            false,
+                        )
                     }
                     Err(e) => (false, e, false),
                 }
             } else if !symbol.is_empty() {
                 let syms = extract_workspace_symbols(rt.root, rt.root, symbol, 60);
-                (true, if syms.is_empty() { format!("No symbols matching '{symbol}'.") } else { syms.join("\n") }, false)
+                (
+                    true,
+                    if syms.is_empty() {
+                        format!("No symbols matching '{symbol}'.")
+                    } else {
+                        syms.join("\n")
+                    },
+                    false,
+                )
             } else {
-                (false, "Provide 'symbol' or 'path' for dardcor_lsp".to_string(), false)
+                (
+                    false,
+                    "Provide 'symbol' or 'path' for dardcor_lsp".to_string(),
+                    false,
+                )
             }
         }
         "dardcor_getNotebookSummary" => {
             let rel = arg_path(args);
-            match resolve_workspace_path(rt.root, rel)
-                .and_then(|p| dardcor_tools::NotebookTools::get_notebook_summary(&p).map_err(|e| e.to_string()))
-            {
-                Ok(summary) => (true, serde_json::to_string_pretty(&summary).unwrap_or_default(), false),
+            match resolve_workspace_path(rt.root, rel).and_then(|p| {
+                dardcor_tools::NotebookTools::get_notebook_summary(&p).map_err(|e| e.to_string())
+            }) {
+                Ok(summary) => (
+                    true,
+                    serde_json::to_string_pretty(&summary).unwrap_or_default(),
+                    false,
+                ),
                 Err(e) => (false, e, false),
             }
         }
         "dardcor_editNotebook" => {
             let rel = arg_path(args);
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let cell_idx = args.get("cell_index").and_then(|v| v.as_u64()).map(|n| n as usize);
-            let cell_type = args.get("cell_type").and_then(|v| v.as_str()).unwrap_or("code");
+            let cell_idx = args
+                .get("cell_index")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let cell_type = args
+                .get("cell_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("code");
             match resolve_workspace_path(rt.root, rel) {
                 Ok(p) => {
                     let res = if !p.exists() {
-                        dardcor_tools::NotebookTools::create_notebook(&p, None, None, &[(cell_type, source)])
+                        dardcor_tools::NotebookTools::create_notebook(
+                            &p,
+                            None,
+                            None,
+                            &[(cell_type, source)],
+                        )
                     } else if let Some(idx) = cell_idx {
-                        dardcor_tools::NotebookTools::edit_notebook_cell(&p, idx, source, Some(cell_type))
+                        dardcor_tools::NotebookTools::edit_notebook_cell(
+                            &p,
+                            idx,
+                            source,
+                            Some(cell_type),
+                        )
                     } else {
-                        dardcor_tools::NotebookTools::edit_notebook_cell(&p, 0, source, Some(cell_type))
+                        dardcor_tools::NotebookTools::edit_notebook_cell(
+                            &p,
+                            0,
+                            source,
+                            Some(cell_type),
+                        )
                     };
                     match res {
                         Ok(()) => (true, format!("Updated notebook '{rel}'."), true),
@@ -9537,19 +10737,30 @@ fn execute_workspace_tool(
             }
         }
         "dardcor_reverseDependencyXRay" => {
-            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let target = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if target.is_empty() {
                 return (false, "Missing 'target' parameter".to_string(), false);
             }
             match dardcor_tools::DependencyXRay::find_reverse_dependents(rt.root, target) {
-                Ok(hits) if hits.is_empty() => {
-                    (true, format!("No reverse dependents found for '{target}'."), false)
-                }
+                Ok(hits) if hits.is_empty() => (
+                    true,
+                    format!("No reverse dependents found for '{target}'."),
+                    false,
+                ),
                 Ok(hits) => {
                     let lines: Vec<String> = hits
                         .into_iter()
                         .take(50)
-                        .map(|h| format!("{}:{} [{}] {}", h.file_path, h.line_number, h.kind, h.line_content))
+                        .map(|h| {
+                            format!(
+                                "{}:{} [{}] {}",
+                                h.file_path, h.line_number, h.kind, h.line_content
+                            )
+                        })
                         .collect();
                     (true, lines.join("\n"), false)
                 }
@@ -9565,7 +10776,11 @@ fn execute_workspace_tool(
                     let added: Vec<String> = content.lines().map(|l| format!("+{l}")).collect();
                     let synthetic = format!("diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,0 +1,{} @@\n{}", added.len(), added.join("\n"));
                     let report = CodeReviewEngine::analyze_diff(&synthetic);
-                    (true, serde_json::to_string_pretty(&report).unwrap_or_default(), false)
+                    (
+                        true,
+                        serde_json::to_string_pretty(&report).unwrap_or_default(),
+                        false,
+                    )
                 }
                 Err(e) => (false, e, false),
             }
@@ -9581,7 +10796,11 @@ fn execute_workspace_tool(
                 })
                 .unwrap_or_default();
             if candidates.is_empty() {
-                return (false, "Provide non-empty 'candidates' array".to_string(), false);
+                return (
+                    false,
+                    "Provide non-empty 'candidates' array".to_string(),
+                    false,
+                );
             }
             let params = dardcor_agent_engine::SwarmConsensusParams {
                 problem_statement: args
@@ -9595,11 +10814,21 @@ fn execute_workspace_tool(
                 strictness: dardcor_agent_engine::StrictnessLevel::Normal,
             };
             let res = dardcor_agent_engine::SwarmEngine::arbitrate(&params);
-            (true, serde_json::to_string_pretty(&res).unwrap_or_default(), false)
+            (
+                true,
+                serde_json::to_string_pretty(&res).unwrap_or_default(),
+                false,
+            )
         }
         "dardcor_shadowWorktree" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("create");
-            let branch = args.get("branch").and_then(|v| v.as_str()).unwrap_or("HEAD");
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("create");
+            let branch = args
+                .get("branch")
+                .and_then(|v| v.as_str())
+                .unwrap_or("HEAD");
             let wt_path = args
                 .get("path")
                 .and_then(|v| v.as_str())
@@ -9607,7 +10836,11 @@ fn execute_workspace_tool(
                 .unwrap_or_else(|| rt.root.join(".dardcor").join("shadow-wt"));
             if action == "remove" {
                 match GitInspector::remove_shadow_worktree(rt.root, &wt_path, true) {
-                    Ok(()) => (true, format!("Removed shadow worktree '{}'.", wt_path.display()), false),
+                    Ok(()) => (
+                        true,
+                        format!("Removed shadow worktree '{}'.", wt_path.display()),
+                        false,
+                    ),
                     Err(e) => (false, e, false),
                 }
             } else {
@@ -9618,15 +10851,26 @@ fn execute_workspace_tool(
             }
         }
         "dardcor_sessionStoreSql" => {
-            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let hits = run_workspace_bm25_search(rt.root, q, 12);
             (true, hits, false)
         }
         "dardcor_codeMode" => {
-            let goal = args.get("goal").and_then(|v| v.as_str()).unwrap_or("Inspect workspace");
+            let goal = args
+                .get("goal")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Inspect workspace");
             let stack = detect_workspace_stack(rt.root);
             let rules_info = list_workspace_skills_and_rules(rt.root);
-            (true, format!("Stack: {stack}\nGoal: {goal}\n{rules_info}"), false)
+            (
+                true,
+                format!("Stack: {stack}\nGoal: {goal}\n{rules_info}"),
+                false,
+            )
         }
         other => (false, format!("Unknown tool '{other}'"), false),
     }
@@ -9640,7 +10884,9 @@ fn wait_for_user_answer(rx: &Receiver<String>, cancel: &AtomicBool) -> String {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(ans) => return ans,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return "No response provided.".to_string(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return "No response provided.".to_string()
+            }
         }
     }
 }
@@ -9664,7 +10910,11 @@ pub fn execute_todo_tool(mgr: &mut TodoListManager, args: &Value) -> (bool, Stri
             }
         }
         "add" => {
-            let step = args.get("step").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let step = args
+                .get("step")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if step.is_empty() {
                 return (false, "Missing 'step' for add action.".to_string());
             }
@@ -9713,7 +10963,11 @@ pub fn execute_todo_tool(mgr: &mut TodoListManager, args: &Value) -> (bool, Stri
             mgr.clear();
             let mut has_in_progress = false;
             for item in items {
-                let step = item.get("step").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let step = item
+                    .get("step")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 if step.is_empty() {
                     continue;
                 }
@@ -9824,7 +11078,11 @@ fn raw_safe_web_fetch(raw_url: &str, cancel: &AtomicBool) -> Result<(String, Str
     Ok((ct, raw_body))
 }
 
-pub fn safe_web_fetch(raw_url: &str, max_chars: usize, cancel: &AtomicBool) -> Result<String, String> {
+pub fn safe_web_fetch(
+    raw_url: &str,
+    max_chars: usize,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let (ct, raw_body) = raw_safe_web_fetch(raw_url, cancel)?;
     let extracted = if ct.contains("html") || raw_body.trim_start().starts_with('<') {
         WebFetchTool::html_to_text(&raw_body)
@@ -9914,7 +11172,9 @@ fn run_duckduckgo_search(
             .find('>')
             .and_then(|gt| {
                 let after = &chunk[gt + 1..];
-                after.find("</a>").map(|e| WebFetchTool::html_to_text(&after[..e]))
+                after
+                    .find("</a>")
+                    .map(|e| WebFetchTool::html_to_text(&after[..e]))
             })
             .unwrap_or_default();
         let snippet = chunk
@@ -9995,7 +11255,11 @@ fn execute_memory_tool(root: &Path, args: &Value) -> (bool, String, bool) {
         .unwrap_or("list")
         .trim()
         .to_ascii_lowercase();
-    let raw_key = args.get("key").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let raw_key = args
+        .get("key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     let safe_key: String = raw_key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -10120,7 +11384,8 @@ fn inspect_image_metadata(abs: &Path, rel: &str) -> Result<String, String> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let (format_name, dims) = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+    let (format_name, dims) = if bytes
+        .starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
     {
         let d = image::load_from_memory(&bytes)
             .ok()
@@ -10230,13 +11495,7 @@ fn run_workspace_bm25_search(root: &Path, query: &str, max_results: usize) -> St
         index.chunk_count()
     );
     for r in results {
-        let preview: String = r
-            .chunk
-            .text
-            .lines()
-            .take(8)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let preview: String = r.chunk.text.lines().take(8).collect::<Vec<_>>().join("\n");
         out.push_str(&format!(
             "\n--- {}:{}-{} (score {:.2}) ---\n{}\n",
             r.chunk.file_path, r.chunk.start_line, r.chunk.end_line, r.score, preview
@@ -10312,7 +11571,11 @@ fn parse_symbol_from_line(ext: &str, raw_line: &str) -> Option<(&'static str, St
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
             .collect();
-        if name.is_empty() { None } else { Some(name) }
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
     };
     match ext {
         "rs" => {
@@ -10528,10 +11791,7 @@ fn run_workspace_tests_tool(
                 })
                 .take(16)
                 .collect();
-            let header = format!(
-                "Test run {}:\n",
-                if ok { "PASSED" } else { "FAILED" }
-            );
+            let header = format!("Test run {}:\n", if ok { "PASSED" } else { "FAILED" });
             let mut report = header;
             if !summary_lines.is_empty() {
                 report.push_str(&summary_lines.join("\n"));
@@ -10676,7 +11936,8 @@ fn run_scoped_diagnostics(
         || (target_ext.is_none() && root.join("tsconfig.json").exists());
     if should_run_ts && root.join("tsconfig.json").exists() {
         let mut cmd = Command::new("npx");
-        cmd.args(["--no-install", "tsc", "--noEmit"]).current_dir(root);
+        cmd.args(["--no-install", "tsc", "--noEmit"])
+            .current_dir(root);
         if let Ok((ok, out)) = run_process_cancellable(&mut cmd, Duration::from_secs(30), cancel) {
             if let Some((_, ref rel_norm)) = scoped {
                 let filtered: Vec<&str> = out
@@ -10953,10 +12214,8 @@ fn discover_workspace_prompts(root: &Path) -> Vec<WorkspacePromptCommand> {
                     if skill_md.is_file() {
                         if let Ok(mut parsed) = PromptFileParser::parse_file(&skill_md) {
                             if parsed.name.is_none() {
-                                parsed.name = p
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .map(str::to_string);
+                                parsed.name =
+                                    p.file_name().and_then(|s| s.to_str()).map(str::to_string);
                             }
                             if let Some(ref name) = parsed.name {
                                 let slug: String = name
@@ -11044,7 +12303,10 @@ fn run_nested_subagent(
             .redirects(0)
             .timeout(Duration::from_secs(60))
             .build()
-            .post(&format!("http://127.0.0.1:{}/v1/chat/completions", rt.router_port));
+            .post(&format!(
+                "http://127.0.0.1:{}/v1/chat/completions",
+                rt.router_port
+            ));
         if let Some(k) = rt.auth_key.filter(|k| !k.is_empty()) {
             req = req.set("Authorization", &format!("Bearer {k}"));
         }
@@ -11060,15 +12322,15 @@ fn run_nested_subagent(
             Err(e) => return (false, format!("Subagent request failed: {e}"), false),
         };
         let mut bytes = Vec::new();
-        if let Err(e) = resp
-            .into_reader()
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)
-        {
+        if let Err(e) = resp.into_reader().take(1024 * 1024).read_to_end(&mut bytes) {
             return (false, format!("Subagent read failed: {e}"), false);
         }
         let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-            return (false, "Subagent received invalid JSON response.".to_string(), false);
+            return (
+                false,
+                "Subagent received invalid JSON response.".to_string(),
+                false,
+            );
         };
         let content = val
             .pointer("/choices/0/message/content")
@@ -11083,7 +12345,11 @@ fn run_nested_subagent(
         if tcs.is_empty() {
             let trimmed = content.trim();
             if trimmed.is_empty() {
-                return (false, "Subagent returned an empty response.".to_string(), false);
+                return (
+                    false,
+                    "Subagent returned an empty response.".to_string(),
+                    false,
+                );
             }
             return (true, format!("[Subagent: {role}]\n{trimmed}"), false);
         }
@@ -11231,7 +12497,9 @@ fn quick_workspace_diagnostics_text(root: &Path) -> String {
                 }
             }
             if GitInspector::contains_merge_conflict(&text) {
-                issues.push(format!("[Warning] {rel}: Unresolved Git merge conflict markers"));
+                issues.push(format!(
+                    "[Warning] {rel}: Unresolved Git merge conflict markers"
+                ));
             }
         }
         if issues.len() >= 30 {
@@ -11564,7 +12832,8 @@ fn run_agent_stream(
                             }
                             ApprovalDecision::AllowAlways => {
                                 always_allowed_tools.insert(tc.name.clone());
-                                let _ = send.send(ChatStreamEvent::AlwaysAllowedTool(tc.name.clone()));
+                                let _ =
+                                    send.send(ChatStreamEvent::AlwaysAllowedTool(tc.name.clone()));
                             }
                             ApprovalDecision::Skip => {
                                 let _ = send.send(ChatStreamEvent::ToolStart {
@@ -11697,10 +12966,7 @@ fn run_agent_stream(
     ctx.request_repaint();
 }
 
-pub fn wait_for_approval(
-    rx: &Receiver<ApprovalDecision>,
-    cancel: &AtomicBool,
-) -> ApprovalDecision {
+pub fn wait_for_approval(rx: &Receiver<ApprovalDecision>, cancel: &AtomicBool) -> ApprovalDecision {
     loop {
         if cancel.load(Ordering::Relaxed) {
             return ApprovalDecision::Skip;
@@ -11987,10 +13253,7 @@ fn stream_single_turn(
         .into_values()
         .filter(|t| !t.name.trim().is_empty())
         .collect();
-    if !cancel.load(Ordering::Relaxed)
-        && full_content.trim().is_empty()
-        && tool_calls.is_empty()
-    {
+    if !cancel.load(Ordering::Relaxed) && full_content.trim().is_empty() && tool_calls.is_empty() {
         return Err("Upstream returned an empty stream response".to_string());
     }
 
@@ -12160,10 +13423,7 @@ fn split_table_cells(line: &str) -> Vec<String> {
         .unwrap_or(trimmed)
         .strip_suffix('|')
         .unwrap_or(trimmed.strip_prefix('|').unwrap_or(trimmed));
-    stripped
-        .split('|')
-        .map(|c| c.trim().to_string())
-        .collect()
+    stripped.split('|').map(|c| c.trim().to_string()).collect()
 }
 
 fn is_table_separator_line(line: &str) -> bool {
@@ -12175,9 +13435,7 @@ fn is_table_separator_line(line: &str) -> bool {
     !cells.is_empty()
         && cells.iter().all(|c| {
             let t = c.trim();
-            !t.is_empty()
-                && t.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
-                && t.contains('-')
+            !t.is_empty() && t.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && t.contains('-')
         })
 }
 
@@ -12333,7 +13591,11 @@ fn render_inline_markdown_line(
     if !has_link {
         let mut job = LayoutJob::default();
         if let Some((pfx, pcol)) = prefix {
-            job.append(pfx, 0.0, TextFormat::simple(FontId::proportional(base_size), pcol));
+            job.append(
+                pfx,
+                0.0,
+                TextFormat::simple(FontId::proportional(base_size), pcol),
+            );
         }
         for span in &spans {
             append_span_to_job(&mut job, span, base_size, base_col, base_italics, palette);
@@ -12764,7 +14026,11 @@ fn split_markdown_and_code_blocks(text: &str) -> Vec<MarkdownSegment> {
     for line in text.lines() {
         let trimmed = line.trim_start();
         if let Some((fence_marker, ref lang, ref fp)) = in_fence {
-            if trimmed.starts_with(fence_marker) && trimmed.trim_matches(fence_marker.chars().next().unwrap()).is_empty() {
+            if trimmed.starts_with(fence_marker)
+                && trimmed
+                    .trim_matches(fence_marker.chars().next().unwrap())
+                    .is_empty()
+            {
                 let code = code_lines.join("\n");
                 let extracted = CodeBlockProcessor::extract_blocks(&format!(
                     "{fence_marker}{lang}\n{code}\n{fence_marker}"
@@ -12787,9 +14053,15 @@ fn split_markdown_and_code_blocks(text: &str) -> Vec<MarkdownSegment> {
             } else {
                 code_lines.push(line);
             }
-        } else if let Some(after) = trimmed.strip_prefix("```").or_else(|| trimmed.strip_prefix("~~~"))
+        } else if let Some(after) = trimmed
+            .strip_prefix("```")
+            .or_else(|| trimmed.strip_prefix("~~~"))
         {
-            let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
+            let marker = if trimmed.starts_with("```") {
+                "```"
+            } else {
+                "~~~"
+            };
             flush_prose(&mut prose_lines, &mut segments);
             let meta = after.trim();
             let lang = meta
@@ -12925,116 +14197,123 @@ fn render_assistant_body(
                                 )
                                 .on_hover_text(vulnerabilities.join("\n"));
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if is_shell_language(lang)
-                                    && icon_button(
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if is_shell_language(lang)
+                                        && icon_button(
+                                            ui,
+                                            UiIcon::TerminalPrompt,
+                                            palette.muted,
+                                            palette.list_hover,
+                                            "Run command in terminal",
+                                        )
+                                        .clicked()
+                                    {
+                                        extra_actions.push(ChatExtraAction::RunTerminalCommand(
+                                            code.clone(),
+                                        ));
+                                    }
+                                    if icon_button(
                                         ui,
-                                        UiIcon::TerminalPrompt,
+                                        UiIcon::NewFile,
                                         palette.muted,
                                         palette.list_hover,
-                                        "Run command in terminal",
+                                        "Insert into new file",
                                     )
                                     .clicked()
-                                {
-                                    extra_actions
-                                        .push(ChatExtraAction::RunTerminalCommand(code.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    UiIcon::NewFile,
-                                    palette.muted,
-                                    palette.list_hover,
-                                    "Insert into new file",
-                                )
-                                .clicked()
-                                {
-                                    let ext = language_to_extension(lang);
-                                    extra_actions.push(ChatExtraAction::OpenPlanDocument {
-                                        title: format!("untitled.{ext}"),
-                                        markdown: code.clone(),
-                                    });
-                                }
-                                if icon_button(
-                                    ui,
-                                    UiIcon::ArrowLeft,
-                                    palette.muted,
-                                    palette.list_hover,
-                                    "Insert at cursor",
-                                )
-                                .clicked()
-                                {
-                                    events.push(ChatEvent::InsertCode(code.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    UiIcon::Plus,
-                                    palette.muted,
-                                    palette.list_hover,
-                                    "Apply code to file",
-                                )
-                                .clicked()
-                                {
-                                    extra_actions.push(ChatExtraAction::ApplyCode {
-                                        code: code.clone(),
-                                        file_path: file_path.clone(),
-                                    });
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Diff")
-                                                .size(9.5)
-                                                .color(palette.accent_bright),
+                                    {
+                                        let ext = language_to_extension(lang);
+                                        extra_actions.push(ChatExtraAction::OpenPlanDocument {
+                                            title: format!("untitled.{ext}"),
+                                            markdown: code.clone(),
+                                        });
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        UiIcon::ArrowLeft,
+                                        palette.muted,
+                                        palette.list_hover,
+                                        "Insert at cursor",
+                                    )
+                                    .clicked()
+                                    {
+                                        events.push(ChatEvent::InsertCode(code.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        UiIcon::Plus,
+                                        palette.muted,
+                                        palette.list_hover,
+                                        "Apply code to file",
+                                    )
+                                    .clicked()
+                                    {
+                                        extra_actions.push(ChatExtraAction::ApplyCode {
+                                            code: code.clone(),
+                                            file_path: file_path.clone(),
+                                        });
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Diff")
+                                                    .size(9.5)
+                                                    .color(palette.accent_bright),
+                                            )
+                                            .fill(palette.elevated)
+                                            .stroke(Stroke::new(1.0_f32, palette.border))
+                                            .min_size(Vec2::new(28.0, 16.0)),
                                         )
-                                        .fill(palette.elevated)
-                                        .stroke(Stroke::new(1.0_f32, palette.border))
-                                        .min_size(Vec2::new(28.0, 16.0)),
+                                        .on_hover_text("Apply in Editor (Diff Preview)")
+                                        .clicked()
+                                    {
+                                        let resolved = file_path.as_deref().and_then(|fp| {
+                                            resolve_workspace_path(workspace_root, fp).ok()
+                                        });
+                                        extra_actions.push(build_apply_diff_preview(
+                                            resolved.as_deref(),
+                                            &code,
+                                        ));
+                                    }
+                                    if recently_copied {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 2.0;
+                                            let (cr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(13.0),
+                                                Sense::hover(),
+                                            );
+                                            paint_ui_icon(
+                                                &ui.painter_at(cr),
+                                                cr.center(),
+                                                UiIcon::Check,
+                                                semantic_ok(palette),
+                                                0.8,
+                                            );
+                                            ui.label(
+                                                RichText::new("Copied")
+                                                    .size(10.0)
+                                                    .color(semantic_ok(palette)),
+                                            );
+                                        });
+                                    } else if icon_button(
+                                        ui,
+                                        UiIcon::Copy,
+                                        palette.muted,
+                                        palette.list_hover,
+                                        "Copy code block",
                                     )
-                                    .on_hover_text("Apply in Editor (Diff Preview)")
                                     .clicked()
-                                {
-                                    let resolved = file_path.as_deref().and_then(|fp| {
-                                        resolve_workspace_path(workspace_root, fp).ok()
-                                    });
-                                    extra_actions.push(build_apply_diff_preview(
-                                        resolved.as_deref(),
-                                        &code,
-                                    ));
-                                }
-                                if recently_copied {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        let (cr, _) =
-                                            ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                        paint_ui_icon(
-                                            &ui.painter_at(cr),
-                                            cr.center(),
-                                            UiIcon::Check,
-                                            semantic_ok(palette),
-                                            0.8,
-                                        );
-                                        ui.label(
-                                            RichText::new("Copied")
-                                                .size(10.0)
-                                                .color(semantic_ok(palette)),
-                                        );
-                                    });
-                                } else if icon_button(
-                                    ui,
-                                    UiIcon::Copy,
-                                    palette.muted,
-                                    palette.list_hover,
-                                    "Copy code block",
-                                )
-                                .clicked()
-                                {
-                                    ui.ctx().data_mut(|d| d.insert_temp(copy_mem_id, now_time));
-                                    events.push(ChatEvent::CopyText(code.clone()));
-                                }
-                            });
+                                    {
+                                        ui.ctx().data_mut(|d| d.insert_temp(copy_mem_id, now_time));
+                                        events.push(ChatEvent::CopyText(code.clone()));
+                                    }
+                                },
+                            );
                         });
                         ui.separator();
-                        let mut job = highlight(ui.ctx(), ui.style(), &code_theme, &code, &language);
+                        let mut job =
+                            highlight(ui.ctx(), ui.style(), &code_theme, &code, &language);
                         job.wrap.max_width = f32::INFINITY;
                         ScrollArea::horizontal()
                             .id_salt(("code_blk", scope_id, index, code.len()))
@@ -13070,9 +14349,16 @@ fn is_composer_popup_active_with_prompts(
     };
     let q_low = q.to_ascii_lowercase();
     if q_low.is_empty()
-        || ["file", "selection", "problems", "git", "terminal", "workspace"]
-            .iter()
-            .any(|tag| tag.starts_with(&q_low))
+        || [
+            "file",
+            "selection",
+            "problems",
+            "git",
+            "terminal",
+            "workspace",
+        ]
+        .iter()
+        .any(|tag| tag.starts_with(&q_low))
     {
         return true;
     }
@@ -13167,10 +14453,7 @@ pub fn infer_model_capabilities(
 pub fn build_apply_diff_preview(file_path: Option<&Path>, new_code: &str) -> ChatExtraAction {
     let mut diff_body = String::new();
     let title = if let Some(path) = file_path {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file");
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
         let old_text = std::fs::read_to_string(path).unwrap_or_default();
         diff_body.push_str(&format!("--- a/{name}\n+++ b/{name}\n"));
         for line in old_text.lines().take(200) {
@@ -13238,7 +14521,9 @@ fn grouped_available_models(state: &AppState) -> Vec<ModelProviderGroup> {
         if let Some(prov) = state.registry.get(free_id) {
             if prov.no_auth
                 && state.store.is_provider_enabled(&prov.id)
-                && !active_provider_ids.iter().any(|p| p.eq_ignore_ascii_case(&prov.id))
+                && !active_provider_ids
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&prov.id))
             {
                 active_provider_ids.push(prov.id.clone());
             }
@@ -13503,12 +14788,8 @@ pub fn format_relative_time(timestamp_ms: u64, now_ms: u64) -> String {
     }
 }
 
-pub fn save_session_to_dir(dir: &Path, session: &ArchivedSession) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let safe_id = sanitize_session_id(&session.id);
-    let path = dir.join(format!("{safe_id}.json"));
-    let msgs: Vec<Value> = session
-        .messages
+pub fn serialize_messages_json(messages: &[ChatMessage]) -> Vec<Value> {
+    messages
         .iter()
         .map(|m| {
             let tools: Vec<Value> = m
@@ -13559,11 +14840,130 @@ pub fn save_session_to_dir(dir: &Path, session: &ArchivedSession) -> Result<Path
                 "parts": parts,
             })
         })
-        .collect();
+        .collect()
+}
+
+pub fn deserialize_messages_json(val: &Value) -> Option<Vec<ChatMessage>> {
+    let arr = val.get("messages").and_then(|v| v.as_array())?;
+    let mut messages = Vec::new();
+    for m in arr {
+        let role = m
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or("assistant")
+            .to_string();
+        let content = m
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let thinking = m
+            .get("thinking")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let thinking_duration_ms = m.get("thinking_duration_ms").and_then(|v| v.as_u64());
+        let mode_tag = m
+            .get("mode_tag")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut tools = Vec::new();
+        if let Some(t_arr) = m.get("tools").and_then(|v| v.as_array()) {
+            for t in t_arr {
+                let args_preview = t
+                    .get("args_preview")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let args_full = t
+                    .get("args_full")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| args_preview.clone());
+                tools.push(ToolRunCard {
+                    name: t
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    args_preview,
+                    args_full,
+                    finished: t.get("finished").and_then(|v| v.as_bool()).unwrap_or(true),
+                    ok: t.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+                    summary: t
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    started_at_ms: t.get("started_at_ms").and_then(|v| v.as_u64()).unwrap_or(0),
+                    elapsed_ms: t.get("elapsed_ms").and_then(|v| v.as_u64()),
+                    file_path: t
+                        .get("file_path")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    added_lines: t.get("added_lines").and_then(|v| v.as_u64()).unwrap_or(0)
+                        as usize,
+                    removed_lines: t.get("removed_lines").and_then(|v| v.as_u64()).unwrap_or(0)
+                        as usize,
+                });
+            }
+        }
+        let mut parts = Vec::new();
+        if let Some(p_arr) = m.get("parts").and_then(|v| v.as_array()) {
+            for p in p_arr {
+                match p.get("kind").and_then(|v| v.as_str()) {
+                    Some("thinking") => {
+                        let text = p
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let duration_ms = p.get("duration_ms").and_then(|v| v.as_u64());
+                        parts.push(ChatPart::Thinking { text, duration_ms });
+                    }
+                    Some("tool") => {
+                        if let Some(idx) = p.get("index").and_then(|v| v.as_u64()) {
+                            parts.push(ChatPart::ToolCall(idx as usize));
+                        }
+                    }
+                    Some("markdown") => {
+                        let text = p
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        parts.push(ChatPart::Markdown(text));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        messages.push(ChatMessage {
+            role,
+            content,
+            tools,
+            thinking,
+            thinking_duration_ms,
+            parts,
+            mode_tag,
+            handoffs: Vec::new(),
+            feedback: None,
+        });
+    }
+    Some(messages)
+}
+
+pub fn save_session_to_dir(dir: &Path, session: &ArchivedSession) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let safe_id = sanitize_session_id(&session.id);
+    let path = dir.join(format!("{safe_id}.json"));
+    let msgs = serialize_messages_json(&session.messages);
     let payload = json!({
         "id": safe_id,
         "title": session.title,
         "updated_at_ms": session.updated_at_ms,
+        "pinned": session.pinned,
         "messages": msgs,
     });
     let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
@@ -13602,127 +15002,15 @@ pub fn load_sessions_from_dir(dir: &Path) -> Vec<ArchivedSession> {
             .get("updated_at_ms")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        let mut messages = Vec::new();
-        if let Some(arr) = val.get("messages").and_then(|v| v.as_array()) {
-            for m in arr {
-                let role = m
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("assistant")
-                    .to_string();
-                let content = m
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let thinking = m
-                    .get("thinking")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let thinking_duration_ms = m.get("thinking_duration_ms").and_then(|v| v.as_u64());
-                let mode_tag = m
-                    .get("mode_tag")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let mut tools = Vec::new();
-                if let Some(t_arr) = m.get("tools").and_then(|v| v.as_array()) {
-                    for t in t_arr {
-                        let args_preview = t
-                            .get("args_preview")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let args_full = t
-                            .get("args_full")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| args_preview.clone());
-                        tools.push(ToolRunCard {
-                            name: t
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            args_preview,
-                            args_full,
-                            finished: t.get("finished").and_then(|v| v.as_bool()).unwrap_or(true),
-                            ok: t.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
-                            summary: t
-                                .get("summary")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            started_at_ms: t
-                                .get("started_at_ms")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0),
-                            elapsed_ms: t.get("elapsed_ms").and_then(|v| v.as_u64()),
-                            file_path: t
-                                .get("file_path")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_owned),
-                            added_lines: t
-                                .get("added_lines")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0) as usize,
-                            removed_lines: t
-                                .get("removed_lines")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0) as usize,
-                        });
-                    }
-                }
-                let mut parts = Vec::new();
-                if let Some(p_arr) = m.get("parts").and_then(|v| v.as_array()) {
-                    for p in p_arr {
-                        match p.get("kind").and_then(|v| v.as_str()) {
-                            Some("thinking") => {
-                                let text = p
-                                    .get("text")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let duration_ms = p.get("duration_ms").and_then(|v| v.as_u64());
-                                parts.push(ChatPart::Thinking { text, duration_ms });
-                            }
-                            Some("tool") => {
-                                if let Some(idx) = p.get("index").and_then(|v| v.as_u64()) {
-                                    parts.push(ChatPart::ToolCall(idx as usize));
-                                }
-                            }
-                            Some("markdown") => {
-                                let text = p
-                                    .get("text")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                parts.push(ChatPart::Markdown(text));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                messages.push(ChatMessage {
-                    role,
-                    content,
-                    tools,
-                    thinking,
-                    thinking_duration_ms,
-                    parts,
-                    mode_tag,
-                    handoffs: Vec::new(),
-                    feedback: None,
-                });
-            }
-        }
+        let pinned = val.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+        let messages = deserialize_messages_json(&val).unwrap_or_default();
         if !messages.is_empty() {
             sessions.push(ArchivedSession {
                 id,
                 title,
                 updated_at_ms,
                 messages,
+                pinned,
             });
         }
     }
@@ -14018,11 +15306,15 @@ fn generate_semantic_title(user_text: &str) -> String {
             break;
         }
     }
-    let cleaned = cleaned.trim_end_matches(['!', '?', '.', ',', ':', ';']).trim();
+    let cleaned = cleaned
+        .trim_end_matches(['!', '?', '.', ',', ':', ';'])
+        .trim();
     if cleaned.is_empty() {
         return "New Chat".to_string();
     }
-    let small_words = ["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"];
+    let small_words = [
+        "a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with",
+    ];
     let mut out = String::new();
     for (idx, word) in cleaned.split_whitespace().enumerate() {
         let next_len = if out.is_empty() {
@@ -14107,9 +15399,7 @@ mod tests {
         assert_eq!(txt.reasoning.as_deref(), Some("Checking types"));
         assert!(!txt.done);
 
-        let alt_reason = parse_sse_line(
-            r#"data: {"choices":[{"delta":{"thinking":"Step 1"}}]}"#,
-        );
+        let alt_reason = parse_sse_line(r#"data: {"choices":[{"delta":{"thinking":"Step 1"}}]}"#);
         assert_eq!(alt_reason.reasoning.as_deref(), Some("Step 1"));
 
         let tc = parse_sse_line(
@@ -14142,21 +15432,215 @@ mod tests {
     }
 
     #[test]
+    fn test_queued_prompts_enqueue_pop_and_clear_on_new_thread() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut state = ChatState::new(&app);
+        state.enqueue_prompt("  first follow-up  ".to_string());
+        state.enqueue_prompt("   ".to_string());
+        state.enqueue_prompt("second follow-up".to_string());
+        assert_eq!(state.queued_prompts.len(), 2);
+        assert_eq!(
+            state.pop_queued_prompt().as_deref(),
+            Some("first follow-up")
+        );
+        assert_eq!(state.queued_prompts.len(), 1);
+        state.new_thread();
+        assert!(state.queued_prompts.is_empty());
+    }
+
+    #[test]
+    fn test_session_goal_dismiss_and_suggested_followups() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut state = ChatState::new(&app);
+        assert!(state.session_goal.is_none());
+        assert!(state.suggested_followups().is_empty());
+
+        state.set_session_goal("Fix auth token refresh");
+        assert_eq!(
+            state.session_goal.as_deref(),
+            Some("Fix auth token refresh")
+        );
+        state.dismiss_goal();
+        assert!(state.session_goal.is_none());
+        assert!(state.goal_dismissed);
+
+        state.messages.push(mk_msg("user", "Fix auth", "Agent"));
+        state
+            .messages
+            .push(mk_msg("assistant", "Updated token refresh logic.", "Agent"));
+        let followups = state.suggested_followups();
+        assert!(!followups.is_empty());
+
+        state.new_thread();
+        assert!(!state.goal_dismissed);
+        assert!(state.session_goal.is_none());
+    }
+
+    #[test]
+    fn test_export_and_import_chat_session_json_roundtrip() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut src = ChatState::new(&app);
+        src.thread_title = "Auth refactor".to_string();
+        src.model = "anthropic/claude-sonnet-4".to_string();
+        src.set_session_goal("Refactor JWT verifier");
+        src.messages
+            .push(mk_msg("user", "Inspect auth.rs", "Agent"));
+        src.messages
+            .push(mk_msg("assistant", "Checked auth.rs.", "Agent"));
+
+        let exported = src.export_session_json();
+        let mut dst = ChatState::new(&app);
+        dst.import_session_json(&exported).unwrap();
+        assert_eq!(dst.thread_title, "Auth refactor");
+        assert_eq!(dst.model, "anthropic/claude-sonnet-4");
+        assert_eq!(dst.session_goal.as_deref(), Some("Refactor JWT verifier"));
+        assert_eq!(dst.messages.len(), 2);
+        assert_eq!(dst.messages[1].content, "Checked auth.rs.");
+
+        assert!(dst.import_session_json("{invalid json").is_err());
+        assert_eq!(dst.messages.len(), 2);
+    }
+
+    #[test]
+    fn test_navigate_user_prompt_previous_and_next() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut state = ChatState::new(&app);
+        assert_eq!(state.navigate_user_prompt(true), None);
+
+        state.messages.push(mk_msg("user", "p0", "Agent"));
+        state.messages.push(mk_msg("assistant", "a0", "Agent"));
+        state.messages.push(mk_msg("user", "p1", "Agent"));
+        state.messages.push(mk_msg("assistant", "a1", "Agent"));
+        state.messages.push(mk_msg("user", "p2", "Agent"));
+
+        assert_eq!(state.navigate_user_prompt(true), Some(4));
+        assert_eq!(state.navigate_user_prompt(true), Some(2));
+        assert_eq!(state.navigate_user_prompt(true), Some(0));
+        assert_eq!(state.navigate_user_prompt(true), Some(0));
+        assert_eq!(state.navigate_user_prompt(false), Some(2));
+        assert_eq!(state.navigate_user_prompt(false), Some(4));
+        assert_eq!(state.scroll_to_msg_idx, Some(4));
+    }
+
+    #[test]
+    fn test_find_in_chat_matching_case_and_navigation() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut state = ChatState::new(&app);
+        state
+            .messages
+            .push(mk_msg("user", "Fix Token bug", "Agent"));
+        state
+            .messages
+            .push(mk_msg("assistant", "Checked token logic.", "Agent"));
+        state.messages.push(mk_msg("user", "Thanks", "Agent"));
+
+        state.find_query = "Token".to_string();
+        state.find_case_sensitive = false;
+        assert_eq!(state.find_matching_message_indices(), vec![0, 1]);
+
+        state.find_case_sensitive = true;
+        assert_eq!(state.find_matching_message_indices(), vec![0]);
+
+        state.find_case_sensitive = false;
+        assert_eq!(state.step_find_match(false), Some(0));
+        assert_eq!(state.step_find_match(false), Some(1));
+        assert_eq!(state.step_find_match(true), Some(0));
+        assert_eq!(state.scroll_to_msg_idx, Some(0));
+    }
+
+    #[test]
+    fn test_prepare_implement_plan_switches_mode_and_builds_prompt() {
+        let store = dardcor_router::RouterStore::new_in_memory();
+        let app = dardcor_router::AppState::new(store);
+        let mut state = ChatState::new(&app);
+        state.mode = ChatMode::Plan;
+        let prompt = state.prepare_implement_plan();
+        assert_eq!(state.mode, ChatMode::Agent);
+        assert!(prompt.contains("Implement the approved plan"));
+    }
+
+    #[test]
     fn enforces_approval_policy_and_waiting_flow() {
-        assert!(!tool_requires_approval(PermissionMode::Default, "read_file", false));
-        assert!(tool_requires_approval(PermissionMode::Default, "edit_file", false));
-        assert!(tool_requires_approval(PermissionMode::Default, "run_command", false));
-        assert!(!tool_requires_approval(PermissionMode::AutoApproveEdits, "edit_file", false));
-        assert!(!tool_requires_approval(PermissionMode::AutoApproveEdits, "write_file", false));
-        assert!(tool_requires_approval(PermissionMode::AutoApproveEdits, "run_command", false));
-        assert!(tool_requires_approval(PermissionMode::AutoApproveEdits, "delete_file", false));
-        assert!(!tool_requires_approval(PermissionMode::FullAuto, "run_command", false));
-        assert!(!tool_requires_approval(PermissionMode::Default, "edit_file", true));
+        assert!(!tool_requires_approval(
+            PermissionMode::Default,
+            "read_file",
+            false
+        ));
+        assert!(tool_requires_approval(
+            PermissionMode::Default,
+            "edit_file",
+            false
+        ));
+        assert!(tool_requires_approval(
+            PermissionMode::Default,
+            "run_command",
+            false
+        ));
+        assert!(!tool_requires_approval(
+            PermissionMode::AutoApproveEdits,
+            "edit_file",
+            false
+        ));
+        assert!(!tool_requires_approval(
+            PermissionMode::AutoApproveEdits,
+            "write_file",
+            false
+        ));
+        assert!(tool_requires_approval(
+            PermissionMode::AutoApproveEdits,
+            "run_command",
+            false
+        ));
+        assert!(tool_requires_approval(
+            PermissionMode::AutoApproveEdits,
+            "delete_file",
+            false
+        ));
+        assert!(!tool_requires_approval(
+            PermissionMode::FullAuto,
+            "run_command",
+            false
+        ));
+        assert!(!tool_requires_approval(
+            PermissionMode::Autopilot,
+            "run_command",
+            false
+        ));
+        assert_eq!(PermissionMode::Autopilot.label(), "Autopilot (Preview)");
+        assert!(!tool_requires_approval(
+            PermissionMode::Default,
+            "edit_file",
+            true
+        ));
+        let mut msg = ChatMessage {
+            role: "assistant".into(),
+            mode_tag: "Agent".into(),
+            content: "Updated `src/main.rs`.".into(),
+            thinking: String::new(),
+            thinking_duration_ms: None,
+            tools: Vec::new(),
+            parts: Vec::new(),
+            feedback: None,
+            handoffs: Vec::new(),
+        };
+        let f_edits = suggested_followups_for_message(&msg, 1);
+        assert!(f_edits.iter().any(|(lbl, _)| *lbl == "Run tests"));
+        msg.content = "Here is the explanation.".into();
+        let f_plain = suggested_followups_for_message(&msg, 0);
+        assert!(!f_plain.is_empty());
 
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         tx.send(ApprovalDecision::AllowAllSession).unwrap();
-        assert_eq!(wait_for_approval(&rx, &cancel), ApprovalDecision::AllowAllSession);
+        assert_eq!(
+            wait_for_approval(&rx, &cancel),
+            ApprovalDecision::AllowAllSession
+        );
 
         let (_tx2, rx2) = mpsc::channel();
         let cancel2 = Arc::new(AtomicBool::new(true));
@@ -14169,8 +15653,14 @@ mod tests {
         let plan_tools = workspace_tool_definitions_for_mode(ChatMode::Plan);
         let agent_tools = workspace_tool_definitions_for_mode(ChatMode::Agent);
 
-        assert_eq!(ask_tools.as_array().unwrap().len(), READ_ONLY_TOOL_NAMES.len());
-        assert_eq!(plan_tools.as_array().unwrap().len(), READ_ONLY_TOOL_NAMES.len());
+        assert_eq!(
+            ask_tools.as_array().unwrap().len(),
+            READ_ONLY_TOOL_NAMES.len()
+        );
+        assert_eq!(
+            plan_tools.as_array().unwrap().len(),
+            READ_ONLY_TOOL_NAMES.len()
+        );
         assert!(agent_tools.as_array().unwrap().len() >= 34);
 
         assert!(ChatMode::Ask.is_tool_allowed("read_file"));
@@ -14257,12 +15747,8 @@ mod tests {
             c_clone.store(true, Ordering::Relaxed);
         });
         let start_c = Instant::now();
-        let c_res = run_shell_command_cancellable(
-            sleep_cmd,
-            dir.path(),
-            Duration::from_secs(10),
-            &cancel2,
-        );
+        let c_res =
+            run_shell_command_cancellable(sleep_cmd, dir.path(), Duration::from_secs(10), &cancel2);
         assert!(c_res.is_err());
         assert!(c_res.unwrap_err().contains("cancelled"));
         assert!(start_c.elapsed() < Duration::from_secs(6));
@@ -14545,7 +16031,11 @@ mod tests {
             "search_symbols",
             &json!({"query": "Quantum"}),
         );
-        assert!(ok_sym && sym_out.contains("QuantumRouter") && sym_out.contains("dispatch_quantum_packet"));
+        assert!(
+            ok_sym
+                && sym_out.contains("QuantumRouter")
+                && sym_out.contains("dispatch_quantum_packet")
+        );
 
         let (ok_glob, glob_out, _) = execute_workspace_tool(
             &mut rt,
@@ -14553,7 +16043,9 @@ mod tests {
             "find_files",
             &json!({"query": "src/**/*.{rs,toml}"}),
         );
-        assert!(ok_glob && glob_out.contains("src/engine.rs") && glob_out.contains("src/config.toml"));
+        assert!(
+            ok_glob && glob_out.contains("src/engine.rs") && glob_out.contains("src/config.toml")
+        );
 
         let (ok_diag_ok, diag_ok_out, _) = execute_workspace_tool(
             &mut rt,
@@ -14656,7 +16148,10 @@ mod tests {
         assert_eq!(format_relative_time(0, 100_000), "Just now");
         assert_eq!(format_relative_time(100_000, 100_000 + 180_000), "3m ago");
         assert_eq!(format_relative_time(100_000, 100_000 + 7_200_000), "2h ago");
-        assert_eq!(format_relative_time(100_000, 100_000 + 90_000_000), "Yesterday");
+        assert_eq!(
+            format_relative_time(100_000, 100_000 + 90_000_000),
+            "Yesterday"
+        );
     }
 
     #[test]
@@ -14697,7 +16192,9 @@ mod tests {
             risk: ToolRiskBadge::Medium,
             responder: tx,
         });
-        state.messages.push(mk_msg("user", "Plan the refactor", "Plan"));
+        state
+            .messages
+            .push(mk_msg("user", "Plan the refactor", "Plan"));
         state.messages.push(ChatMessage {
             role: "assistant".into(),
             content: "## Plan\n- Update `demo.rs` with **clean** *italic* ~~old~~ [link](demo.rs).\n| A | B |\n|---|---|\n| 1 | 2 |\n```rust\nfn main() {}\n```\n```bash\ncargo test\n```".into(),
@@ -14732,10 +16229,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::configure_fonts(&ctx);
         let dark_pal = ThemePalette::dardcor_default();
-        let light_theme = dardcor_extensions::THEMES
-            .iter()
-            .find(|t| !t.dark)
-            .unwrap();
+        let light_theme = dardcor_extensions::THEMES.iter().find(|t| !t.dark).unwrap();
         let light_pal = ThemePalette::from_theme(light_theme);
 
         for pal in [dark_pal, light_pal] {
@@ -14769,12 +16263,24 @@ mod tests {
         std::fs::write(&src, "fn x() {}").unwrap();
         let cached = vec![src];
         assert!(is_composer_popup_active("/fix", &cached, dir.path()));
-        assert!(!is_composer_popup_active("/unknowncmd", &cached, dir.path()));
+        assert!(!is_composer_popup_active(
+            "/unknowncmd",
+            &cached,
+            dir.path()
+        ));
         assert!(is_composer_popup_active("@", &cached, dir.path()));
         assert!(is_composer_popup_active("@git", &cached, dir.path()));
         assert!(is_composer_popup_active("@src_demo", &cached, dir.path()));
-        assert!(!is_composer_popup_active("user@example.com", &cached, dir.path()));
-        assert!(!is_composer_popup_active("halo @nonexistent_xyz", &cached, dir.path()));
+        assert!(!is_composer_popup_active(
+            "user@example.com",
+            &cached,
+            dir.path()
+        ));
+        assert!(!is_composer_popup_active(
+            "halo @nonexistent_xyz",
+            &cached,
+            dir.path()
+        ));
     }
 
     #[test]
@@ -14802,10 +16308,8 @@ mod tests {
     fn parse_sse_line_and_http_error_extract_details() {
         let parsed = parse_sse_line(r#"data: {"error":{"message":"FreeUsageLimitError"}}"#);
         assert_eq!(parsed.error.as_deref(), Some("FreeUsageLimitError"));
-        let msg = format_http_status_error(
-            429,
-            r#"{"error":{"message":"Free usage limit reached"}}"#,
-        );
+        let msg =
+            format_http_status_error(429, r#"{"error":{"message":"Free usage limit reached"}}"#);
         assert_eq!(msg, "HTTP 429: Free usage limit reached");
     }
 
@@ -14909,7 +16413,11 @@ mod tests {
     #[test]
     fn test_skill_tool_execution_and_ignore_safety() {
         let dir = tempfile::tempdir().unwrap();
-        let skill_dir = dir.path().join(".dardcor").join("skills").join("demo-skill");
+        let skill_dir = dir
+            .path()
+            .join(".dardcor")
+            .join("skills")
+            .join("demo-skill");
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
             skill_dir.join("SKILL.md"),
@@ -14962,7 +16470,10 @@ mod tests {
             &json!({ "path": "bin.dat", "content": "abc\0def" }),
         );
         assert!(!ok_bin);
-        assert!(out_bin.to_ascii_lowercase().contains("null") || out_bin.to_ascii_lowercase().contains("binary"));
+        assert!(
+            out_bin.to_ascii_lowercase().contains("null")
+                || out_bin.to_ascii_lowercase().contains("binary")
+        );
     }
 
     #[test]
@@ -14987,8 +16498,10 @@ mod tests {
                 "capabilities": { "vision": true, "tools": false, "reasoning": true }
             }]
         }));
-        let caps_cached =
-            infer_model_capabilities("custom/model-x", chat.model_info_cache.get("custom/model-x"));
+        let caps_cached = infer_model_capabilities(
+            "custom/model-x",
+            chat.model_info_cache.get("custom/model-x"),
+        );
         assert!(caps_cached.vision);
         assert!(!caps_cached.tools);
         assert!(caps_cached.reasoning);
@@ -15115,7 +16628,8 @@ mod tests {
         assert_eq!(usage.completion_tokens, 45);
         assert_eq!(usage.total_tokens, 165);
 
-        let title = generate_semantic_title("please help me fix the authentication bug in login.rs!");
+        let title =
+            generate_semantic_title("please help me fix the authentication bug in login.rs!");
         assert!(!title.is_empty());
         assert_ne!(title, title.to_ascii_uppercase());
         assert!(title.contains("Authentication") || title.contains("authentication"));
@@ -15125,7 +16639,11 @@ mod tests {
         let mut chat = ChatState::new(&router);
         let dir = tempfile::tempdir().unwrap();
         let attached = dir.path().join("extra.rs");
-        std::fs::write(&attached, "pub fn hello_world() { println!(\"hi\"); }\n".repeat(10)).unwrap();
+        std::fs::write(
+            &attached,
+            "pub fn hello_world() { println!(\"hi\"); }\n".repeat(10),
+        )
+        .unwrap();
         let base_tokens = chat.estimated_context_tokens(0);
         chat.attached_files.push(attached);
         chat.attached_images.push(dir.path().join("img.png"));
@@ -15136,7 +16654,8 @@ mod tests {
             tools: vec![ToolRunCard {
                 name: "read_file".to_string(),
                 args_preview: "a.rs".to_string(),
-                args_full: r#"{"path":"a.rs","extra":"long payload here for token count"}"#.to_string(),
+                args_full: r#"{"path":"a.rs","extra":"long payload here for token count"}"#
+                    .to_string(),
                 finished: true,
                 ok: true,
                 summary: "ok".to_string(),
@@ -15168,9 +16687,166 @@ mod tests {
         );
         assert!(!chat.messages.last().unwrap().content.contains("[Error:"));
 
-        let spans = parse_markdown_inline_spans("This is __bold__ and _italic_ and snake_case_name");
+        let spans =
+            parse_markdown_inline_spans("This is __bold__ and _italic_ and snake_case_name");
         assert!(spans.contains(&MdSpan::Bold("bold".to_string())));
         assert!(spans.contains(&MdSpan::Italic("italic".to_string())));
-        assert!(spans.iter().any(|s| matches!(s, MdSpan::Text(t) if t.contains("snake_case_name"))));
+        assert!(spans
+            .iter()
+            .any(|s| matches!(s, MdSpan::Text(t) if t.contains("snake_case_name"))));
+    }
+
+    #[test]
+    fn test_tool_card_output_formatting_and_history_pin_clear() {
+        let tool = ToolRunCard {
+            name: "read_file".to_string(),
+            args_preview: "src/lib.rs".to_string(),
+            args_full: r#"{"path":"src/lib.rs"}"#.to_string(),
+            finished: true,
+            ok: true,
+            summary: "fn main() {}".to_string(),
+            started_at_ms: 0,
+            elapsed_ms: Some(12),
+            file_path: Some("src/lib.rs".to_string()),
+            added_lines: 0,
+            removed_lines: 0,
+        };
+        let formatted = format_tool_card_output(&tool);
+        assert!(formatted.contains("read_file"));
+        assert!(formatted.contains("src/lib.rs"));
+        assert!(formatted.contains("fn main() {}"));
+
+        let router = AppState::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = ChatState::new(&router);
+        chat.set_sessions_dir_override(Some(dir.path().to_path_buf()));
+        chat.history_sessions.clear();
+
+        chat.messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: "first session".to_string(),
+            tools: Vec::new(),
+            thinking: String::new(),
+            thinking_duration_ms: None,
+            parts: Vec::new(),
+            mode_tag: "Agent".to_string(),
+            handoffs: Vec::new(),
+            feedback: None,
+        });
+        chat.thread_title = "First".to_string();
+        chat.new_thread();
+
+        chat.messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: "second session".to_string(),
+            tools: Vec::new(),
+            thinking: String::new(),
+            thinking_duration_ms: None,
+            parts: Vec::new(),
+            mode_tag: "Agent".to_string(),
+            handoffs: Vec::new(),
+            feedback: None,
+        });
+        chat.thread_title = "Second".to_string();
+        chat.new_thread();
+
+        assert_eq!(chat.history_sessions.len(), 2);
+        assert!(!chat.history_sessions[0].pinned);
+        assert!(chat.toggle_pin_history_session(0));
+        assert!(chat.history_sessions[0].pinned);
+
+        let loaded = load_sessions_from_dir(dir.path());
+        let first_loaded = loaded.iter().find(|s| s.title == "First").unwrap();
+        assert!(first_loaded.pinned);
+
+        let cleared_unpinned = chat.clear_history_sessions(true);
+        assert_eq!(cleared_unpinned, 1);
+        assert_eq!(chat.history_sessions.len(), 1);
+        assert_eq!(chat.history_sessions[0].title, "First");
+
+        let cleared_all = chat.clear_history_sessions(false);
+        assert_eq!(cleared_all, 1);
+        assert!(chat.history_sessions.is_empty());
+    }
+
+    #[test]
+    fn test_chat_artifacts_extraction_and_active_thread_rename() {
+        let router = AppState::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = ChatState::new(&router);
+        chat.set_sessions_dir_override(Some(dir.path().to_path_buf()));
+        chat.history_sessions.clear();
+
+        chat.attached_images.push(dir.path().join("screen.png"));
+        chat.messages.push(ChatMessage {
+            role: "assistant".to_string(),
+            content: "Started dev server at http://localhost:5173/dashboard\nImplemented step 1."
+                .to_string(),
+            tools: vec![ToolRunCard {
+                name: "write_file".to_string(),
+                args_preview: "src/app.rs".to_string(),
+                args_full: r#"{"path":"src/app.rs"}"#.to_string(),
+                finished: true,
+                ok: true,
+                summary: "ok".to_string(),
+                started_at_ms: 0,
+                elapsed_ms: Some(10),
+                file_path: Some("src/app.rs".to_string()),
+                added_lines: 12,
+                removed_lines: 0,
+            }],
+            thinking: String::new(),
+            thinking_duration_ms: None,
+            parts: Vec::new(),
+            mode_tag: "Plan".to_string(),
+            handoffs: Vec::new(),
+            feedback: None,
+        });
+
+        let artifacts = chat.collect_session_artifacts();
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == ChatArtifactKind::Screenshot));
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == ChatArtifactKind::DevServer
+                && a.uri_or_path.contains("localhost:5173")));
+        assert!(artifacts.iter().any(|a| a.kind == ChatArtifactKind::Plan));
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == ChatArtifactKind::File && a.uri_or_path == "src/app.rs"));
+
+        assert!(!chat.rename_active_thread("   "));
+        assert!(chat.rename_active_thread("Auth & Router Sprint"));
+        assert_eq!(chat.thread_title, "Auth & Router Sprint");
+    }
+
+    #[test]
+    fn session_artifacts_use_workspace_relative_paths_for_edited_files() {
+        let router = AppState::in_memory();
+        let mut chat = ChatState::new(&router);
+        chat.edited_files.push(FileCheckpointEntry {
+            abs_path: PathBuf::from("C:/workspace/src/lib.rs"),
+            rel_path: "src/lib.rs".to_string(),
+            existed_before: true,
+            original_content: Some("before".to_string()),
+            current_content: Some("after".to_string()),
+            added_lines: 1,
+            removed_lines: 1,
+        });
+
+        let artifacts = chat.collect_session_artifacts();
+        assert!(artifacts.iter().any(|artifact| {
+            artifact.kind == ChatArtifactKind::File && artifact.uri_or_path == "src/lib.rs"
+        }));
+    }
+
+    #[test]
+    fn expands_doc_slash_command() {
+        let router = AppState::in_memory();
+        let mut chat = ChatState::new(&router);
+        assert!(BUILTIN_SLASH_COMMANDS.iter().any(|(cmd, _)| *cmd == "/doc"));
+        let expanded = chat.expand_slash_submission("/doc fn helper()");
+        assert!(expanded.contains("documentation comments") && expanded.contains("fn helper()"));
     }
 }

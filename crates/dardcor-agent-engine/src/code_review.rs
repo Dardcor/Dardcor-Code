@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -70,8 +70,14 @@ impl CodeReviewEngine {
                 }
 
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                let old_p = parts.get(2).unwrap_or(&"a/unknown").trim_start_matches("a/");
-                let new_p = parts.get(3).unwrap_or(&"b/unknown").trim_start_matches("b/");
+                let old_p = parts
+                    .get(2)
+                    .unwrap_or(&"a/unknown")
+                    .trim_start_matches("a/");
+                let new_p = parts
+                    .get(3)
+                    .unwrap_or(&"b/unknown")
+                    .trim_start_matches("b/");
 
                 current_file = Some(FileDiff {
                     old_path: old_p.to_string(),
@@ -220,14 +226,25 @@ impl CodeReviewEngine {
             }
         }
 
-        let passed = !findings.iter().any(|f| f.severity == ReviewSeverity::Critical);
+        let passed = !findings
+            .iter()
+            .any(|f| f.severity == ReviewSeverity::Critical);
         let summary = format!(
             "Analyzed {} files, found {} issues ({} critical, {} warning, {} info). Result: {}",
             diffs.len(),
             findings.len(),
-            findings.iter().filter(|f| f.severity == ReviewSeverity::Critical).count(),
-            findings.iter().filter(|f| f.severity == ReviewSeverity::Warning).count(),
-            findings.iter().filter(|f| f.severity == ReviewSeverity::Info).count(),
+            findings
+                .iter()
+                .filter(|f| f.severity == ReviewSeverity::Critical)
+                .count(),
+            findings
+                .iter()
+                .filter(|f| f.severity == ReviewSeverity::Warning)
+                .count(),
+            findings
+                .iter()
+                .filter(|f| f.severity == ReviewSeverity::Info)
+                .count(),
             if passed { "PASSED" } else { "FAILED" }
         );
 

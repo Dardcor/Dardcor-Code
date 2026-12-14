@@ -3,7 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 use dardcor_extensions::Theme;
-use eframe::egui::{self, text::LayoutJob, Color32, FontId, Margin, Rounding, Stroke, Style, TextFormat, Visuals};
+use eframe::egui::{
+    self, text::LayoutJob, Color32, FontId, Margin, Rounding, Stroke, Style, TextFormat, Visuals,
+};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -63,9 +65,11 @@ pub fn parse_hex_color(hex: &str, fallback: Color32) -> Color32 {
     };
     match bytes.len() {
         3 => {
-            if let (Some(r), Some(g), Some(b)) =
-                (hex_nibble(bytes[0]), hex_nibble(bytes[1]), hex_nibble(bytes[2]))
-            {
+            if let (Some(r), Some(g), Some(b)) = (
+                hex_nibble(bytes[0]),
+                hex_nibble(bytes[1]),
+                hex_nibble(bytes[2]),
+            ) {
                 return Color32::from_rgb(r, g, b);
             }
         }
@@ -191,11 +195,7 @@ impl ThemePalette {
         let dark = theme.dark;
         let is_dardcor_default = theme.name == "Dardcor Code Default";
         let is_dardcor_family = is_dardcor_default || theme.name.contains("Dardcor");
-        let fb_bg = if dark {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        };
+        let fb_bg = if dark { Color32::BLACK } else { Color32::WHITE };
         let fb_fg = if dark {
             Color32::from_rgb(204, 204, 204)
         } else {
@@ -306,12 +306,10 @@ impl ThemePalette {
         let statusbar_remote_bg = parse_hex_color(theme.statusbar_remote, opaque_color(accent));
         let statusbar_debug_bg =
             parse_hex_color(theme.statusbar_debug, Color32::from_rgb(204, 102, 51));
-        let status_bar_fg =
-            parse_hex_color(theme.statusbar_fg, parse_hex_color(theme.text, fb_fg));
+        let status_bar_fg = parse_hex_color(theme.statusbar_fg, parse_hex_color(theme.text, fb_fg));
         let tab_inactive = parse_hex_color(theme.tab_inactive, sidebar);
         let focus_border = parse_hex_color(theme.focus_border, opaque_color(accent));
-        let editor_cursor =
-            parse_hex_color(theme.cursor, parse_hex_color(theme.editor_fg, fb_fg));
+        let editor_cursor = parse_hex_color(theme.cursor, parse_hex_color(theme.editor_fg, fb_fg));
         let terminal_ansi = terminal_ansi_for_theme(theme.name, dark);
         let popup_bg = if is_dardcor_default {
             Color32::BLACK
@@ -574,9 +572,10 @@ pub fn configure_fonts(ctx: &egui::Context) {
         "codicon".into(),
         egui::FontData::from_static(include_bytes!("../assets/codicon.ttf")),
     );
-    fonts
-        .families
-        .insert(egui::FontFamily::Name("codicon".into()), vec!["codicon".into()]);
+    fonts.families.insert(
+        egui::FontFamily::Name("codicon".into()),
+        vec!["codicon".into()],
+    );
 
     #[cfg(target_os = "windows")]
     {
@@ -968,8 +967,8 @@ fn detect_lang(ext: &str) -> SyntaxLang {
         "toml" => SyntaxLang::Toml,
         "py" | "pyi" | "pyw" | "python" => SyntaxLang::Python,
         "go" | "golang" => SyntaxLang::Go,
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c++" | "cuda-cpp"
-        | "cu" | "cuh" => SyntaxLang::Cpp,
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c++" | "cuda-cpp" | "cu"
+        | "cuh" => SyntaxLang::Cpp,
         "java" => SyntaxLang::Java,
         "cs" | "csx" | "csharp" | "c#" => SyntaxLang::CSharp,
         "html" | "htm" | "xml" | "svg" | "xhtml" | "xaml" | "csproj" | "plist" => {
@@ -1116,7 +1115,10 @@ fn scan_quoted(line: &str, start: usize, quote: u8) -> usize {
 
 fn scan_number(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
-    if bytes[i] == b'0' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+    if bytes[i] == b'0'
+        && i + 1 < bytes.len()
+        && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+    {
         i += 2;
         while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
             i += 1;
@@ -1145,30 +1147,110 @@ fn scan_number(bytes: &[u8], start: usize) -> usize {
     i
 }
 
-fn classify_word(lang: SyntaxLang, word: &str, followed_by_paren: bool, followed_by_bang: bool, c: &SyntaxColors) -> Color32 {
+fn classify_word(
+    lang: SyntaxLang,
+    word: &str,
+    followed_by_paren: bool,
+    followed_by_bang: bool,
+    c: &SyntaxColors,
+) -> Color32 {
     if lang == SyntaxLang::Sql {
         let up = word.to_ascii_uppercase();
         if matches!(
             up.as_str(),
-            "SELECT" | "FROM" | "WHERE" | "INSERT" | "INTO" | "VALUES" | "UPDATE" | "SET"
-                | "DELETE" | "CREATE" | "TABLE" | "INDEX" | "VIEW" | "ALTER" | "DROP" | "JOIN"
-                | "LEFT" | "RIGHT" | "INNER" | "OUTER" | "FULL" | "CROSS" | "ON" | "GROUP"
-                | "ORDER" | "BY" | "HAVING" | "LIMIT" | "OFFSET" | "AS" | "AND" | "OR" | "NOT"
-                | "NULL" | "IS" | "IN" | "EXISTS" | "PRIMARY" | "KEY" | "FOREIGN" | "REFERENCES"
-                | "DISTINCT" | "UNION" | "ALL" | "BEGIN" | "COMMIT" | "ROLLBACK" | "DEFAULT"
-                | "CONSTRAINT" | "UNIQUE" | "CHECK" | "TRIGGER" | "FUNCTION" | "RETURNS"
-                | "DECLARE" | "GRANT" | "REVOKE" | "POLICY" | "USING" | "TRUE" | "FALSE"
+            "SELECT"
+                | "FROM"
+                | "WHERE"
+                | "INSERT"
+                | "INTO"
+                | "VALUES"
+                | "UPDATE"
+                | "SET"
+                | "DELETE"
+                | "CREATE"
+                | "TABLE"
+                | "INDEX"
+                | "VIEW"
+                | "ALTER"
+                | "DROP"
+                | "JOIN"
+                | "LEFT"
+                | "RIGHT"
+                | "INNER"
+                | "OUTER"
+                | "FULL"
+                | "CROSS"
+                | "ON"
+                | "GROUP"
+                | "ORDER"
+                | "BY"
+                | "HAVING"
+                | "LIMIT"
+                | "OFFSET"
+                | "AS"
+                | "AND"
+                | "OR"
+                | "NOT"
+                | "NULL"
+                | "IS"
+                | "IN"
+                | "EXISTS"
+                | "PRIMARY"
+                | "KEY"
+                | "FOREIGN"
+                | "REFERENCES"
+                | "DISTINCT"
+                | "UNION"
+                | "ALL"
+                | "BEGIN"
+                | "COMMIT"
+                | "ROLLBACK"
+                | "DEFAULT"
+                | "CONSTRAINT"
+                | "UNIQUE"
+                | "CHECK"
+                | "TRIGGER"
+                | "FUNCTION"
+                | "RETURNS"
+                | "DECLARE"
+                | "GRANT"
+                | "REVOKE"
+                | "POLICY"
+                | "USING"
+                | "TRUE"
+                | "FALSE"
         ) {
             return c.keyword;
         }
-        if matches!(up.as_str(), "CASE" | "WHEN" | "THEN" | "ELSE" | "END" | "IF" | "RETURN") {
+        if matches!(
+            up.as_str(),
+            "CASE" | "WHEN" | "THEN" | "ELSE" | "END" | "IF" | "RETURN"
+        ) {
             return c.control;
         }
         if matches!(
             up.as_str(),
-            "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TEXT" | "VARCHAR" | "CHAR" | "BOOLEAN"
-                | "BOOL" | "TIMESTAMP" | "TIMESTAMPTZ" | "DATE" | "UUID" | "JSON" | "JSONB"
-                | "FLOAT" | "DOUBLE" | "NUMERIC" | "DECIMAL" | "BYTEA" | "SERIAL"
+            "INT"
+                | "INTEGER"
+                | "BIGINT"
+                | "SMALLINT"
+                | "TEXT"
+                | "VARCHAR"
+                | "CHAR"
+                | "BOOLEAN"
+                | "BOOL"
+                | "TIMESTAMP"
+                | "TIMESTAMPTZ"
+                | "DATE"
+                | "UUID"
+                | "JSON"
+                | "JSONB"
+                | "FLOAT"
+                | "DOUBLE"
+                | "NUMERIC"
+                | "DECIMAL"
+                | "BYTEA"
+                | "SERIAL"
         ) {
             return c.type_name;
         }
@@ -1181,37 +1263,137 @@ fn classify_word(lang: SyntaxLang, word: &str, followed_by_paren: bool, followed
     let is_control = match lang {
         SyntaxLang::Rust => matches!(
             word,
-            "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue"
-                | "return" | "await" | "as" | "yield" | "try"
+            "if" | "else"
+                | "match"
+                | "for"
+                | "in"
+                | "while"
+                | "loop"
+                | "break"
+                | "continue"
+                | "return"
+                | "await"
+                | "as"
+                | "yield"
+                | "try"
         ),
         SyntaxLang::TypeScript => matches!(
             word,
-            "if" | "else" | "switch" | "case" | "default" | "for" | "of" | "in" | "while" | "do"
-                | "break" | "continue" | "return" | "try" | "catch" | "finally" | "throw"
-                | "await" | "yield" | "import" | "export" | "from" | "as"
+            "if" | "else"
+                | "switch"
+                | "case"
+                | "default"
+                | "for"
+                | "of"
+                | "in"
+                | "while"
+                | "do"
+                | "break"
+                | "continue"
+                | "return"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
+                | "await"
+                | "yield"
+                | "import"
+                | "export"
+                | "from"
+                | "as"
         ),
         SyntaxLang::Python => matches!(
             word,
-            "if" | "elif" | "else" | "for" | "in" | "while" | "try" | "except" | "finally"
-                | "raise" | "return" | "yield" | "with" | "as" | "import" | "from" | "pass"
-                | "break" | "continue" | "await" | "match" | "case" | "assert"
+            "if" | "elif"
+                | "else"
+                | "for"
+                | "in"
+                | "while"
+                | "try"
+                | "except"
+                | "finally"
+                | "raise"
+                | "return"
+                | "yield"
+                | "with"
+                | "as"
+                | "import"
+                | "from"
+                | "pass"
+                | "break"
+                | "continue"
+                | "await"
+                | "match"
+                | "case"
+                | "assert"
         ),
         SyntaxLang::Go => matches!(
             word,
-            "if" | "else" | "for" | "range" | "switch" | "case" | "default" | "select" | "go"
-                | "defer" | "return" | "break" | "continue" | "goto" | "fallthrough" | "import"
+            "if" | "else"
+                | "for"
+                | "range"
+                | "switch"
+                | "case"
+                | "default"
+                | "select"
+                | "go"
+                | "defer"
+                | "return"
+                | "break"
+                | "continue"
+                | "goto"
+                | "fallthrough"
+                | "import"
         ),
         SyntaxLang::Cpp | SyntaxLang::Java | SyntaxLang::CSharp => matches!(
             word,
-            "if" | "else" | "for" | "foreach" | "while" | "do" | "switch" | "case" | "default"
-                | "return" | "break" | "continue" | "goto" | "try" | "catch" | "finally"
-                | "throw" | "yield" | "await" | "using" | "import" | "new" | "delete"
+            "if" | "else"
+                | "for"
+                | "foreach"
+                | "while"
+                | "do"
+                | "switch"
+                | "case"
+                | "default"
+                | "return"
+                | "break"
+                | "continue"
+                | "goto"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
+                | "yield"
+                | "await"
+                | "using"
+                | "import"
+                | "new"
+                | "delete"
         ),
         SyntaxLang::Shell => matches!(
             word,
-            "if" | "then" | "else" | "elif" | "fi" | "for" | "do" | "done" | "while" | "until"
-                | "case" | "esac" | "in" | "return" | "exit" | "break" | "continue" | "foreach"
-                | "switch" | "try" | "catch" | "finally" | "throw"
+            "if" | "then"
+                | "else"
+                | "elif"
+                | "fi"
+                | "for"
+                | "do"
+                | "done"
+                | "while"
+                | "until"
+                | "case"
+                | "esac"
+                | "in"
+                | "return"
+                | "exit"
+                | "break"
+                | "continue"
+                | "foreach"
+                | "switch"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
         ),
         SyntaxLang::Batch => {
             let up = word.to_ascii_uppercase();
@@ -1229,65 +1411,251 @@ fn classify_word(lang: SyntaxLang, word: &str, followed_by_paren: bool, followed
     let is_keyword = match lang {
         SyntaxLang::Rust => matches!(
             word,
-            "fn" | "let" | "mut" | "pub" | "struct" | "enum" | "trait" | "impl" | "type"
-                | "const" | "static" | "mod" | "use" | "crate" | "self" | "Self" | "super"
-                | "where" | "async" | "unsafe" | "extern" | "ref" | "move" | "dyn" | "true"
-                | "false" | "union"
+            "fn" | "let"
+                | "mut"
+                | "pub"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "type"
+                | "const"
+                | "static"
+                | "mod"
+                | "use"
+                | "crate"
+                | "self"
+                | "Self"
+                | "super"
+                | "where"
+                | "async"
+                | "unsafe"
+                | "extern"
+                | "ref"
+                | "move"
+                | "dyn"
+                | "true"
+                | "false"
+                | "union"
         ),
         SyntaxLang::TypeScript => matches!(
             word,
-            "const" | "let" | "var" | "function" | "class" | "interface" | "type" | "enum"
-                | "namespace" | "extends" | "implements" | "new" | "this" | "super" | "async"
-                | "typeof" | "keyof" | "readonly" | "public" | "private" | "protected" | "static"
-                | "abstract" | "declare" | "true" | "false" | "null" | "undefined" | "void"
-                | "delete" | "instanceof" | "get" | "set" | "satisfies"
+            "const"
+                | "let"
+                | "var"
+                | "function"
+                | "class"
+                | "interface"
+                | "type"
+                | "enum"
+                | "namespace"
+                | "extends"
+                | "implements"
+                | "new"
+                | "this"
+                | "super"
+                | "async"
+                | "typeof"
+                | "keyof"
+                | "readonly"
+                | "public"
+                | "private"
+                | "protected"
+                | "static"
+                | "abstract"
+                | "declare"
+                | "true"
+                | "false"
+                | "null"
+                | "undefined"
+                | "void"
+                | "delete"
+                | "instanceof"
+                | "get"
+                | "set"
+                | "satisfies"
         ),
         SyntaxLang::Python => matches!(
             word,
-            "def" | "class" | "lambda" | "async" | "None" | "True" | "False" | "and" | "or"
-                | "not" | "is" | "global" | "nonlocal" | "del" | "self" | "cls"
+            "def"
+                | "class"
+                | "lambda"
+                | "async"
+                | "None"
+                | "True"
+                | "False"
+                | "and"
+                | "or"
+                | "not"
+                | "is"
+                | "global"
+                | "nonlocal"
+                | "del"
+                | "self"
+                | "cls"
         ),
         SyntaxLang::Go => matches!(
             word,
-            "func" | "var" | "const" | "type" | "struct" | "interface" | "map" | "chan"
-                | "package" | "true" | "false" | "nil" | "iota"
+            "func"
+                | "var"
+                | "const"
+                | "type"
+                | "struct"
+                | "interface"
+                | "map"
+                | "chan"
+                | "package"
+                | "true"
+                | "false"
+                | "nil"
+                | "iota"
         ),
         SyntaxLang::Cpp => matches!(
             word,
-            "auto" | "const" | "constexpr" | "consteval" | "static" | "extern" | "struct"
-                | "class" | "enum" | "union" | "template" | "typename" | "namespace" | "virtual"
-                | "override" | "final" | "public" | "private" | "protected" | "inline"
-                | "explicit" | "friend" | "operator" | "sizeof" | "alignof" | "decltype"
-                | "noexcept" | "mutable" | "volatile" | "typedef" | "this" | "true" | "false"
-                | "nullptr" | "NULL"
+            "auto"
+                | "const"
+                | "constexpr"
+                | "consteval"
+                | "static"
+                | "extern"
+                | "struct"
+                | "class"
+                | "enum"
+                | "union"
+                | "template"
+                | "typename"
+                | "namespace"
+                | "virtual"
+                | "override"
+                | "final"
+                | "public"
+                | "private"
+                | "protected"
+                | "inline"
+                | "explicit"
+                | "friend"
+                | "operator"
+                | "sizeof"
+                | "alignof"
+                | "decltype"
+                | "noexcept"
+                | "mutable"
+                | "volatile"
+                | "typedef"
+                | "this"
+                | "true"
+                | "false"
+                | "nullptr"
+                | "NULL"
         ),
         SyntaxLang::Java => matches!(
             word,
-            "class" | "interface" | "enum" | "record" | "extends" | "implements" | "package"
-                | "public" | "private" | "protected" | "static" | "final" | "abstract"
-                | "synchronized" | "volatile" | "transient" | "native" | "this" | "super"
-                | "void" | "true" | "false" | "null" | "instanceof" | "var" | "sealed"
+            "class"
+                | "interface"
+                | "enum"
+                | "record"
+                | "extends"
+                | "implements"
+                | "package"
+                | "public"
+                | "private"
+                | "protected"
+                | "static"
+                | "final"
+                | "abstract"
+                | "synchronized"
+                | "volatile"
+                | "transient"
+                | "native"
+                | "this"
+                | "super"
+                | "void"
+                | "true"
+                | "false"
+                | "null"
+                | "instanceof"
+                | "var"
+                | "sealed"
         ),
         SyntaxLang::CSharp => matches!(
             word,
-            "class" | "struct" | "interface" | "enum" | "record" | "namespace" | "public"
-                | "private" | "protected" | "internal" | "static" | "readonly" | "const"
-                | "virtual" | "override" | "abstract" | "sealed" | "partial" | "async" | "ref"
-                | "out" | "in" | "params" | "this" | "base" | "var" | "void" | "true" | "false"
-                | "null" | "is" | "as" | "typeof" | "nameof" | "sizeof" | "delegate" | "event"
+            "class"
+                | "struct"
+                | "interface"
+                | "enum"
+                | "record"
+                | "namespace"
+                | "public"
+                | "private"
+                | "protected"
+                | "internal"
+                | "static"
+                | "readonly"
+                | "const"
+                | "virtual"
+                | "override"
+                | "abstract"
+                | "sealed"
+                | "partial"
+                | "async"
+                | "ref"
+                | "out"
+                | "in"
+                | "params"
+                | "this"
+                | "base"
+                | "var"
+                | "void"
+                | "true"
+                | "false"
+                | "null"
+                | "is"
+                | "as"
+                | "typeof"
+                | "nameof"
+                | "sizeof"
+                | "delegate"
+                | "event"
         ),
         SyntaxLang::Shell => matches!(
             word,
-            "function" | "export" | "local" | "readonly" | "declare" | "set" | "unset" | "param"
-                | "begin" | "process" | "end" | "true" | "false" | "echo" | "cd" | "pwd"
+            "function"
+                | "export"
+                | "local"
+                | "readonly"
+                | "declare"
+                | "set"
+                | "unset"
+                | "param"
+                | "begin"
+                | "process"
+                | "end"
+                | "true"
+                | "false"
+                | "echo"
+                | "cd"
+                | "pwd"
                 | "source"
         ),
         SyntaxLang::Batch => {
             let up = word.to_ascii_uppercase();
             matches!(
                 up.as_str(),
-                "ECHO" | "SET" | "SETLOCAL" | "ENDLOCAL" | "OFF" | "ON" | "NOT" | "EXIST"
-                    | "DEFINED" | "CD" | "DIR" | "COPY" | "DEL" | "MKDIR" | "RMDIR"
+                "ECHO"
+                    | "SET"
+                    | "SETLOCAL"
+                    | "ENDLOCAL"
+                    | "OFF"
+                    | "ON"
+                    | "NOT"
+                    | "EXIST"
+                    | "DEFINED"
+                    | "CD"
+                    | "DIR"
+                    | "COPY"
+                    | "DEL"
+                    | "MKDIR"
+                    | "RMDIR"
             )
         }
         SyntaxLang::Json | SyntaxLang::Toml | SyntaxLang::Yaml => {
@@ -1302,39 +1670,149 @@ fn classify_word(lang: SyntaxLang, word: &str, followed_by_paren: bool, followed
     let is_builtin_type = match lang {
         SyntaxLang::Rust => matches!(
             word,
-            "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8"
-                | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" | "String" | "Vec"
-                | "Option" | "Result" | "Box" | "Arc" | "Rc" | "HashMap" | "HashSet" | "Path"
-                | "PathBuf" | "Some" | "None" | "Ok" | "Err"
+            "bool"
+                | "char"
+                | "str"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+                | "String"
+                | "Vec"
+                | "Option"
+                | "Result"
+                | "Box"
+                | "Arc"
+                | "Rc"
+                | "HashMap"
+                | "HashSet"
+                | "Path"
+                | "PathBuf"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
         ),
         SyntaxLang::TypeScript => matches!(
             word,
-            "string" | "number" | "boolean" | "bigint" | "symbol" | "object" | "any" | "unknown"
-                | "never" | "Promise" | "Array" | "Record" | "Map" | "Set" | "Partial" | "Omit"
-                | "Pick" | "Date" | "RegExp" | "Error" | "HTMLElement"
+            "string"
+                | "number"
+                | "boolean"
+                | "bigint"
+                | "symbol"
+                | "object"
+                | "any"
+                | "unknown"
+                | "never"
+                | "Promise"
+                | "Array"
+                | "Record"
+                | "Map"
+                | "Set"
+                | "Partial"
+                | "Omit"
+                | "Pick"
+                | "Date"
+                | "RegExp"
+                | "Error"
+                | "HTMLElement"
         ),
         SyntaxLang::Python => matches!(
             word,
-            "int" | "str" | "float" | "bool" | "list" | "dict" | "set" | "tuple" | "bytes"
-                | "object" | "Any" | "Optional" | "List" | "Dict" | "Tuple" | "Union"
+            "int"
+                | "str"
+                | "float"
+                | "bool"
+                | "list"
+                | "dict"
+                | "set"
+                | "tuple"
+                | "bytes"
+                | "object"
+                | "Any"
+                | "Optional"
+                | "List"
+                | "Dict"
+                | "Tuple"
+                | "Union"
         ),
         SyntaxLang::Go => matches!(
             word,
-            "int" | "int8" | "int16" | "int32" | "int64" | "uint" | "uint8" | "uint16"
-                | "uint32" | "uint64" | "uintptr" | "float32" | "float64" | "complex64"
-                | "complex128" | "string" | "bool" | "byte" | "rune" | "error" | "any"
+            "int"
+                | "int8"
+                | "int16"
+                | "int32"
+                | "int64"
+                | "uint"
+                | "uint8"
+                | "uint16"
+                | "uint32"
+                | "uint64"
+                | "uintptr"
+                | "float32"
+                | "float64"
+                | "complex64"
+                | "complex128"
+                | "string"
+                | "bool"
+                | "byte"
+                | "rune"
+                | "error"
+                | "any"
         ),
         SyntaxLang::Cpp => matches!(
             word,
-            "void" | "bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed"
-                | "unsigned" | "size_t" | "ssize_t" | "int8_t" | "int16_t" | "int32_t"
-                | "int64_t" | "uint8_t" | "uint16_t" | "uint32_t" | "uint64_t" | "string"
+            "void"
+                | "bool"
+                | "char"
+                | "short"
+                | "int"
+                | "long"
+                | "float"
+                | "double"
+                | "signed"
+                | "unsigned"
+                | "size_t"
+                | "ssize_t"
+                | "int8_t"
+                | "int16_t"
+                | "int32_t"
+                | "int64_t"
+                | "uint8_t"
+                | "uint16_t"
+                | "uint32_t"
+                | "uint64_t"
+                | "string"
                 | "vector"
         ),
         SyntaxLang::Java | SyntaxLang::CSharp => matches!(
             word,
-            "int" | "long" | "short" | "byte" | "char" | "float" | "double" | "boolean" | "bool"
-                | "decimal" | "string" | "object" | "String" | "Integer" | "List" | "Map"
+            "int"
+                | "long"
+                | "short"
+                | "byte"
+                | "char"
+                | "float"
+                | "double"
+                | "boolean"
+                | "bool"
+                | "decimal"
+                | "string"
+                | "object"
+                | "String"
+                | "Integer"
+                | "List"
+                | "Map"
                 | "Task"
         ),
         _ => false,
@@ -1350,7 +1828,9 @@ fn classify_word(lang: SyntaxLang, word: &str, followed_by_paren: bool, followed
         return c.function;
     }
     if word.len() >= 2
-        && word.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         && word.bytes().any(|b| b.is_ascii_uppercase())
     {
         return c.constant;
@@ -1433,7 +1913,10 @@ fn highlight_code_line(
     }
 
     if lang == SyntaxLang::Dockerfile {
-        let trimmed_start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(len);
+        let trimmed_start = bytes
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(len);
         if trimmed_start < len && bytes[trimmed_start] == b'#' {
             out.push(line, c.comment, true);
             return;
@@ -1451,9 +1934,23 @@ fn highlight_code_line(
             let up = word.to_ascii_uppercase();
             let col = if matches!(
                 up.as_str(),
-                "FROM" | "RUN" | "CMD" | "LABEL" | "EXPOSE" | "ENV" | "ADD" | "COPY"
-                    | "ENTRYPOINT" | "VOLUME" | "USER" | "WORKDIR" | "ARG" | "ONBUILD"
-                    | "STOPSIGNAL" | "HEALTHCHECK" | "SHELL"
+                "FROM"
+                    | "RUN"
+                    | "CMD"
+                    | "LABEL"
+                    | "EXPOSE"
+                    | "ENV"
+                    | "ADD"
+                    | "COPY"
+                    | "ENTRYPOINT"
+                    | "VOLUME"
+                    | "USER"
+                    | "WORKDIR"
+                    | "ARG"
+                    | "ONBUILD"
+                    | "STOPSIGNAL"
+                    | "HEALTHCHECK"
+                    | "SHELL"
             ) {
                 c.control
             } else {
@@ -1523,9 +2020,7 @@ fn highlight_code_line(
                 }
                 out.push(&line[start..i], c.punctuation, false);
                 let tag_start = i;
-                while i < len
-                    && (is_ident_continue(bytes[i]) || matches!(bytes[i], b'-' | b':'))
-                {
+                while i < len && (is_ident_continue(bytes[i]) || matches!(bytes[i], b'-' | b':')) {
                     i += 1;
                 }
                 if i > tag_start {
@@ -1564,7 +2059,10 @@ fn highlight_code_line(
     }
 
     if lang == SyntaxLang::Toml || lang == SyntaxLang::Yaml {
-        let trimmed_pos = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(len);
+        let trimmed_pos = bytes
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(len);
         if trimmed_pos < len && bytes[trimmed_pos] == b'#' {
             out.push(line, c.comment, true);
             return;
@@ -1600,7 +2098,10 @@ fn highlight_code_line(
     }
 
     if lang == SyntaxLang::Cpp {
-        let trimmed_pos = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(len);
+        let trimmed_pos = bytes
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(len);
         if trimmed_pos < len && bytes[trimmed_pos] == b'#' {
             if trimmed_pos > 0 {
                 out.push(&line[..trimmed_pos], c.punctuation, false);
@@ -1620,7 +2121,10 @@ fn highlight_code_line(
             || trimmed
                 .get(..3)
                 .is_some_and(|p| p.eq_ignore_ascii_case("REM"))
-                && trimmed.as_bytes().get(3).is_none_or(u8::is_ascii_whitespace)
+                && trimmed
+                    .as_bytes()
+                    .get(3)
+                    .is_none_or(u8::is_ascii_whitespace)
         {
             out.push(line, c.comment, true);
             return;
@@ -1648,10 +2152,7 @@ fn highlight_code_line(
         if state.block_comment_depth > 0 {
             let start = i;
             while i < len {
-                if lang == SyntaxLang::Rust
-                    && bytes[i] == b'/'
-                    && bytes.get(i + 1) == Some(&b'*')
-                {
+                if lang == SyntaxLang::Rust && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
                     state.block_comment_depth += 1;
                     i += 2;
                 } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
@@ -1820,8 +2321,10 @@ fn highlight_code_line(
             continue;
         }
 
-        if matches!(lang, SyntaxLang::Python | SyntaxLang::Java | SyntaxLang::TypeScript | SyntaxLang::Css)
-            && bytes[i] == b'@'
+        if matches!(
+            lang,
+            SyntaxLang::Python | SyntaxLang::Java | SyntaxLang::TypeScript | SyntaxLang::Css
+        ) && bytes[i] == b'@'
         {
             let start = i;
             i += 1;
@@ -1865,7 +2368,11 @@ fn highlight_code_line(
             let is_hex = (i - start - 1) > 0
                 && matches!(i - start - 1, 3 | 4 | 6 | 8)
                 && bytes[start + 1..i].iter().all(u8::is_ascii_hexdigit);
-            out.push(&line[start..i], if is_hex { c.number } else { c.function }, false);
+            out.push(
+                &line[start..i],
+                if is_hex { c.number } else { c.function },
+                false,
+            );
             continue;
         }
 
@@ -1878,7 +2385,9 @@ fn highlight_code_line(
 
         if is_ident_start(bytes[i]) {
             let start = i;
-            while i < len && (is_ident_continue(bytes[i]) || (lang == SyntaxLang::Css && bytes[i] == b'-')) {
+            while i < len
+                && (is_ident_continue(bytes[i]) || (lang == SyntaxLang::Css && bytes[i] == b'-'))
+            {
                 i += 1;
             }
             let word = &line[start..i];
@@ -1974,7 +2483,11 @@ pub fn highlight_code_layout(
         }
         builder.flush();
         if has_nl {
-            job.append("\n", 0.0, TextFormat::simple(font.clone(), palette.editor_fg));
+            job.append(
+                "\n",
+                0.0,
+                TextFormat::simple(font.clone(), palette.editor_fg),
+            );
         }
     }
 
@@ -2021,9 +2534,9 @@ mod tests {
         assert_eq!(def.elevated, Color32::from_rgb(22, 5, 40));
         assert_eq!(def.line_number, Color32::from_rgb(85, 85, 85));
         assert_eq!(def.line_number_active, Color32::from_rgb(179, 136, 255));
-        assert_eq!(def.statusbar_remote_bg, Color32::from_rgb(101, 31, 255));
-        assert_eq!(def.statusbar_debug_bg, Color32::from_rgb(204, 102, 51));
-        assert_eq!(def.status_bar_fg, Color32::from_rgb(204, 204, 204));
+        assert_eq!(def.statusbar_remote_bg, Color32::from_rgb(124, 77, 255));
+        assert_eq!(def.statusbar_debug_bg, Color32::from_rgb(101, 31, 255));
+        assert_eq!(def.status_bar_fg, Color32::WHITE);
         assert!(!def.hc);
     }
 
@@ -2046,9 +2559,18 @@ mod tests {
             apply_palette(&ctx, &pal);
             let style = ctx.style();
             if theme.name != "Dardcor Code Default" {
-                assert_ne!(style.visuals.widgets.inactive.bg_fill, Color32::from_rgb(22, 5, 40));
-                assert_ne!(style.visuals.widgets.hovered.bg_fill, Color32::from_rgb(42, 8, 69));
-                assert_ne!(style.visuals.widgets.active.bg_fill, Color32::from_rgb(74, 20, 140));
+                assert_ne!(
+                    style.visuals.widgets.inactive.bg_fill,
+                    Color32::from_rgb(22, 5, 40)
+                );
+                assert_ne!(
+                    style.visuals.widgets.hovered.bg_fill,
+                    Color32::from_rgb(42, 8, 69)
+                );
+                assert_ne!(
+                    style.visuals.widgets.active.bg_fill,
+                    Color32::from_rgb(74, 20, 140)
+                );
             }
             let active_bg = style.visuals.widgets.active.bg_fill;
             let active_fg = style.visuals.widgets.active.fg_stroke.color;
@@ -2077,7 +2599,10 @@ mod tests {
         let dark = ThemePalette::dardcor_default();
         let rs_sample = concat!(
             "pub fn greet(name: &str) -> String {\n",
-            "    ", "/", "/", " hello\n",
+            "    ",
+            "/",
+            "/",
+            " hello\n",
             "    if name.is_empty() { return String::from(\"world\"); }\n",
             "    let n = 42;\n",
             "    format!(\"{name}-{n}\")\n",
@@ -2092,19 +2617,52 @@ mod tests {
             &[(3, true), (4, false)],
         );
         assert_eq!(job.text, rs_sample);
-        assert!(job.sections.iter().any(|s| s.format.color == Color32::from_rgb(86, 156, 214)));
-        assert!(job.sections.iter().any(|s| s.format.color == Color32::from_rgb(197, 134, 192)));
-        assert!(job.sections.iter().any(|s| s.format.color == Color32::from_rgb(106, 153, 85)));
-        assert!(job.sections.iter().any(|s| s.format.color == Color32::from_rgb(206, 145, 120)));
-        assert!(job.sections.iter().any(|s| s.format.underline.color == Color32::from_rgb(241, 76, 76)));
-        assert!(job.sections.iter().any(|s| s.format.underline.color == Color32::from_rgb(204, 167, 0)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(86, 156, 214)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(197, 134, 192)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(106, 153, 85)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(206, 145, 120)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.underline.color == Color32::from_rgb(241, 76, 76)));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.underline.color == Color32::from_rgb(204, 167, 0)));
 
         let light_job = highlight_job("const x: number = 123;\n", "ts", 13.0, f32::INFINITY, false);
-        assert!(light_job.sections.iter().any(|s| s.format.color == Color32::from_rgb(0, 0, 255)));
-        assert!(light_job.sections.iter().any(|s| s.format.color == Color32::from_rgb(9, 134, 88)));
+        assert!(light_job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(0, 0, 255)));
+        assert!(light_job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(9, 134, 88)));
 
-        let toml_job = highlight_job("[package]\nname = \"dardcor\"\n", "toml", 13.0, f32::INFINITY, true);
-        assert!(toml_job.sections.iter().any(|s| s.format.color == Color32::from_rgb(78, 201, 176)));
+        let toml_job = highlight_job(
+            "[package]\nname = \"dardcor\"\n",
+            "toml",
+            13.0,
+            f32::INFINITY,
+            true,
+        );
+        assert!(toml_job
+            .sections
+            .iter()
+            .any(|s| s.format.color == Color32::from_rgb(78, 201, 176)));
 
         let big = "pub fn f() -> usize { let x = 1; return x; }\n".repeat(4000);
         assert!(big.len() > 150_000);
@@ -2137,17 +2695,35 @@ mod tests {
         assert_eq!(dardcor.elevated, Color32::from_rgb(22, 5, 40));
 
         let light_modern = find("Light Modern");
-        assert_eq!(light_modern.statusbar_debug_bg, Color32::from_rgb(253, 113, 108));
-        assert_eq!(light_modern.statusbar_remote_bg, Color32::from_rgb(0, 95, 184));
+        assert_eq!(
+            light_modern.statusbar_debug_bg,
+            Color32::from_rgb(253, 113, 108)
+        );
+        assert_eq!(
+            light_modern.statusbar_remote_bg,
+            Color32::from_rgb(0, 95, 184)
+        );
         let dark_modern = find("Dark Modern");
-        assert_eq!(dark_modern.statusbar_debug_bg, Color32::from_rgb(0, 120, 212));
-        assert_eq!(dark_modern.statusbar_remote_bg, Color32::from_rgb(0, 120, 212));
+        assert_eq!(
+            dark_modern.statusbar_debug_bg,
+            Color32::from_rgb(0, 120, 212)
+        );
+        assert_eq!(
+            dark_modern.statusbar_remote_bg,
+            Color32::from_rgb(0, 120, 212)
+        );
 
         let dark_2026 = find("Dark 2026");
         assert_eq!(dark_2026.statusbar_remote_bg, Color32::from_rgb(74, 74, 74));
-        assert_eq!(dark_2026.statusbar_debug_bg, Color32::from_rgb(110, 110, 110));
+        assert_eq!(
+            dark_2026.statusbar_debug_bg,
+            Color32::from_rgb(110, 110, 110)
+        );
         let light_2026 = find("Light 2026");
-        assert_eq!(light_2026.statusbar_remote_bg, Color32::from_rgb(59, 59, 59));
+        assert_eq!(
+            light_2026.statusbar_remote_bg,
+            Color32::from_rgb(59, 59, 59)
+        );
         assert_eq!(light_2026.statusbar_debug_bg, Color32::from_rgb(85, 85, 85));
 
         let monokai = find("Monokai");
@@ -2157,7 +2733,10 @@ mod tests {
 
         let solarized_dark = find("Solarized Dark");
         assert_eq!(solarized_dark.editor_cursor, Color32::from_rgb(211, 1, 2));
-        assert_eq!(solarized_dark.terminal_ansi[0], Color32::from_rgb(7, 54, 66));
+        assert_eq!(
+            solarized_dark.terminal_ansi[0],
+            Color32::from_rgb(7, 54, 66)
+        );
 
         let abyss = find("Abyss");
         assert_eq!(abyss.editor_cursor, Color32::from_rgb(221, 187, 136));
@@ -2200,9 +2779,18 @@ mod tests {
         apply_palette(&ctx, &dardcor);
         let style = ctx.style();
         assert_eq!(style.spacing.scroll.bar_width, 10.0);
-        assert_eq!(style.visuals.window_stroke, Stroke::new(1.0_f32, dardcor.popup_border));
-        assert_eq!(style.visuals.selection.stroke, Stroke::new(1.0_f32, dardcor.focus_border));
-        assert_eq!(style.visuals.widgets.active.bg_stroke, Stroke::new(1.0_f32, dardcor.focus_border));
+        assert_eq!(
+            style.visuals.window_stroke,
+            Stroke::new(1.0_f32, dardcor.popup_border)
+        );
+        assert_eq!(
+            style.visuals.selection.stroke,
+            Stroke::new(1.0_f32, dardcor.focus_border)
+        );
+        assert_eq!(
+            style.visuals.widgets.active.bg_stroke,
+            Stroke::new(1.0_f32, dardcor.focus_border)
+        );
     }
 
     #[test]
@@ -2212,7 +2800,10 @@ mod tests {
             "fn f() {\n",
             "    let a = ([((1 + 2))]);\n",
             "    let s = \"([{}])\";\n",
-            "    ", "/", "/", " ([{}])\n",
+            "    ",
+            "/",
+            "/",
+            " ([{}])\n",
             "}\n"
         );
         let job = highlight_code_layout(code, "rs", 13.0, f32::INFINITY, &dark, &[]);
@@ -2252,13 +2843,16 @@ mod tests {
             .color;
         assert_eq!(str_col, dark_colors.string);
 
-        let light = ThemePalette::from_theme(
-            dardcor_extensions::THEMES
-                .iter()
-                .find(|t| !t.dark)
-                .unwrap(),
+        let light =
+            ThemePalette::from_theme(dardcor_extensions::THEMES.iter().find(|t| !t.dark).unwrap());
+        let light_job = highlight_code_layout(
+            "fn g() { let x = ([1]); }\n",
+            "rs",
+            13.0,
+            f32::INFINITY,
+            &light,
+            &[],
         );
-        let light_job = highlight_code_layout("fn g() { let x = ([1]); }\n", "rs", 13.0, f32::INFINITY, &light, &[]);
         let light_open = light_job
             .sections
             .iter()

@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -42,7 +42,10 @@ impl Default for TreeScannerOptions {
 pub struct DirectoryTreeScanner;
 
 impl DirectoryTreeScanner {
-    pub fn scan<P: AsRef<Path>>(root: P, options: &TreeScannerOptions) -> Result<TreeNode, std::io::Error> {
+    pub fn scan<P: AsRef<Path>>(
+        root: P,
+        options: &TreeScannerOptions,
+    ) -> Result<TreeNode, std::io::Error> {
         let root_path = root.as_ref();
         let metadata = fs::metadata(root_path)?;
         let name = root_path

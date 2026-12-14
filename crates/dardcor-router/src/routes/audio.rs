@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -34,7 +34,10 @@ fn extract_multipart_model(raw: &[u8]) -> Option<String> {
     let marker = "name=\"model\"";
     let idx = text.find(marker)?;
     let rest = &text[idx + marker.len()..];
-    let body_start = rest.find("\r\n\r\n").map(|i| i + 4).or_else(|| rest.find("\n\n").map(|i| i + 2))?;
+    let body_start = rest
+        .find("\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| rest.find("\n\n").map(|i| i + 2))?;
     let val_rest = &rest[body_start..];
     let val_end = val_rest
         .find("\r\n--")

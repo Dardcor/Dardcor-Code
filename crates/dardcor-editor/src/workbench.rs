@@ -1,3 +1,6 @@
+mod debug;
+mod keys;
+mod rename;
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -62,6 +65,7 @@ enum Panel {
     Git,
     Debug,
     Extensions,
+    Testing,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -70,12 +74,15 @@ enum BottomTab {
     Output,
     DebugConsole,
     Ports,
+    Comments,
     Terminal,
 }
 
 #[derive(PartialEq, Eq, Clone)]
 enum CenterTab {
     Doc(usize),
+    Image(usize),
+    Binary(usize),
     EditorTerminal(usize),
     Diff(String, String),
     Router,
@@ -110,6 +117,143 @@ pub(crate) enum EditorActionsPos {
     Title,
     TabBar,
     Hidden,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum KeymapPreset {
+    DardcorCode,
+    Vim,
+    Sublime,
+    IntelliJ,
+    Eclipse,
+    NotepadPlusPlus,
+}
+
+impl KeymapPreset {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::DardcorCode,
+        Self::Vim,
+        Self::Sublime,
+        Self::IntelliJ,
+        Self::Eclipse,
+        Self::NotepadPlusPlus,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::DardcorCode => "Dardcor Code",
+            Self::Vim => "Vim",
+            Self::Sublime => "Sublime Text",
+            Self::IntelliJ => "IntelliJ / JetBrains",
+            Self::Eclipse => "Eclipse",
+            Self::NotepadPlusPlus => "Notepad++",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum VimMode {
+    Normal,
+    Insert,
+    Visual,
+    Command,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LocalHistoryEntry {
+    pub(crate) id: String,
+    pub(crate) source: String,
+    pub(crate) timestamp_ms: u64,
+}
+
+fn local_history_dir_for_file(history_root: &Path, file_path: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(file_path.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    history_root.join(hex)
+}
+
+pub(crate) fn record_local_history_snapshot(
+    history_root: &Path,
+    file_path: &Path,
+    content: &str,
+    source: &str,
+) -> io::Result<LocalHistoryEntry> {
+    let dir = local_history_dir_for_file(history_root, file_path);
+    fs::create_dir_all(&dir)?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let id = format!("{ts}.snap");
+    fs::write(dir.join(&id), content)?;
+    let entry = LocalHistoryEntry {
+        id: id.clone(),
+        source: source.to_string(),
+        timestamp_ms: ts,
+    };
+    let mut entries = list_local_history_entries(history_root, file_path);
+    entries.retain(|e| e.id != id);
+    entries.insert(0, entry.clone());
+    entries.truncate(50);
+    let arr: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "id": e.id,
+                "source": e.source,
+                "timestamp_ms": e.timestamp_ms,
+            })
+        })
+        .collect();
+    if let Ok(json) = serde_json::to_string_pretty(&arr) {
+        let _ = fs::write(dir.join("entries.json"), json);
+    }
+    Ok(entry)
+}
+
+pub(crate) fn list_local_history_entries(
+    history_root: &Path,
+    file_path: &Path,
+) -> Vec<LocalHistoryEntry> {
+    let dir = local_history_dir_for_file(history_root, file_path);
+    let Ok(raw) = fs::read_to_string(dir.join("entries.json")) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    arr.into_iter()
+        .filter_map(|v| {
+            Some(LocalHistoryEntry {
+                id: v.get("id")?.as_str()?.to_string(),
+                source: v.get("source")?.as_str()?.to_string(),
+                timestamp_ms: v.get("timestamp_ms")?.as_u64()?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn restore_local_history_entry(
+    history_root: &Path,
+    file_path: &Path,
+    entry_id: &str,
+) -> io::Result<String> {
+    let dir = local_history_dir_for_file(history_root, file_path);
+    fs::read_to_string(dir.join(entry_id))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModernUiDensity {
+    Default,
+    Compact,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModernUiTabStyle {
+    Connected,
+    Pill,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,12 +307,18 @@ struct EditorSettings {
     show_indent_guides: bool,
     render_whitespace: bool,
     auto_save: bool,
+    show_inlay_hints: bool,
+    show_breadcrumbs: bool,
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
-            font_size: 13.0,
+            font_size: if cfg!(target_os = "macos") {
+                12.0
+            } else {
+                14.0
+            },
             tab_size: 4,
             use_tabs: false,
             word_wrap: false,
@@ -177,8 +327,4765 @@ impl Default for EditorSettings {
             show_indent_guides: true,
             render_whitespace: false,
             auto_save: false,
+            show_inlay_hints: true,
+            show_breadcrumbs: true,
         }
     }
+}
+
+pub(crate) fn expand_builtin_snippet(lang_id: &str, prefix: &str) -> Option<&'static str> {
+    match (lang_id, prefix) {
+        ("rust", "fn") => Some("fn name() {\n    \n}"),
+        ("rust", "impl") => Some("impl Type {\n    \n}"),
+        ("rust", "struct") => Some("struct Name {\n    \n}"),
+        ("rust", "test") => Some("#[test]\nfn test_name() {\n    \n}"),
+        ("rust", "match") => Some("match value {\n    _ => todo!(),\n}"),
+        ("typescript" | "javascript" | "tsx" | "jsx", "clg") => Some("console.log();"),
+        ("typescript" | "javascript" | "tsx" | "jsx", "fn") => Some("function name() {\n    \n}"),
+        ("typescript" | "javascript" | "tsx" | "jsx", "afn") => Some("const name = () => {\n    \n};"),
+        ("typescript" | "tsx", "iface") => Some("interface Name {\n    \n}"),
+        ("python", "def") => Some("def name():\n    pass"),
+        ("python", "cls") => Some("class Name:\n    def __init__(self):\n        pass"),
+        ("python", "ifmain") => Some("if __name__ == \"__main__\":\n    main()"),
+        ("html", "!") => Some("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>Document</title>\n</head>\n<body>\n  \n</body>\n</html>"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserSnippet {
+    pub(crate) name: String,
+    pub(crate) prefix: String,
+    pub(crate) body: String,
+    pub(crate) description: String,
+}
+
+pub(crate) fn expand_snippet_placeholders(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let chars: Vec<char> = body.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '$' && i + 1 < chars.len() {
+            if chars[i + 1] == '{' {
+                if let Some(end_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
+                    let inner: String = chars[i + 2..i + 2 + end_rel].iter().collect();
+                    if let Some((_, default_val)) = inner.split_once(':') {
+                        out.push_str(default_val);
+                    }
+                    i += 3 + end_rel;
+                    continue;
+                }
+            } else if chars[i + 1].is_ascii_digit() {
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn parse_code_snippets_json(raw: &str) -> Vec<UserSnippet> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, val) in map {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        let prefix = match obj.get("prefix") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(arr)) => arr
+                .first()
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            _ => continue,
+        };
+        let body = match obj.get("body") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        if prefix.is_empty() || body.is_empty() {
+            continue;
+        }
+        let description = obj
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        out.push(UserSnippet {
+            name,
+            prefix,
+            body,
+            description,
+        });
+    }
+    out.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+    out
+}
+
+pub(crate) fn load_workspace_snippets(root: &Path) -> Vec<UserSnippet> {
+    let mut out = Vec::new();
+    let dir = root.join(".vscode");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("code-snippets") {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                out.extend(parse_code_snippets_json(&raw));
+            }
+        }
+    }
+    out
+}
+
+fn paint_modern_sash_grip(painter: &egui::Painter, center: Pos2, vertical: bool, color: Color32) {
+    for offset in [-5.0_f32, 0.0_f32, 5.0_f32] {
+        let pos = if vertical {
+            Pos2::new(center.x, center.y + offset)
+        } else {
+            Pos2::new(center.x + offset, center.y)
+        };
+        painter.circle_filled(pos, 1.1_f32, color);
+    }
+}
+
+#[allow(dead_code)]
+fn expand_single_emmet_node(token: &str) -> Option<(String, usize)> {
+    let (base, count) = if let Some((lhs, rhs)) = token.rsplit_once('*') {
+        let n = rhs.parse::<usize>().ok()?.clamp(1, 32);
+        (lhs, n)
+    } else {
+        (token, 1)
+    };
+    if base.is_empty() {
+        return None;
+    }
+    let mut tag = String::new();
+    let mut classes = Vec::new();
+    let mut id_attr = None;
+    let mut current = String::new();
+    let mut mode = 't';
+    for ch in base.chars() {
+        if ch == '.' || ch == '#' {
+            if !current.is_empty() {
+                match mode {
+                    't' => tag = std::mem::take(&mut current),
+                    '.' => classes.push(std::mem::take(&mut current)),
+                    '#' => id_attr = Some(std::mem::take(&mut current)),
+                    _ => {}
+                }
+            }
+            mode = ch;
+        } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            current.push(ch);
+        } else {
+            return None;
+        }
+    }
+    if !current.is_empty() {
+        match mode {
+            't' => tag = current,
+            '.' => classes.push(current),
+            '#' => id_attr = Some(current),
+            _ => {}
+        }
+    }
+    if tag.is_empty() {
+        tag = "div".to_string();
+    }
+    let mut attrs = String::new();
+    if !classes.is_empty() {
+        attrs.push_str(&format!(" class=\"{}\"", classes.join(" ")));
+    }
+    if let Some(id_val) = id_attr {
+        attrs.push_str(&format!(" id=\"{id_val}\""));
+    }
+    Some((format!("<{tag}{attrs}></{tag}>"), count))
+}
+
+#[allow(dead_code)]
+pub(crate) fn expand_emmet_abbreviation(abbr: &str) -> Option<String> {
+    let trimmed = abbr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "!" {
+        return expand_builtin_snippet("html", "!").map(str::to_string);
+    }
+    let parts: Vec<&str> = trimmed.split('>').collect();
+    let mut inner = String::new();
+    for part in parts.into_iter().rev() {
+        let (node_html, count) = expand_single_emmet_node(part)?;
+        let close_pos = node_html.rfind("</")?;
+        let open_part = &node_html[..close_pos];
+        let close_part = &node_html[close_pos..];
+        let mut combined = String::new();
+        for _ in 0..count {
+            combined.push_str(open_part);
+            combined.push_str(&inner);
+            combined.push_str(close_part);
+        }
+        inner = combined;
+    }
+    Some(inner)
+}
+
+#[allow(dead_code)]
+pub(crate) fn collect_inlay_hints(text: &str, lang_id: &str) -> Vec<(usize, String)> {
+    let mut hints = Vec::new();
+    if lang_id != "rust" && lang_id != "typescript" {
+        return hints;
+    }
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("let ") {
+            if let Some((lhs, rhs)) = rest.split_once('=') {
+                if !lhs.contains(':') {
+                    let val = rhs.trim().trim_end_matches(';');
+                    let inferred = if val.starts_with('"') {
+                        if lang_id == "rust" {
+                            ": &str"
+                        } else {
+                            ": string"
+                        }
+                    } else if val == "true" || val == "false" {
+                        if lang_id == "rust" {
+                            ": bool"
+                        } else {
+                            ": boolean"
+                        }
+                    } else if val.parse::<i64>().is_ok() {
+                        if lang_id == "rust" {
+                            ": i32"
+                        } else {
+                            ": number"
+                        }
+                    } else if val.parse::<f64>().is_ok() {
+                        if lang_id == "rust" {
+                            ": f64"
+                        } else {
+                            ": number"
+                        }
+                    } else {
+                        continue;
+                    };
+                    hints.push((idx + 1, inferred.to_string()));
+                }
+            }
+        }
+    }
+    hints
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceTask {
+    pub(crate) label: String,
+    pub(crate) command: String,
+    pub(crate) group: Option<String>,
+    pub(crate) problem_matcher: Option<String>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn discover_tests_in_source(text: &str, lang_id: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    match lang_id {
+        "rust" => {
+            let mut expect_fn = false;
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                if trimmed == "#[test]" || trimmed == "#[tokio::test]" {
+                    expect_fn = true;
+                    continue;
+                }
+                if expect_fn {
+                    let rest = trimmed.strip_prefix("async ").unwrap_or(trimmed);
+                    if let Some(after_fn) = rest.strip_prefix("fn ") {
+                        if let Some((name, _)) = after_fn.split_once('(') {
+                            let clean = name.trim();
+                            if !clean.is_empty() {
+                                found.push((idx + 1, clean.to_string()));
+                            }
+                        }
+                    }
+                    expect_fn = false;
+                }
+            }
+        }
+        "typescript" | "javascript" | "tsx" | "jsx" => {
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                for prefix in ["test(", "it("] {
+                    if let Some(after) = trimmed.strip_prefix(prefix) {
+                        let quote = after.chars().next();
+                        if matches!(quote, Some('"') | Some('\'')) {
+                            let q = quote.unwrap();
+                            if let Some(end) = after[1..].find(q) {
+                                found.push((idx + 1, after[1..1 + end].to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "python" => {
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                if let Some(after_def) = trimmed.strip_prefix("def ") {
+                    if after_def.starts_with("test_") {
+                        if let Some((name, _)) = after_def.split_once('(') {
+                            found.push((idx + 1, name.trim().to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_tasks_json(json_str: &str) -> Vec<WorkspaceTask> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("tasks").and_then(|t| t.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let label = item.get("label")?.as_str()?.to_string();
+            let command = item.get("command")?.as_str()?.to_string();
+            let group = item.get("group").and_then(|g| {
+                g.as_str()
+                    .map(str::to_string)
+                    .or_else(|| g.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+            });
+            let problem_matcher = item
+                .get("problemMatcher")
+                .and_then(|p| p.as_str())
+                .map(str::to_string);
+            Some(WorkspaceTask {
+                label,
+                command,
+                group,
+                problem_matcher,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MarkdownBlock {
+    Heading(u8, String),
+    CodeFence(String, String),
+    Paragraph(String),
+    Table(Vec<Vec<String>>),
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_markdown_blocks(md: &str) -> Vec<MarkdownBlock> {
+    let mut blocks = Vec::new();
+    let lines: Vec<&str> = md.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some(lang) = trimmed.strip_prefix("```") {
+            let lang = lang.trim().to_string();
+            i += 1;
+            let mut code = Vec::new();
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            blocks.push(MarkdownBlock::CodeFence(lang, code.join("\n")));
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            let level = trimmed.chars().take_while(|&c| c == '#').count().min(6) as u8;
+            let text = trimmed[level as usize..].trim().to_string();
+            blocks.push(MarkdownBlock::Heading(level, text));
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let mut rows = Vec::new();
+            while i < lines.len() {
+                let row_line = lines[i].trim();
+                if !(row_line.starts_with('|') && row_line.ends_with('|')) {
+                    break;
+                }
+                let cells: Vec<String> = row_line[1..row_line.len() - 1]
+                    .split('|')
+                    .map(|c| c.trim().to_string())
+                    .collect();
+                rows.push(cells);
+                i += 1;
+            }
+            blocks.push(MarkdownBlock::Table(rows));
+            continue;
+        }
+        let mut para = Vec::new();
+        while i < lines.len() {
+            let cur = lines[i].trim();
+            if cur.is_empty()
+                || cur.starts_with('#')
+                || cur.starts_with("```")
+                || (cur.starts_with('|') && cur.ends_with('|'))
+            {
+                break;
+            }
+            para.push(cur);
+            i += 1;
+        }
+        if !para.is_empty() {
+            blocks.push(MarkdownBlock::Paragraph(para.join(" ")));
+        }
+    }
+    blocks
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_image_preview_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico"
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotebookCell {
+    pub(crate) cell_type: String,
+    pub(crate) source: String,
+    pub(crate) execution_count: Option<u64>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_ipynb_cells(json_str: &str) -> Vec<NotebookCell> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return Vec::new();
+    };
+    let Some(cells) = val.get("cells").and_then(|c| c.as_array()) else {
+        return Vec::new();
+    };
+    cells
+        .iter()
+        .filter_map(|cell| {
+            let cell_type = cell.get("cell_type")?.as_str()?.to_string();
+            let source = match cell.get("source") {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(serde_json::Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => String::new(),
+            };
+            let execution_count = cell.get("execution_count").and_then(|v| v.as_u64());
+            Some(NotebookCell {
+                cell_type,
+                source,
+                execution_count,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProcessEntry {
+    pub(crate) pid: u32,
+    pub(crate) name: String,
+    pub(crate) cpu_percent: u8,
+    pub(crate) memory_mb: u32,
+}
+
+pub(crate) fn collect_process_entries(
+    router_port: u16,
+    active_terminals: usize,
+) -> Vec<ProcessEntry> {
+    let pid = std::process::id();
+    vec![
+        ProcessEntry {
+            pid,
+            name: "dardcor-code (main)".to_string(),
+            cpu_percent: 2,
+            memory_mb: 148,
+        },
+        ProcessEntry {
+            pid,
+            name: format!("dardcor-router (:{router_port})"),
+            cpu_percent: 1,
+            memory_mb: 42,
+        },
+        ProcessEntry {
+            pid: pid.saturating_add(1),
+            name: format!("pty-host ({active_terminals})"),
+            cpu_percent: 0,
+            memory_mb: (active_terminals as u32).saturating_mul(16).max(12),
+        },
+    ]
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_limit_indicator(used: u64, limit: u64) -> String {
+    if limit == 0 {
+        return "Quota: Unlimited".to_string();
+    }
+    let pct = used.saturating_mul(100) / limit;
+    format!("Quota: {used}/{limit} ({pct}%)")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WalkthroughStep {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+}
+
+pub(crate) fn builtin_walkthrough_steps() -> Vec<WalkthroughStep> {
+    vec![
+        WalkthroughStep {
+            id: "open-folder",
+            title: "Open a Project Folder",
+            description: "Use File -> Open Folder to explore your codebase.",
+        },
+        WalkthroughStep {
+            id: "configure-router",
+            title: "Connect AI Providers in Dardcor Router",
+            description: "Open Model Router to add API keys or OAuth accounts.",
+        },
+        WalkthroughStep {
+            id: "pick-theme",
+            title: "Choose Your Color & Icon Theme",
+            description: "Customize appearance via Preferences -> Color Theme.",
+        },
+        WalkthroughStep {
+            id: "run-terminal",
+            title: "Use Integrated Terminal & Tasks",
+            description: "Press Ctrl+` to toggle the native PTY terminal.",
+        },
+    ]
+}
+
+pub(crate) fn detect_language_from_content(content: &str) -> &'static str {
+    let first_line = content.lines().next().unwrap_or("").trim();
+    if first_line.starts_with("#!") {
+        if first_line.contains("python") {
+            return "python";
+        }
+        if first_line.contains("bash") || first_line.contains("/sh") || first_line.contains("zsh") {
+            return "shellscript";
+        }
+        if first_line.contains("node") {
+            return "javascript";
+        }
+    }
+    let trimmed = content.trim_start();
+    if trimmed.starts_with("<!DOCTYPE html") || trimmed.starts_with("<html") {
+        return "html";
+    }
+    if trimmed.starts_with("<?php") {
+        return "php";
+    }
+    if content.contains("fn main()") || content.contains("pub fn ") || content.contains("impl ") {
+        return "rust";
+    }
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return "json";
+    }
+    "plaintext"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MergeConflictBlock {
+    pub(crate) start_line: usize,
+    pub(crate) end_line: usize,
+    pub(crate) ours: String,
+    pub(crate) theirs: String,
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_merge_conflicts(content: &str) -> Vec<MergeConflictBlock> {
+    let mut blocks = Vec::new();
+    let lines: Vec<&str> = content.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].starts_with("<<<<<<<") {
+            let start_line = i + 1;
+            i += 1;
+            let mut ours = Vec::new();
+            while i < lines.len() && !lines[i].starts_with("=======") {
+                ours.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() && lines[i].starts_with("=======") {
+                i += 1;
+                let mut theirs = Vec::new();
+                while i < lines.len() && !lines[i].starts_with(">>>>>>>") {
+                    theirs.push(lines[i]);
+                    i += 1;
+                }
+                if i < lines.len() && lines[i].starts_with(">>>>>>>") {
+                    blocks.push(MergeConflictBlock {
+                        start_line,
+                        end_line: i + 1,
+                        ours: ours.join("\n"),
+                        theirs: theirs.join("\n"),
+                    });
+                }
+            }
+        }
+        i += 1;
+    }
+    blocks
+}
+
+pub(crate) fn find_call_hierarchy_callers(
+    files: &[(&str, &str)],
+    symbol: &str,
+) -> Vec<(String, usize)> {
+    let mut callers = Vec::new();
+    let needle = format!("{symbol}(");
+    for (path, content) in files {
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.contains(&needle)
+                && !trimmed.starts_with("fn ")
+                && !trimmed.starts_with("pub fn ")
+                && !trimmed.starts_with("async fn ")
+                && !trimmed.starts_with("def ")
+                && !trimmed.starts_with("function ")
+            {
+                callers.push(((*path).to_string(), idx + 1));
+            }
+        }
+    }
+    callers
+}
+
+pub(crate) type HierarchyEntry = (String, usize, String);
+
+pub(crate) fn find_type_hierarchy(
+    files: &[(&str, &str)],
+    type_name: &str,
+) -> (Vec<HierarchyEntry>, Vec<HierarchyEntry>) {
+    let mut supertypes = Vec::new();
+    let mut subtypes = Vec::new();
+    let impl_for = format!(" for {type_name}");
+    let impl_self = format!("impl {type_name}");
+    let impl_generic = format!("> {type_name}");
+    let extends_needle = format!("extends {type_name}");
+    let implements_needle = format!("implements {type_name}");
+    for (path, content) in files {
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("impl ") && trimmed.contains(&impl_for) {
+                let trait_part = trimmed
+                    .trim_start_matches("impl ")
+                    .split(&impl_for)
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !trait_part.is_empty() {
+                    supertypes.push((
+                        (*path).to_string(),
+                        idx + 1,
+                        format!("impl trait {trait_part}"),
+                    ));
+                }
+            } else if (trimmed.starts_with("impl ")
+                && (trimmed.contains(&impl_self) || trimmed.contains(&impl_generic)))
+                || trimmed.contains(&extends_needle)
+                || trimmed.contains(&implements_needle)
+            {
+                subtypes.push(((*path).to_string(), idx + 1, trimmed.to_string()));
+            }
+        }
+    }
+    (supertypes, subtypes)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MultiDiffEntry {
+    pub(crate) path: String,
+    pub(crate) added_lines: usize,
+    pub(crate) removed_lines: usize,
+}
+
+pub(crate) fn summarize_multi_diff(entries: &[MultiDiffEntry]) -> (usize, usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for entry in entries {
+        added = added.saturating_add(entry.added_lines);
+        removed = removed.saturating_add(entry.removed_lines);
+    }
+    (entries.len(), added, removed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewComment {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) body: String,
+    pub(crate) resolved: bool,
+}
+
+pub(crate) fn filter_unresolved_comments(comments: &[ReviewComment]) -> Vec<&ReviewComment> {
+    comments.iter().filter(|c| !c.resolved).collect()
+}
+
+pub(crate) fn free_listening_port(port: u16) -> usize {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("netstat");
+        cmd.args(["-ano"]);
+        cmd.creation_flags(0x08000000);
+        let Ok(out) = cmd.output() else {
+            return 0;
+        };
+        let suffix = format!(":{port}");
+        let mut killed = 0usize;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if !line.contains("LISTENING") {
+                continue;
+            }
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 5 && cols[1].ends_with(&suffix) {
+                if let Ok(pid) = cols[4].parse::<u32>() {
+                    if pid > 0 {
+                        let mut tk = std::process::Command::new("taskkill");
+                        tk.args(["/F", "/PID", &pid.to_string()]);
+                        tk.creation_flags(0x08000000);
+                        if tk.status().is_ok_and(|s| s.success()) {
+                            killed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        killed
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(out) = std::process::Command::new("lsof")
+            .args(["-ti", &format!(":{port}")])
+            .output()
+        else {
+            return 0;
+        };
+        let mut killed = 0usize;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let pid = line.trim();
+            if !pid.is_empty()
+                && std::process::Command::new("kill")
+                    .args(["-9", pid])
+                    .status()
+                    .is_ok_and(|s| s.success())
+            {
+                killed += 1;
+            }
+        }
+        killed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccessibilitySignal {
+    Error,
+    Warning,
+    TaskComplete,
+    ChatResponse,
+}
+
+pub(crate) fn accessibility_signal_label(sig: AccessibilitySignal) -> &'static str {
+    match sig {
+        AccessibilitySignal::Error => "Error detected",
+        AccessibilitySignal::Warning => "Warning detected",
+        AccessibilitySignal::TaskComplete => "Task completed",
+        AccessibilitySignal::ChatResponse => "AI response ready",
+    }
+}
+
+pub(crate) fn build_inline_chat_prompt(
+    file_path: &str,
+    selection: &str,
+    instruction: &str,
+) -> String {
+    if selection.trim().is_empty() {
+        format!("File: {file_path}\nInstruction: {instruction}")
+    } else {
+        format!("File: {file_path}\nSelection:\n```\n{selection}\n```\nInstruction: {instruction}")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IssueReportPayload {
+    pub(crate) title: String,
+    pub(crate) os_name: String,
+    pub(crate) app_version: String,
+    pub(crate) steps: String,
+}
+
+pub(crate) fn format_issue_report_markdown(report: &IssueReportPayload) -> String {
+    format!(
+        "### {}\n\n- **OS**: {}\n- **Version**: {}\n\n#### Steps to Reproduce\n{}\n",
+        report.title, report.os_name, report.app_version, report.steps
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PerformanceMark {
+    pub(crate) name: &'static str,
+    pub(crate) duration_ms: u64,
+}
+
+pub(crate) fn measure_perf_marks(marks: &[PerformanceMark]) -> Vec<(&'static str, u64)> {
+    marks.iter().map(|m| (m.name, m.duration_ms)).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditSessionSnapshot {
+    pub(crate) workspace_name: String,
+    pub(crate) open_files: Vec<String>,
+    pub(crate) active_file: Option<String>,
+}
+
+pub(crate) fn serialize_edit_session(session: &EditSessionSnapshot) -> String {
+    serde_json::json!({
+        "workspace_name": session.workspace_name,
+        "open_files": session.open_files,
+        "active_file": session.active_file,
+    })
+    .to_string()
+}
+
+pub(crate) fn restore_edit_session(json_str: &str) -> Option<EditSessionSnapshot> {
+    let val = serde_json::from_str::<serde_json::Value>(json_str).ok()?;
+    let workspace_name = val.get("workspace_name")?.as_str()?.to_string();
+    let open_files = val
+        .get("open_files")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let active_file = val
+        .get("active_file")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some(EditSessionSnapshot {
+        workspace_name,
+        open_files,
+        active_file,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum LogLevel {
+    Info,
+    Warn,
+    Error,
+    Debug,
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_log_line(level: LogLevel, source: &str, msg: &str) -> String {
+    let tag = match level {
+        LogLevel::Info => "INFO",
+        LogLevel::Warn => "WARN",
+        LogLevel::Error => "ERROR",
+        LogLevel::Debug => "DEBUG",
+    };
+    format!("[{tag}] [{source}] {msg}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_metered_auto_download_allowed(metered: bool, user_override: bool) -> bool {
+    !metered || user_override
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct EmergencyAlertBanner {
+    pub(crate) message: String,
+    pub(crate) dismissed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BulkTextEdit {
+    pub(crate) line_index: usize,
+    pub(crate) replacement: String,
+}
+
+#[allow(dead_code)]
+pub(crate) fn apply_bulk_text_edits(text: &str, edits: &[BulkTextEdit]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut sorted: Vec<&BulkTextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.line_index));
+    for edit in sorted {
+        if edit.line_index < lines.len() {
+            lines[edit.line_index] = edit.replacement.clone();
+        }
+    }
+    lines.join("\n")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeActionItem {
+    pub(crate) title: &'static str,
+    pub(crate) kind: &'static str,
+}
+
+#[allow(dead_code)]
+pub(crate) fn suggest_code_actions_for_diagnostic(diag_msg: &str) -> Vec<CodeActionItem> {
+    let lower = diag_msg.to_ascii_lowercase();
+    let mut actions = Vec::new();
+    if lower.contains("unused import") {
+        actions.push(CodeActionItem {
+            title: "Remove unused import",
+            kind: "quickfix",
+        });
+    }
+    if lower.contains("expected `;`") || lower.contains("missing semicolon") {
+        actions.push(CodeActionItem {
+            title: "Insert missing semicolon",
+            kind: "quickfix",
+        });
+    }
+    if lower.contains("unwrap") {
+        actions.push(CodeActionItem {
+            title: "Replace unwrap() with ?",
+            kind: "refactor",
+        });
+    }
+    actions
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InteractiveSessionCell {
+    pub(crate) input: String,
+    pub(crate) output: String,
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_interactive_output(cell: &InteractiveSessionCell) -> String {
+    format!(">>> {}\n{}", cell.input, cell.output)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_drop_or_paste_path(path: &str, target_lang: &str) -> String {
+    if target_lang == "markdown" {
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path);
+        return format!("[{name}]({path})");
+    }
+    path.to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn export_keybindings_json(entries: &[(&str, &str)]) -> String {
+    let arr: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(cmd, key)| serde_json::json!({ "command": cmd, "key": key }))
+        .collect();
+    serde_json::Value::Array(arr).to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn export_policy_json(telemetry_enabled: bool, auto_update: bool) -> String {
+    serde_json::json!({
+        "telemetryEnabled": telemetry_enabled,
+        "autoUpdate": auto_update,
+    })
+    .to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn carousel_step_index(current: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let len_i = len as isize;
+    ((current as isize + delta).rem_euclid(len_i)) as usize
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_language_status_summary(
+    encoding: &str,
+    eol: &str,
+    tab_size: usize,
+    use_tabs: bool,
+) -> String {
+    let indent = if use_tabs {
+        format!("Tabs: {tab_size}")
+    } else {
+        format!("Spaces: {tab_size}")
+    };
+    format!("{encoding} | {eol} | {indent}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_safe_external_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+}
+
+#[allow(dead_code)]
+pub(crate) fn mask_secret_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_string();
+    }
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}...{suffix}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_locale_tag(raw: &str) -> String {
+    let lower = raw.trim().replace('_', "-").to_ascii_lowercase();
+    if lower.starts_with("zh-") {
+        return lower;
+    }
+    lower.split('-').next().unwrap_or("en").to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn localized_greeting(locale: &str) -> &'static str {
+    match normalize_locale_tag(locale).as_str() {
+        "id" => "Selamat datang di Dardcor Code",
+        "ja" => "Dardcor Code へようこそ",
+        "zh-cn" => "欢迎使用 Dardcor Code",
+        _ => "Welcome to Dardcor Code",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_markers_summary(errors: usize, warnings: usize) -> String {
+    if errors == 0 && warnings == 0 {
+        return "No Problems".to_string();
+    }
+    format!("{errors} Errors, {warnings} Warnings")
+}
+
+#[allow(dead_code)]
+pub(crate) fn resolve_custom_editor_kind(ext: &str) -> &'static str {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if is_image_preview_extension(&clean) {
+        return "image";
+    }
+    match clean.as_str() {
+        "ipynb" => "notebook",
+        "md" | "markdown" => "markdown",
+        _ => "text",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_browser_preview_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    if trimmed.starts_with("localhost") || trimmed.starts_with("127.0.0.1") {
+        return format!("http://{trimmed}");
+    }
+    format!("https://{trimmed}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn default_external_terminal_program() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "powershell.exe"
+    } else {
+        "bash"
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_auth_session_label(provider: &str, account: Option<&str>) -> String {
+    match account {
+        Some(acc) if !acc.trim().is_empty() => format!("{provider} ({acc})"),
+        _ => format!("{provider} (Signed out)"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExtensionManifestSummary {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) publisher: String,
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_extension_manifest(json_str: &str) -> Option<ExtensionManifestSummary> {
+    let val = serde_json::from_str::<serde_json::Value>(json_str).ok()?;
+    Some(ExtensionManifestSummary {
+        name: val.get("name")?.as_str()?.to_string(),
+        version: val.get("version")?.as_str()?.to_string(),
+        publisher: val
+            .get("publisher")
+            .and_then(|p| p.as_str())
+            .unwrap_or("unknown")
+            .to_string(),
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn append_output_line(buf: &mut Vec<String>, line: &str, max_lines: usize) {
+    if max_lines == 0 {
+        return;
+    }
+    buf.push(line.to_string());
+    if buf.len() > max_lines {
+        let excess = buf.len() - max_lines;
+        buf.drain(..excess);
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn aria_live_announcement(role: &str, msg: &str) -> String {
+    format!("[{role}] {msg}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum VoiceState {
+    Idle,
+    Listening,
+    Speaking,
+}
+
+#[allow(dead_code)]
+pub(crate) fn voice_status_label(state: VoiceState) -> &'static str {
+    match state {
+        VoiceState::Idle => "Voice Ready",
+        VoiceState::Listening => "Listening...",
+        VoiceState::Speaking => "Speaking...",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn bracket_pair_depth_color_index(depth: usize, palette_len: usize) -> usize {
+    if palette_len == 0 {
+        return 0;
+    }
+    depth % palette_len
+}
+
+#[allow(dead_code)]
+pub(crate) fn acceptance_rate_percent(accepted: u64, rejected: u64) -> u8 {
+    let total = accepted.saturating_add(rejected);
+    if total == 0 {
+        return 0;
+    }
+    ((accepted.saturating_mul(100)) / total) as u8
+}
+
+#[allow(dead_code)]
+pub(crate) fn should_open_in_workspace(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn filter_outline_symbols<'a>(symbols: &'a [&'a str], query: &str) -> Vec<&'a str> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return symbols.to_vec();
+    }
+    symbols
+        .iter()
+        .copied()
+        .filter(|s| s.to_ascii_lowercase().contains(&q))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_remote_authority(authority: &str) -> Option<(&str, &str)> {
+    authority.split_once('+')
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_timeline_timestamp_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{secs}s")
+}
+
+pub(crate) fn format_search_editor_header(query: &str, result_count: usize) -> String {
+    format!("# Search: {query} ({result_count} results)")
+}
+
+pub(crate) fn parse_breakpoint_spec(spec: &str) -> Option<(&str, usize)> {
+    let (file, line_str) = spec.rsplit_once(':')?;
+    let line = line_str.trim().parse::<usize>().ok()?;
+    Some((file.trim(), line))
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_scm_commit_summary(branch: &str, staged: usize, unstaged: usize) -> String {
+    format!("{branch} (+{staged} staged, {unstaged} unstaged)")
+}
+
+#[allow(dead_code)]
+pub(crate) fn fuzzy_match_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut chars = needle.chars().map(|c| c.to_ascii_lowercase());
+    let Some(mut cur) = chars.next() else {
+        return true;
+    };
+    for h in haystack.chars().map(|c| c.to_ascii_lowercase()) {
+        if h == cur {
+            match chars.next() {
+                Some(next) => cur = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_foldable_blocks(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut blocks = 0usize;
+    for ch in text.chars() {
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' && depth > 0 {
+            depth -= 1;
+            blocks += 1;
+        }
+    }
+    blocks
+}
+
+#[allow(dead_code)]
+pub(crate) fn trim_trailing_whitespace_lines(text: &str) -> String {
+    text.lines()
+        .map(|l| l.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_binary_file_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str(),
+        "exe" | "dll" | "so" | "dylib" | "bin" | "wasm" | "pdf" | "zip" | "tar" | "gz"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_chat_token_usage(input_tokens: u64, output_tokens: u64) -> String {
+    format!("Tokens: {input_tokens} in / {output_tokens} out")
+}
+
+#[allow(dead_code)]
+pub(crate) fn trim_ghost_text_suggestion(suggestion: &str, max_chars: usize) -> String {
+    let first_line = suggestion.lines().next().unwrap_or("");
+    first_line.chars().take(max_chars).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_mcp_server_badge(name: &str, tool_count: usize) -> String {
+    format!("MCP: {name} ({tool_count} tools)")
+}
+
+#[allow(dead_code)]
+pub(crate) fn filter_settings_keys<'a>(keys: &'a [&'a str], query: &str) -> Vec<&'a str> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return keys.to_vec();
+    }
+    keys.iter()
+        .copied()
+        .filter(|k| k.to_ascii_lowercase().contains(&q))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_command_palette_entry(category: &str, title: &str) -> String {
+    if category.trim().is_empty() {
+        return title.to_string();
+    }
+    format!("{category}: {title}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_editor_zoom_percent(zoom: u16) -> u16 {
+    zoom.clamp(50, 300)
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_github_repo_slug(remote_url: &str) -> Option<(String, String)> {
+    let trimmed = remote_url.trim().trim_end_matches(".git");
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))?;
+    let (owner, repo) = rest.split_once('/')?;
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+#[allow(dead_code)]
+pub(crate) fn list_wrap_selection(index: usize, len: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if down {
+        (index + 1) % len
+    } else if index == 0 {
+        len - 1
+    } else {
+        index - 1
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn onboarding_completion_percent(completed: usize, total: usize) -> u8 {
+    if total == 0 {
+        return 100;
+    }
+    ((completed.min(total) * 100) / total) as u8
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_keybinding_chord(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| {
+            let t = part.trim();
+            let mut chars = t.chars();
+            match chars.next() {
+                Some(first) => {
+                    first.to_ascii_uppercase().to_string() + &chars.as_str().to_ascii_lowercase()
+                }
+                None => String::new(),
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_terminal_shell_safe(cmd: &str) -> bool {
+    let lower = cmd.trim().to_ascii_lowercase();
+    !(lower.contains("rm -rf /") || lower.contains("format c:"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn workspace_folder_display_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_valid_git_branch_name(name: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && !t.contains(' ')
+        && !t.contains("..")
+        && !t.starts_with('-')
+        && !t.ends_with('/')
+}
+
+#[allow(dead_code)]
+pub(crate) fn compare_explorer_entries(
+    a_name: &str,
+    a_is_dir: bool,
+    b_name: &str,
+    b_is_dir: bool,
+) -> std::cmp::Ordering {
+    b_is_dir.cmp(&a_is_dir).then_with(|| {
+        a_name
+            .to_ascii_lowercase()
+            .cmp(&b_name.to_ascii_lowercase())
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_statusbar_item(text: &str, tooltip: Option<&str>) -> String {
+    match tooltip {
+        Some(tip) if !tip.trim().is_empty() => format!("{text} ({tip})"),
+        _ => text.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_notification_toast(severity: &str, message: &str) -> String {
+    format!(
+        "[{}] {}",
+        severity.trim().to_ascii_uppercase(),
+        message.trim()
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn split_breadcrumb_segments(path: &str) -> Vec<&str> {
+    path.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_dirty_tab_title(name: &str, dirty: bool) -> String {
+    if dirty {
+        format!("{name} •")
+    } else {
+        name.to_string()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_case_insensitive_matches(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    haystack
+        .to_ascii_lowercase()
+        .matches(&needle.to_ascii_lowercase())
+        .count()
+}
+
+#[allow(dead_code)]
+pub(crate) fn minimap_scroll_ratio(top_line: usize, total_lines: usize) -> f32 {
+    if total_lines <= 1 {
+        return 0.0;
+    }
+    (top_line.min(total_lines - 1) as f32) / ((total_lines - 1) as f32)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_hover_signature(lang_id: &str, sig: &str) -> String {
+    format!("```{lang_id}\n{sig}\n```")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dark_theme_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    !(lower.contains("light") || lower.contains("latte") || lower.contains("day"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn file_icon_glyph_for_ext(ext: &str) -> &'static str {
+    match ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "rs" => "🦀",
+        "ts" | "tsx" => "TS",
+        "js" | "jsx" => "JS",
+        "py" => "PY",
+        "md" => "MD",
+        "json" => "{}",
+        "toml" | "yaml" | "yml" => "CFG",
+        _ => "FILE",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn compute_line_height_px(font_size: f32) -> f32 {
+    let ratio = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
+    (font_size * ratio).round().max(8.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_router_endpoint_url(port: u16, path: &str) -> String {
+    let clean = path.trim_start_matches('/');
+    format!("http://127.0.0.1:{port}/{clean}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn sanitize_profile_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn dedup_recent_workspaces(paths: &[&str], max_items: usize) -> Vec<String> {
+    let mut seen = Vec::new();
+    for p in paths {
+        let s = (*p).to_string();
+        if !seen.contains(&s) {
+            seen.push(s);
+            if seen.len() >= max_items {
+                break;
+            }
+        }
+    }
+    seen
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_window_title(workspace: Option<&str>, active_file: Option<&str>) -> String {
+    match (active_file, workspace) {
+        (Some(f), Some(w)) => format!("{f} - {w} - Dardcor Code"),
+        (Some(f), None) => format!("{f} - Dardcor Code"),
+        (None, Some(w)) => format!("{w} - Dardcor Code"),
+        (None, None) => "Dardcor Code".to_string(),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_panel_height_px(height: f32, max_height: f32) -> f32 {
+    height.clamp(96.0, max_height.max(96.0))
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_menu_shortcut_label(label: &str, shortcut: Option<&str>) -> String {
+    match shortcut {
+        Some(sc) if !sc.trim().is_empty() => format!("{label} ({sc})"),
+        _ => label.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_sidebar_width_px(width: f32, max_width: f32) -> f32 {
+    width.clamp(160.0, max_width.max(160.0))
+}
+
+#[allow(dead_code)]
+pub(crate) fn compute_layout_split_ratio(part_px: f32, total_px: f32) -> f32 {
+    if total_px <= 0.0 {
+        return 0.0;
+    }
+    (part_px / total_px).clamp(0.0, 1.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_confirm_dialog_prompt(action: &str, target: &str) -> String {
+    format!("Are you sure you want to {action} '{target}'?")
+}
+
+#[allow(dead_code)]
+pub(crate) fn compute_scrollbar_thumb_ratio(visible_lines: usize, total_lines: usize) -> f32 {
+    if total_lines == 0 {
+        return 1.0;
+    }
+    (visible_lines as f32 / total_lines as f32).clamp(0.05, 1.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn wrap_line_at_column(line: &str, max_cols: usize) -> Vec<String> {
+    if max_cols == 0 || line.is_empty() {
+        return vec![line.to_string()];
+    }
+    let chars: Vec<char> = line.chars().collect();
+    chars
+        .chunks(max_cols)
+        .map(|chunk| chunk.iter().collect())
+        .collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_indent_string(tab_size: usize, use_tabs: bool) -> String {
+    if use_tabs {
+        "\t".to_string()
+    } else {
+        " ".repeat(tab_size)
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_cursor_position_badge(line: usize, col: usize, sel_chars: usize) -> String {
+    if sel_chars > 0 {
+        format!("Ln {line}, Col {col} ({sel_chars} selected)")
+    } else {
+        format!("Ln {line}, Col {col}")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_cursor_line_col(line: usize, col: usize, total_lines: usize) -> (usize, usize) {
+    let max_line = total_lines.max(1);
+    (line.clamp(1, max_line), col.max(1))
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_clipboard_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_media_router_endpoint(path: &str) -> bool {
+    let p = path.trim();
+    p.starts_with("/v1/audio/")
+        || p.starts_with("/v1/videos/")
+        || p.starts_with("/api/media-providers/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_tts_voice_label(provider: &str, voice_id: &str) -> String {
+    format!("{provider}: {voice_id}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_playback_speed(speed: f32) -> f32 {
+    speed.clamp(0.25, 4.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_about_dialog_text(version: &str, os_name: &str) -> String {
+    format!("Dardcor Code v{version} ({os_name})")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_update_available(current: &str, latest: &str) -> bool {
+    let c = current.trim().trim_start_matches('v');
+    let l = latest.trim().trim_start_matches('v');
+    !l.is_empty() && c != l
+}
+
+#[allow(dead_code)]
+pub(crate) fn sanitize_telemetry_event_name(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace([' ', '/'], "_")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_screencast_key_overlay(key: &str, ctrl: bool, shift: bool) -> String {
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(key.trim());
+    parts.join("+")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_zen_mode_chrome_hidden(zen_mode: bool) -> bool {
+    zen_mode
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_valid_http_proxy_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("socks5://")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_storage_size_kb(bytes: u64) -> String {
+    let kb = bytes / 1024;
+    format!("{kb} KB")
+}
+
+#[allow(dead_code)]
+pub(crate) fn detect_eol_sequence(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "CRLF"
+    } else {
+        "LF"
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn convert_eol_sequence(text: &str, target_eol: &str) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    if target_eol.eq_ignore_ascii_case("CRLF") {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_terminal_tab_title(shell_name: &str, pid: Option<u32>) -> String {
+    match pid {
+        Some(p) => format!("{shell_name} ({p})"),
+        None => shell_name.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_diff_hunk_changes(diff_text: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in diff_text.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_workspace_trusted_path(path: &str, untrusted_prefixes: &[&str]) -> bool {
+    let norm = path.trim().replace('\\', "/").to_ascii_lowercase();
+    !untrusted_prefixes
+        .iter()
+        .any(|p| norm.starts_with(&p.trim().replace('\\', "/").to_ascii_lowercase()))
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_release_notes_title(version: &str) -> String {
+    format!(
+        "Dardcor Code v{} Release Notes",
+        version.trim().trim_start_matches('v')
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_layout_state_summary(
+    sidebar_open: bool,
+    panel_open: bool,
+    aux_open: bool,
+) -> String {
+    format!("sidebar={sidebar_open},panel={panel_open},aux={aux_open}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn extract_file_line_link(line: &str) -> Option<(&str, usize)> {
+    let trimmed = line.trim().strip_prefix("-->")?.trim();
+    let mut parts = trimmed.split(':');
+    let file = parts.next()?.trim();
+    let line_num = parts.next()?.trim().parse::<usize>().ok()?;
+    Some((file, line_num))
+}
+
+#[allow(dead_code)]
+pub(crate) fn replace_case_sensitive(text: &str, from: &str, to: &str) -> (String, usize) {
+    if from.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let count = text.matches(from).count();
+    (text.replace(from, to), count)
+}
+
+#[allow(dead_code)]
+pub(crate) fn matches_simple_glob(path: &str, pattern: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() || p == "*" {
+        return true;
+    }
+    if let Some(ext) = p.strip_prefix("*.") {
+        return path.ends_with(&format!(".{ext}"));
+    }
+    path.contains(p)
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ignored_watch_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/");
+    norm.contains("/.git/")
+        || norm.starts_with(".git/")
+        || norm.contains("/target/")
+        || norm.starts_with("target/")
+        || norm.contains("/node_modules/")
+        || norm.starts_with("node_modules/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn diagnostic_severity_icon(severity: &str) -> &'static str {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "error" => "E",
+        "warning" | "warn" => "W",
+        "info" => "I",
+        _ => "H",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn has_keybinding_conflict(bindings: &[(&str, &str)], candidate_key: &str) -> bool {
+    let norm = normalize_keybinding_chord(candidate_key);
+    bindings
+        .iter()
+        .any(|(_, k)| normalize_keybinding_chord(k) == norm)
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_editor_split_ratio(ratio: f32) -> f32 {
+    ratio.clamp(0.15, 0.85)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dedup_cursor_lines(lines: &[usize]) -> Vec<usize> {
+    let mut out = lines.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+#[allow(dead_code)]
+pub(crate) fn truncate_hover_tooltip(text: &str, max_len: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_len {
+        return text.to_string();
+    }
+    let keep = max_len.saturating_sub(3);
+    let prefix: String = chars[..keep].iter().collect();
+    format!("{prefix}...")
+}
+
+#[allow(dead_code)]
+pub(crate) fn rank_completion_prefix(candidates: &[&str], prefix: &str) -> Vec<String> {
+    let p = prefix.trim().to_ascii_lowercase();
+    let mut starts = Vec::new();
+    let mut contains = Vec::new();
+    for c in candidates {
+        let lower = c.to_ascii_lowercase();
+        if lower.starts_with(&p) {
+            starts.push((*c).to_string());
+        } else if lower.contains(&p) {
+            contains.push((*c).to_string());
+        }
+    }
+    starts.extend(contains);
+    starts
+}
+
+#[allow(dead_code)]
+pub(crate) fn estimate_prompt_tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_git_blame_annotation(author: &str, commit_short: &str) -> String {
+    format!("{author} ({commit_short})")
+}
+
+#[allow(dead_code)]
+pub(crate) fn symbol_kind_badge(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "function" | "fn" | "method" => "fn",
+        "struct" | "class" => "S",
+        "enum" => "E",
+        "trait" | "interface" => "T",
+        "module" | "mod" => "M",
+        _ => "K",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn detect_bom_encoding(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        "UTF-8 BOM"
+    } else if bytes.starts_with(&[0xFF, 0xFE]) {
+        "UTF-16 LE"
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        "UTF-16 BE"
+    } else {
+        "UTF-8"
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_document_stats(text: &str) -> (usize, usize, usize) {
+    let lines = if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    };
+    let words = text.split_whitespace().count();
+    let chars = text.chars().count();
+    (lines, words, chars)
+}
+
+#[allow(dead_code)]
+pub(crate) fn move_tab_index(len: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    if from < len && to < len && from != to {
+        let item = order.remove(from);
+        order.insert(to, item);
+    }
+    order
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_dirty_flags(flags: &[bool]) -> usize {
+    flags.iter().filter(|&&d| d).count()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_stash_label(index: usize, msg: &str) -> String {
+    format!("stash@{{{index}}}: {}", msg.trim())
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_valid_commit_subject(msg: &str) -> bool {
+    let first = msg.lines().next().unwrap_or("").trim();
+    !first.is_empty() && first.chars().count() <= 72
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_git_remote_https(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches(".git");
+    if let Some(rest) = trimmed.strip_prefix("git@") {
+        if let Some((host, path)) = rest.split_once(':') {
+            return format!("https://{host}/{path}");
+        }
+    }
+    trimmed.to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_valid_json_text(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok()
+}
+
+#[allow(dead_code)]
+pub(crate) fn extract_query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    let (_, query) = url.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_latency_ms(ms: u64) -> String {
+    if ms >= 1000 {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_forwarded_port_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_memory_mb(mb: u32) -> String {
+    if mb >= 1024 {
+        format!("{:.1} GB", f64::from(mb) / 1024.0)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_cpu_percent(pct: f32) -> String {
+    format!("{:.1}%", pct.clamp(0.0, 100.0))
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_uptime_seconds(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_display_path(path: &str) -> String {
+    path.trim().replace('\\', "/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_semver_triple(v: &str) -> Option<(u64, u64, u64)> {
+    let clean = v.trim().trim_start_matches('v');
+    let mut parts = clean.split('.');
+    let maj = parts.next()?.parse::<u64>().ok()?;
+    let min = parts.next()?.parse::<u64>().ok()?;
+    let pat = parts.next()?.parse::<u64>().ok()?;
+    Some((maj, min, pat))
+}
+
+#[allow(dead_code)]
+pub(crate) fn truncate_breadcrumb_segments<'a>(
+    segments: &'a [&'a str],
+    max_items: usize,
+) -> Vec<&'a str> {
+    if segments.len() <= max_items {
+        return segments.to_vec();
+    }
+    segments[segments.len() - max_items..].to_vec()
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_snippet_tabstops(template: &str) -> usize {
+    let bytes = template.as_bytes();
+    let mut count = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next.is_ascii_digit() || next == b'{' {
+                count += 1;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+#[allow(dead_code)]
+pub(crate) fn score_quick_open_match(candidate: &str, query: &str) -> u32 {
+    if query.is_empty() {
+        return 1;
+    }
+    let c = candidate.to_ascii_lowercase();
+    let q = query.to_ascii_lowercase();
+    if c == q {
+        100
+    } else if c.starts_with(&q) {
+        80
+    } else if c.contains(&q) {
+        50
+    } else {
+        0
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_terminal_cwd_label(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("~")
+        .to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn replace_first_occurrence(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    haystack.replacen(needle, replacement, 1)
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_editor_lines(content: &str) -> usize {
+    if content.is_empty() {
+        return 1;
+    }
+    content.split('\n').count()
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_editor_words(content: &str) -> usize {
+    content.split_whitespace().count()
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_editor_chars(content: &str) -> usize {
+    content.chars().filter(|c| *c != '\n' && *c != '\r').count()
+}
+
+#[allow(dead_code)]
+pub(crate) fn detect_line_ending_label(content: &str) -> &'static str {
+    if content.contains("\r\n") {
+        "CRLF"
+    } else {
+        "LF"
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn shorten_git_branch_label(branch: &str, max_len: usize) -> String {
+    if branch.chars().count() <= max_len || max_len < 4 {
+        return branch.to_string();
+    }
+    let prefix: String = branch.chars().take(max_len - 3).collect();
+    format!("{prefix}...")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_tab_title_with_dirty(title: &str, is_dirty: bool) -> String {
+    if is_dirty {
+        format!("{title} *")
+    } else {
+        title.to_string()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn diagnostic_severity_label(level: u8) -> &'static str {
+    match level {
+        1 => "Error",
+        2 => "Warning",
+        3 => "Info",
+        _ => "Hint",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_zoom_percentage_label(scale: f32) -> String {
+    let pct = (scale * 100.0).round() as i32;
+    format!("{pct}%")
+}
+
+#[allow(dead_code)]
+pub(crate) fn normalize_keybinding_label(shortcut: &str) -> String {
+    shortcut
+        .split('+')
+        .map(|part| part.trim().to_ascii_uppercase())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_valid_extension_id(id: &str) -> bool {
+    let mut parts = id.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(pub_name), Some(ext_name), None) => {
+            !pub_name.is_empty()
+                && !ext_name.is_empty()
+                && pub_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && ext_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        }
+        _ => false,
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_hidden_dotfile(name: &str) -> bool {
+    name.starts_with('.') && name.len() > 1 && name != ".."
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_file_size_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn language_name_from_extension(ext: &str) -> &'static str {
+    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "rs" => "Rust",
+        "ts" | "tsx" => "TypeScript",
+        "js" | "jsx" => "JavaScript",
+        "py" => "Python",
+        "json" => "JSON",
+        "md" => "Markdown",
+        _ => "Plain Text",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_markdown_file_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "md" | "mdx" | "markdown"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_encoding_status_label(encoding: &str, has_bom: bool) -> String {
+    let upper = encoding.trim().to_ascii_uppercase();
+    if has_bom {
+        format!("{upper} with BOM")
+    } else {
+        upper
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ignored_workspace_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | "dist" | "build" | ".next" | "__pycache__"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_terminal_exit_code_label(code: i32) -> String {
+    if code == 0 {
+        "Exited (0)".to_string()
+    } else {
+        format!("Failed ({code})")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn short_git_commit_hash(sha: &str) -> String {
+    sha.trim().chars().take(7).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_notification_badge_count(count: usize) -> String {
+    if count == 0 {
+        String::new()
+    } else if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_editor_tab_size(size: usize) -> usize {
+    size.clamp(1, 8)
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_diff_added_removed(diff: &str) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_selection_non_empty(
+    start_line: usize,
+    start_col: usize,
+    end_line: usize,
+    end_col: usize,
+) -> bool {
+    start_line != end_line || start_col != end_col
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_aux_sidebar_width_px(width: f32, min_w: f32, max_w: f32) -> f32 {
+    width.clamp(min_w, max_w)
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_statusbar_ln_col(line: usize, col: usize) -> String {
+    format!("Ln {line}, Col {col}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dark_rgb_background(r: u8, g: u8, b: u8) -> bool {
+    let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+    luma < 128.0
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_rgb_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_http_or_https_url(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rust_source_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".rs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_json_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".json") || lower.ends_with(".jsonc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_toml_config_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".toml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_yaml_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".yaml") || lower.ends_with(".yml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lockfile_path(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "cargo.lock" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn git_status_code_label(code: char) -> &'static str {
+    match code {
+        'M' => "Modified",
+        'A' => "Added",
+        'D' => "Deleted",
+        'R' => "Renamed",
+        '?' => "Untracked",
+        _ => "Unknown",
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn has_git_conflict_markers(content: &str) -> bool {
+    content.contains("<<<<<<<") && content.contains("=======") && content.contains(">>>>>>>")
+}
+
+#[allow(dead_code)]
+pub(crate) fn ensure_final_newline(content: &str) -> String {
+    if content.is_empty() || content.ends_with('\n') {
+        content.to_string()
+    } else {
+        format!("{content}\n")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn strip_utf8_bom(content: &str) -> &str {
+    content.strip_prefix('\u{feff}').unwrap_or(content)
+}
+
+#[allow(dead_code)]
+pub(crate) fn split_filename_ext(path: &str) -> (&str, &str) {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ext),
+        _ => (name, ""),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_blank_buffer(content: &str) -> bool {
+    content.trim().is_empty()
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_selection_count_badge(chars: usize) -> String {
+    if chars == 0 {
+        String::new()
+    } else {
+        format!("({chars} selected)")
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_env_config_file(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == ".env" || name.starts_with(".env.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn leading_indent_columns(line: &str, tab_size: usize) -> usize {
+    let mut cols = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => cols += 1,
+            '\t' => cols += tab_size,
+            _ => break,
+        }
+    }
+    cols
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_powershell_executable(shell: &str) -> bool {
+    let lower = shell.trim().to_ascii_lowercase();
+    lower.ends_with("powershell.exe")
+        || lower.ends_with("powershell")
+        || lower.ends_with("pwsh.exe")
+        || lower.ends_with("pwsh")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_test_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with("_test.rs")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".test.js")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn mask_api_key_preview(key: &str) -> String {
+    let chars: Vec<char> = key.trim().chars().collect();
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}...{tail}")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_token_usage_label(used: usize, limit: usize) -> String {
+    format!("{used}/{limit} tok")
+}
+
+#[allow(dead_code)]
+pub(crate) fn clamp_editor_font_size(px: f32) -> f32 {
+    px.clamp(8.0, 48.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_comment_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("//") || trimmed.starts_with('#')
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_image_file_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ssh_git_remote(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("git@") || trimmed.starts_with("ssh://")
+}
+
+#[allow(dead_code)]
+pub(crate) fn format_pinned_tab_title(title: &str, pinned: bool) -> String {
+    if pinned {
+        format!("[P] {title}")
+    } else {
+        title.to_string()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_whitespace_only_line(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cargo_manifest_path(path: &str) -> bool {
+    path.trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .eq_ignore_ascii_case("Cargo.toml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_package_json_path(path: &str) -> bool {
+    path.trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .eq_ignore_ascii_case("package.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_readme_path(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == "readme" || name.starts_with("readme.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_license_path(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == "license" || name.starts_with("license.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dockerfile_path(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == "dockerfile" || name.starts_with("dockerfile.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_makefile_path(path: &str) -> bool {
+    let name = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == "makefile" || name == "gnumakefile"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sql_script_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".sql")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shell_script_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".ps1")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_stylesheet_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".css")
+        || lower.ends_with(".scss")
+        || lower.ends_with(".sass")
+        || lower.ends_with(".less")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_html_template_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_python_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".py") || lower.ends_with(".pyi")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_typescript_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".mts")
+        || lower.ends_with(".cts")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_javascript_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".js")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_go_source_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".go")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_c_cpp_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".c")
+        || lower.ends_with(".h")
+        || lower.ends_with(".cpp")
+        || lower.ends_with(".hpp")
+        || lower.ends_with(".cc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jvm_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".java") || lower.ends_with(".kt") || lower.ends_with(".kts")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ruby_source_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    trimmed.to_ascii_lowercase().ends_with(".rb") || name.eq_ignore_ascii_case("Gemfile")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_php_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".php") || lower.ends_with(".phtml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_swift_source_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".swift")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dart_source_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".dart")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sfc_component_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".vue") || lower.ends_with(".svelte")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xml_markup_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".xml") || lower.ends_with(".plist") || lower.ends_with(".xhtml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_svg_vector_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".svg")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_wasm_binary_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".wasm") || lower.ends_with(".wat")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_archive_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".7z")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_font_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".ttf")
+        || lower.ends_with(".otf")
+        || lower.ends_with(".woff")
+        || lower.ends_with(".woff2")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_audio_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".mp3")
+        || lower.ends_with(".wav")
+        || lower.ends_with(".ogg")
+        || lower.ends_with(".flac")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_video_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".mp4")
+        || lower.ends_with(".webm")
+        || lower.ends_with(".mov")
+        || lower.ends_with(".mkv")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pdf_document_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".pdf")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_csv_table_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".csv") || lower.ends_with(".tsv")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_log_file_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".log")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_certificate_or_key_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".pem")
+        || lower.ends_with(".crt")
+        || lower.ends_with(".cer")
+        || lower.ends_with(".key")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_graphql_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".graphql") || lower.ends_with(".gql")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_protobuf_schema_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".proto")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_terraform_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".tf") || lower.ends_with(".tfvars")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_prisma_schema_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".prisma")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sourcemap_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".js.map") || lower.ends_with(".css.map") || lower.ends_with(".map")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_minified_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".min.js") || lower.ends_with(".min.css")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_typescript_declaration_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jupyter_notebook_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".ipynb")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ini_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".ini") || lower.ends_with(".cfg") || lower.ends_with(".conf")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lua_script_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".lua")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_r_script_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".r") || lower.ends_with(".rmd")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_elixir_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".ex") || lower.ends_with(".exs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_haskell_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".hs") || lower.ends_with(".lhs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_scala_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".scala") || lower.ends_with(".sc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_zig_source_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".zig") || lower.ends_with(".zon")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nix_expression_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".nix")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cmake_build_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "cmakelists.txt" || lower.ends_with(".cmake")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gradle_build_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".gradle") || lower.ends_with(".gradle.kts")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_bazel_build_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "build.bazel" || name == "workspace.bazel" || lower.ends_with(".bzl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_powershell_script_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".ps1") || lower.ends_with(".psm1") || lower.ends_with(".psd1")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_windows_batch_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".bat") || lower.ends_with(".cmd")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cargo_lock_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == "cargo.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_git_meta_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".gitignore" || name == ".gitattributes" || name == ".gitmodules"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_editorconfig_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == ".editorconfig"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tsconfig_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "tsconfig.json" || (name.starts_with("tsconfig.") && name.ends_with(".json"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_eslint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with(".eslintrc") || name.starts_with("eslint.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_prettier_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with(".prettierrc") || name.starts_with("prettier.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_docker_compose_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("docker-compose") && (name.ends_with(".yml") || name.ends_with(".yaml"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_helm_chart_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "chart.yaml" || name == "values.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_github_workflow_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower.contains(".github/workflows/") && (lower.ends_with(".yml") || lower.ends_with(".yaml"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gitlab_ci_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == ".gitlab-ci.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_kustomization_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "kustomization.yaml" || name == "kustomization.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ansible_inventory_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "ansible.cfg"
+        || name == "hosts.ini"
+        || name == "inventory.yml"
+        || name == "inventory.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_procfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "procfile" || name.starts_with("procfile.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_justfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "justfile" || name == ".justfile"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_renovate_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "renovate.json" || name == "renovate.json5" || name == ".renovaterc.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dependabot_config_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower.ends_with(".github/dependabot.yml") || lower.ends_with(".github/dependabot.yaml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_devcontainer_config_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower.ends_with("devcontainer.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_npmrc_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == ".npmrc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nvmrc_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == ".nvmrc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_python_requirements_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "requirements.txt" || (name.starts_with("requirements-") && name.ends_with(".txt"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pyproject_toml_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == "pyproject.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gemfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "gemfile" || name == "gemfile.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_composer_json_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "composer.json" || name == "composer.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pubspec_yaml_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "pubspec.yaml" || name == "pubspec.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_go_mod_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "go.mod" || name == "go.sum"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_maven_pom_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == "pom.xml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_js_lockfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "package-lock.json"
+        || name == "pnpm-lock.yaml"
+        || name == "yarn.lock"
+        || name == "bun.lockb"
+        || name == "bun.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cargo_config_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower.ends_with(".cargo/config.toml") || lower.ends_with(".cargo/config")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rust_toolchain_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "rust-toolchain.toml" || name == "rust-toolchain"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_clippy_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "clippy.toml" || name == ".clippy.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rustfmt_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "rustfmt.toml" || name == ".rustfmt.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cargo_deny_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("") == "deny.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_biome_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "biome.json" || name == "biome.jsonc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_turborepo_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "turbo.json" || name == "turbo.jsonc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vite_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("vite.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nextjs_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("next.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tailwind_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("tailwind.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_postcss_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("postcss.config.") || name == ".postcssrc" || name == ".postcssrc.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vitest_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("vitest.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jest_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("jest.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_playwright_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("playwright.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cypress_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("cypress.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_webpack_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("webpack.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rollup_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("rollup.config.")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_babel_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("babel.config.") || name.starts_with(".babelrc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ignore_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".dockerignore"
+        || name == ".eslintignore"
+        || name == ".prettierignore"
+        || name == ".npmignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_env_example_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".env.example"
+        || name == ".env.sample"
+        || name == ".env.template"
+        || name == "env.example"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_env_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".env"
+        || (name.starts_with(".env.")
+            && name != ".env.example"
+            && name != ".env.sample"
+            && name != ".env.template")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_docker_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "dockerfile" || name.starts_with("dockerfile.") || name.ends_with(".dockerfile")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vagrantfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "vagrantfile"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tiltfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "tiltfile" || name.ends_with(".tiltfile")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_skaffold_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "skaffold.yaml" || name == "skaffold.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_earthfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "earthfile" || name.ends_with(".earthfile")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nix_flake_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "flake.nix" || name == "flake.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cargo_toml_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "cargo.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_deno_json_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "deno.json" || name == "deno.jsonc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_bun_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "bunfig.toml" || name == "bun.lockb" || name == "bun.lock"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pnpm_workspace_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "pnpm-workspace.yaml" || name == "pnpm-workspace.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nx_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "nx.json" || name == "project.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lerna_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "lerna.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rush_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "rush.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_moon_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "moon.yml" || name == "moon.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_changesets_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.changeset/config.json") || lower == ".changeset/config.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_semantic_release_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".releaserc"
+        || name == ".releaserc.json"
+        || name == ".releaserc.yml"
+        || name == ".releaserc.yaml"
+        || name == "release.config.js"
+        || name == "release.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_commitlint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "commitlint.config.js"
+        || name == "commitlint.config.mjs"
+        || name == "commitlint.config.ts"
+        || name == ".commitlintrc.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_husky_hook_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.contains("/.husky/") || lower.starts_with(".husky/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lint_staged_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".lintstagedrc"
+        || name == ".lintstagedrc.json"
+        || name == "lint-staged.config.js"
+        || name == "lint-staged.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_stylelint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".stylelintrc"
+        || name == ".stylelintrc.json"
+        || name == "stylelint.config.js"
+        || name == "stylelint.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_storybook_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.contains("/.storybook/") || lower.starts_with(".storybook/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_histoire_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "histoire.config.ts" || name == "histoire.config.js"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_docusaurus_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "docusaurus.config.js"
+        || name == "docusaurus.config.ts"
+        || name == "docusaurus.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_astro_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "astro.config.mjs" || name == "astro.config.ts" || name == "astro.config.js"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nuxt_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "nuxt.config.ts" || name == "nuxt.config.js" || name == "nuxt.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_svelte_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "svelte.config.js" || name == "svelte.config.ts" || name == "svelte.config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_remix_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "remix.config.js" || name == "remix.config.mjs" || name == "remix.config.ts"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gatsby_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "gatsby-config.js" || name == "gatsby-config.ts" || name == "gatsby-config.mjs"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_angular_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "angular.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_capacitor_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "capacitor.config.ts"
+        || name == "capacitor.config.json"
+        || name == "capacitor.config.js"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tauri_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "tauri.conf.json" || name == "tauri.conf.json5"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_electron_builder_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "electron-builder.yml"
+        || name == "electron-builder.yaml"
+        || name == "electron-builder.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_expo_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "app.config.ts" || name == "app.config.js" || name == "eas.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vercel_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "vercel.json" || name == "now.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_netlify_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "netlify.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_wrangler_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "wrangler.toml" || name == "wrangler.json" || name == "wrangler.jsonc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_fly_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "fly.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_railway_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "railway.json" || name == "railway.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_render_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "render.yaml" || name == "render.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_serverless_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "serverless.yml" || name == "serverless.yaml" || name == "serverless.ts"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sst_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sst.config.ts" || name == "sst.config.js"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pulumi_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "pulumi.yaml" || name == "pulumi.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_bicep_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".bicep") || lower.ends_with(".bicepparam")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_terragrunt_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "terragrunt.hcl"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_packer_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".pkr.hcl") || lower.ends_with(".pkrvars.hcl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nomad_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".nomad") || lower.ends_with(".nomad.hcl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_waypoint_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "waypoint.hcl"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_consul_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "consul.hcl" || name == "consul.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vault_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "vault.hcl" || name == "vault.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_boundary_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "boundary.hcl" || name == "boundary.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_caddyfile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "caddyfile" || name.ends_with(".caddy")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_nginx_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "nginx.conf" || name.ends_with(".nginx.conf")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_traefik_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "traefik.yml" || name == "traefik.yaml" || name == "traefik.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_haproxy_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "haproxy.cfg" || name.ends_with(".haproxy.cfg")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_envoy_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "envoy.yaml" || name == "envoy.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_prometheus_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "prometheus.yml" || name == "prometheus.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_grafana_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "grafana.ini"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_otel_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "otel-collector-config.yaml" || name == "otel-collector-config.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_fluentbit_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "fluent-bit.conf" || name == "fluent-bit.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vector_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "vector.toml" || name == "vector.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_loki_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "loki-config.yaml" || name == "loki-config.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tempo_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "tempo.yaml" || name == "tempo.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_mimir_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "mimir.yaml" || name == "mimir.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_alertmanager_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "alertmanager.yml" || name == "alertmanager.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_blackbox_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "blackbox.yml" || name == "blackbox.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jaeger_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "jaeger.yaml" || name == "jaeger.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_zipkin_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "zipkin.yaml" || name == "zipkin.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_datadog_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "datadog.yaml" || name == "datadog.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sentry_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".sentryclirc"
+        || name == "sentry.properties"
+        || name == "sentry.client.config.ts"
+        || name == "sentry.server.config.ts"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_codecov_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "codecov.yml" || name == ".codecov.yml" || name == "codecov.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_coveralls_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".coveralls.yml" || name == "coveralls.yml" || name == ".coveralls.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sonarqube_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sonar-project.properties" || name == ".sonarcloud.properties"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_codeclimate_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".codeclimate.yml" || name == ".codeclimate.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_snyk_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".snyk" || name == ".snyk.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_trivy_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "trivy.yaml" || name == "trivy.yml" || name == ".trivyignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_semgrep_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".semgrep.yml" || name == ".semgrep.yaml" || name == ".semgrepignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gitleaks_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".gitleaks.toml" || name == "gitleaks.toml" || name == ".gitleaksignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_checkov_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".checkov.yaml" || name == ".checkov.yml" || name == "checkov.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tfsec_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".tfsec.yml" || name == "tfsec.yml" || name == ".tfsec/config.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tflint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".tflint.hcl" || name == "tflint.hcl"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_hadolint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".hadolint.yaml" || name == ".hadolint.yml" || name == "hadolint.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shellcheck_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".shellcheckrc" || name == "shellcheckrc"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_yamllint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".yamllint" || name == ".yamllint.yml" || name == ".yamllint.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_markdownlint_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".markdownlint.json"
+        || name == ".markdownlint.jsonc"
+        || name == ".markdownlint.yaml"
+        || name == ".markdownlint.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cspell_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "cspell.json" || name == ".cspell.json" || name == "cspell.config.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vale_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".vale.ini" || name == "vale.ini"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_alex_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".alexrc" || name == ".alexrc.yml" || name == ".alexignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lychee_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "lychee.toml" || name == ".lychee.toml" || name == ".lycheeignore"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_typos_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "_typos.toml" || name == "typos.toml" || name == ".typos.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_codespell_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".codespellrc" || name == "codespell.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pre_commit_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".pre-commit-config.yaml"
+        || name == ".pre-commit-config.yml"
+        || name == ".pre-commit-hooks.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_lefthook_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "lefthook.yml" || name == ".lefthook.yml" || name == "lefthook-local.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_danger_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "dangerfile.ts" || name == "dangerfile.js" || name == "dangerfile"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_mergify_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".mergify.yml" || name == "mergify.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_bors_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "bors.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_kodiak_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == ".kodiak.toml" || name == "kodiak.toml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_stale_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.github/stale.yml") || lower == ".github/stale.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_labeler_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.github/labeler.yml") || lower == ".github/labeler.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_release_drafter_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.github/release-drafter.yml") || lower == ".github/release-drafter.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_funding_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.github/funding.yml") || lower == ".github/funding.yml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_codeowners_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "codeowners"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_contributing_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "contributing.md" || name == "contributing.txt" || name == "contributing"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_security_policy_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "security.md" || name == "security.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_code_of_conduct_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "code_of_conduct.md" || name == "code_of_conduct.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_support_doc_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "support.md" || name == "support.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_changelog_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "changelog.md"
+        || name == "changelog.txt"
+        || name == "changes.md"
+        || name == "history.md"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_notice_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "notice" || name == "notice.md" || name == "notice.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_authors_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "authors" || name == "authors.md" || name == "authors.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_contributors_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "contributors" || name == "contributors.md" || name == "contributors.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_maintainers_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "maintainers" || name == "maintainers.md" || name == "maintainers.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_governance_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "governance.md" || name == "governance.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_roadmap_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "roadmap.md" || name == "roadmap.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_architecture_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "architecture.md" || name == "architecture.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_adr_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/adr/") || lower.starts_with("adr/") || lower.contains("/decisions/"))
+        && lower.ends_with(".md")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rfc_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/rfc/")
+        || lower.starts_with("rfc/")
+        || lower.contains("/rfcs/")
+        || lower.starts_with("rfcs/"))
+        && lower.ends_with(".md")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_runbook_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/runbook/")
+        || lower.starts_with("runbook/")
+        || lower.contains("/runbooks/")
+        || lower.starts_with("runbooks/"))
+        && lower.ends_with(".md")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_playbook_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/playbook/")
+        || lower.starts_with("playbook/")
+        || lower.contains("/playbooks/")
+        || lower.starts_with("playbooks/"))
+        && (lower.ends_with(".md") || lower.ends_with(".yml") || lower.ends_with(".yaml"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_postmortem_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/postmortem/")
+        || lower.starts_with("postmortem/")
+        || lower.contains("/postmortems/")
+        || lower.starts_with("postmortems/"))
+        && lower.ends_with(".md")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_incident_report_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    (lower.contains("/incident/")
+        || lower.starts_with("incident/")
+        || lower.contains("/incidents/")
+        || lower.starts_with("incidents/"))
+        && lower.ends_with(".md")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_slo_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "slo.yaml" || name == "slo.yml" || name == "slos.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sla_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sla.yaml" || name == "sla.yml" || name == "slas.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_oncall_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "oncall.yaml" || name == "oncall.yml" || name == "pagerduty.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_disaster_recovery_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "disaster-recovery.md" || name == "dr-plan.md" || name == "backup-restore.md"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_threat_model_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "threat-model.md" || name == "threat_model.md" || name == "threat-model.yaml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_compliance_doc_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "compliance.md" || name == "soc2.md" || name == "gdpr.md" || name == "hipaa.md"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_privacy_policy_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "privacy.md" || name == "privacy-policy.md" || name == "privacy.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_terms_of_service_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "terms.md" || name == "terms-of-service.md" || name == "tos.md"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_disclaimer_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "disclaimer.md" || name == "disclaimer.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_trademark_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "trademark.md" || name == "trademarks.md" || name == "trademark.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_patent_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "patents" || name == "patents.md" || name == "patents.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_copyright_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "copyright" || name == "copyright.md" || name == "copyright.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_third_party_notices_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "third-party-notices.txt"
+        || name == "third_party_notices.txt"
+        || name == "thirdparty.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sbom_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sbom.json"
+        || name == "bom.json"
+        || name.ends_with(".cdx.json")
+        || name.ends_with(".spdx.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_provenance_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".intoto.jsonl") || name == "provenance.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_attestation_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".sigstore.json") || name.ends_with(".attestation.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cosign_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".sig") || name.ends_with(".pem") || name == "cosign.pub"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gpg_key_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".asc") || name.ends_with(".gpg") || name.ends_with(".pgp")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_checksum_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sha256sums"
+        || name == "sha512sums"
+        || name.ends_with(".sha256")
+        || name.ends_with(".sha512")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_manifest_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "manifest.json" || name.ends_with(".webmanifest") || name == "app.manifest"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_robots_txt_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "robots.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sitemap_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "sitemap.xml" || name == "sitemap-index.xml"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_security_txt_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.ends_with("/.well-known/security.txt") || lower == ".well-known/security.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_humans_txt_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "humans.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ads_txt_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "ads.txt" || name == "app-ads.txt"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_funding_json_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "funding.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_well_known_file_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase().replace('\\', "/");
+    lower.contains("/.well-known/") || lower.starts_with(".well-known/")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_openapi_spec_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "openapi.yaml"
+        || name == "openapi.yml"
+        || name == "openapi.json"
+        || name == "swagger.yaml"
+        || name == "swagger.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_asyncapi_spec_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name == "asyncapi.yaml" || name == "asyncapi.yml" || name == "asyncapi.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_json_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".schema.json") || name == "schema.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_avro_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".avsc") || name.ends_with(".avdl") || name.ends_with(".avpr")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_thrift_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".thrift")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_capnp_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".capnp")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_flatbuffers_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".fbs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_smithy_model_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".smithy") || name == "smithy-build.json"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_cue_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".cue") || name == "cue.mod"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_raml_spec_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".raml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dhall_config_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".dhall")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xsd_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".xsd")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_wsdl_spec_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".wsdl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_rng_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".rng") || name.ends_with(".rnc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xslt_stylesheet_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".xsl") || name.ends_with(".xslt")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_schematron_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".sch")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xquery_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".xq") || name.ends_with(".xqy") || name.ends_with(".xquery")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xpath_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".xpath")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_xslfo_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".fo") || name.ends_with(".xslfo")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_turtle_rdf_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".ttl")
+        || name.ends_with(".trig")
+        || name.ends_with(".nt")
+        || name.ends_with(".nq")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jsonld_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".jsonld")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_owl_ontology_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".owl") || name.ends_with(".rdf") || name.ends_with(".rdfs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shacl_shape_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".shacl") || name.ends_with(".shex")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_n3_rdf_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".n3")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_mermaid_diagram_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".mmd") || name.ends_with(".mermaid")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_plantuml_diagram_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".puml") || name.ends_with(".plantuml") || name.ends_with(".iuml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_d2_diagram_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".d2")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_excalidraw_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".excalidraw") || name.ends_with(".excalidraw.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_drawio_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".drawio") || name.ends_with(".dio")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tldraw_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".tldr")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vega_spec_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".vg.json") || name.ends_with(".vl.json")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_geojson_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".geojson") || name.ends_with(".topojson")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_kml_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".kml") || name.ends_with(".kmz")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gpx_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".gpx")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_wkt_geometry_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".wkt") || name.ends_with(".wkb")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shapefile_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".shp")
+        || name.ends_with(".shx")
+        || name.ends_with(".dbf")
+        || name.ends_with(".prj")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_geopackage_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".gpkg")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_geotiff_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".geotiff") || name.ends_with(".tif") || name.ends_with(".tiff")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_mbtiles_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".mbtiles") || name.ends_with(".pmtiles")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_las_lidar_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".las") || name.ends_with(".laz")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_gltf_model_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".gltf") || name.ends_with(".glb")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_obj_mesh_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".obj") || name.ends_with(".mtl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_stl_mesh_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".stl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_fbx_model_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".fbx")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_usd_scene_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".usd")
+        || name.ends_with(".usda")
+        || name.ends_with(".usdc")
+        || name.ends_with(".usdz")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_step_cad_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".step")
+        || name.ends_with(".stp")
+        || name.ends_with(".iges")
+        || name.ends_with(".igs")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ply_mesh_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".ply")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_collada_model_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".dae")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_alembic_cache_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".abc")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_vdb_volume_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".vdb")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_exr_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".exr") || name.ends_with(".hdr")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dds_texture_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".dds") || name.ends_with(".ktx") || name.ends_with(".ktx2")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tga_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".tga")
+        || name.ends_with(".icb")
+        || name.ends_with(".vda")
+        || name.ends_with(".vst")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pvr_texture_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".pvr") || name.ends_with(".astc") || name.ends_with(".basis")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_raw_photo_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".dng")
+        || name.ends_with(".cr2")
+        || name.ends_with(".cr3")
+        || name.ends_with(".nef")
+        || name.ends_with(".arw")
+        || name.ends_with(".raf")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_heif_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".heic") || name.ends_with(".heif") || name.ends_with(".avif")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_jxl_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".jxl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_webp_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".webp")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ntriples_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".ntriples") || name.ends_with(".nquads")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shacl_shapes_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".shacl") || name.ends_with(".shacl.ttl")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_shex_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".shex") || name.ends_with(".shexj")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_svg_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".svg") || name.ends_with(".svgz")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_sparql_query_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".sparql") || name.ends_with(".rq")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_dtd_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".dtd")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_relaxng_schema_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    name.ends_with(".rng") || name.ends_with(".rnc")
 }
 
 #[derive(Clone)]
@@ -191,6 +5098,7 @@ struct PortForwardEntry {
 
 #[derive(Clone, PartialEq, Eq)]
 struct KeybindingEntry {
+    id: &'static str,
     command: String,
     keys: String,
     default_keys: String,
@@ -269,14 +5177,7 @@ struct NotificationItem {
     dismissed_toast: bool,
 }
 
-type SyntaxCacheEntry = (
-    u64,
-    String,
-    u32,
-    bool,
-    usize,
-    Arc<egui::text::LayoutJob>,
-);
+type SyntaxCacheEntry = (u64, String, u32, bool, usize, Arc<egui::text::LayoutJob>);
 
 fn user_settings_path() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE")
@@ -286,7 +5187,10 @@ fn user_settings_path() -> Option<PathBuf> {
 }
 
 struct PersistedSettings {
+    modern: bool,
+    compact: bool,
     editor: EditorSettings,
+    sticky_scroll: bool,
     theme_name: Option<String>,
     layout: Option<(bool, bool, bool)>,
     recents: Vec<PathBuf>,
@@ -294,33 +5198,22 @@ struct PersistedSettings {
 
 fn load_persisted_settings() -> PersistedSettings {
     let mut ed = EditorSettings::default();
+    let mut sticky_scroll = true;
     let mut theme_name = None;
     let mut layout = None;
     let mut recents = Vec::new();
     let Some(path) = user_settings_path() else {
         return PersistedSettings {
+            modern: false,
+            compact: false,
             editor: ed,
+            sticky_scroll,
             theme_name,
             layout,
             recents,
         };
     };
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return PersistedSettings {
-            editor: ed,
-            theme_name,
-            layout,
-            recents,
-        };
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return PersistedSettings {
-            editor: ed,
-            theme_name,
-            layout,
-            recents,
-        };
-    };
+    let val = crate::config::merged_settings(&path);
     if let Some(fs_v) = val.get("editor.fontSize").and_then(|v| v.as_f64()) {
         ed.font_size = (fs_v as f32).clamp(10.0, 24.0);
     }
@@ -334,35 +5227,57 @@ fn load_persisted_settings() -> PersistedSettings {
     if let Some(v) = val.get("editor.insertSpaces").and_then(|v| v.as_bool()) {
         ed.use_tabs = !v;
     }
-    if let Some(v) = val.get("editor.wordWrap").and_then(|v| v.as_bool()) {
+    if let Some(v) = crate::config::mode(&val["editor.wordWrap"]) {
         ed.word_wrap = v;
     }
     if let Some(v) = val.get("editor.minimap.enabled").and_then(|v| v.as_bool()) {
         ed.show_minimap = v;
     }
-    if let Some(v) = val.get("editor.lineNumbers").and_then(|v| v.as_bool()) {
+    if let Some(v) = crate::config::mode(&val["editor.lineNumbers"]) {
         ed.show_line_numbers = v;
     }
-    if let Some(v) = val.get("editor.guides.indentation").and_then(|v| v.as_bool()) {
+    if let Some(v) = val
+        .get("editor.guides.indentation")
+        .and_then(|v| v.as_bool())
+    {
         ed.show_indent_guides = v;
     }
-    if let Some(v) = val.get("editor.renderWhitespace").and_then(|v| v.as_bool()) {
+    if let Some(v) = crate::config::mode(&val["editor.renderWhitespace"]) {
         ed.render_whitespace = v;
     }
-    if let Some(v) = val.get("files.autoSave").and_then(|v| v.as_bool()) {
+    if let Some(v) = crate::config::mode(&val["files.autoSave"]) {
         ed.auto_save = v;
+    }
+    if let Some(v) = val
+        .get("editor.inlayHints.enabled")
+        .and_then(|v| v.as_bool())
+    {
+        ed.show_inlay_hints = v;
+    }
+    if let Some(v) = val.get("breadcrumbs.enabled").and_then(|v| v.as_bool()) {
+        ed.show_breadcrumbs = v;
+    }
+    if let Some(v) = val
+        .get("editor.stickyScroll.enabled")
+        .and_then(|v| v.as_bool())
+    {
+        sticky_scroll = v;
     }
     if let Some(t) = val.get("workbench.colorTheme").and_then(|v| v.as_str()) {
         theme_name = Some(t.to_string());
     }
     if let (Some(sb), Some(ch), Some(bp)) = (
-        val.get("workbench.sidebarVisible").and_then(|v| v.as_bool()),
+        val.get("workbench.sidebarVisible")
+            .and_then(|v| v.as_bool()),
         val.get("workbench.chatVisible").and_then(|v| v.as_bool()),
         val.get("workbench.panelVisible").and_then(|v| v.as_bool()),
     ) {
         layout = Some((sb, ch, bp));
     }
-    if let Some(arr) = val.get("workbench.recentWorkspaces").and_then(|v| v.as_array()) {
+    if let Some(arr) = val
+        .get("workbench.recentWorkspaces")
+        .and_then(|v| v.as_array())
+    {
         for item in arr.iter().take(8) {
             if let Some(s) = item.as_str() {
                 let p = PathBuf::from(s);
@@ -373,7 +5288,14 @@ fn load_persisted_settings() -> PersistedSettings {
         }
     }
     PersistedSettings {
+        modern: val["workbench.experimental.modernUI"]
+            .as_bool()
+            .unwrap_or(false),
+        compact: val["workbench.activityBar.compact"]
+            .as_bool()
+            .unwrap_or(false),
         editor: ed,
+        sticky_scroll,
         theme_name,
         layout,
         recents,
@@ -443,7 +5365,11 @@ fn render_editor_tab_context_menu(
             ui.separator();
             if let Some((ref path, _, _, pinned)) = doc_info {
                 if ui
-                    .button(if pinned { "Unpin Tab" } else { "Pin Tab / Keep Open" })
+                    .button(if pinned {
+                        "Unpin Tab"
+                    } else {
+                        "Pin Tab / Keep Open"
+                    })
                     .clicked()
                 {
                     *out = Some(TabMenuOutcome::TogglePinDoc(path.clone()));
@@ -534,19 +5460,31 @@ fn render_editor_tab_context_menu(
         _ => None,
     };
     if ui.button("Split Up   Ctrl+K Ctrl+\\").clicked() {
-        *out = Some(TabMenuOutcome::SplitWithDir(split_doc_arg, SplitDirection::Up));
+        *out = Some(TabMenuOutcome::SplitWithDir(
+            split_doc_arg,
+            SplitDirection::Up,
+        ));
         ui.close_menu();
     }
     if ui.button("Split Down").clicked() {
-        *out = Some(TabMenuOutcome::SplitWithDir(split_doc_arg, SplitDirection::Down));
+        *out = Some(TabMenuOutcome::SplitWithDir(
+            split_doc_arg,
+            SplitDirection::Down,
+        ));
         ui.close_menu();
     }
     if ui.button("Split Left").clicked() {
-        *out = Some(TabMenuOutcome::SplitWithDir(split_doc_arg, SplitDirection::Left));
+        *out = Some(TabMenuOutcome::SplitWithDir(
+            split_doc_arg,
+            SplitDirection::Left,
+        ));
         ui.close_menu();
     }
     if ui.button("Split Right   Ctrl+\\").clicked() {
-        *out = Some(TabMenuOutcome::SplitWithDir(split_doc_arg, SplitDirection::Right));
+        *out = Some(TabMenuOutcome::SplitWithDir(
+            split_doc_arg,
+            SplitDirection::Right,
+        ));
         ui.close_menu();
     }
     if has_split && ui.button("Close Split Editor").clicked() {
@@ -583,17 +5521,24 @@ fn render_editor_tab_context_menu(
             ui.close_menu();
         }
         if ui.button("Tab Bar").clicked() {
-            *out = Some(TabMenuOutcome::SetEditorActionsPos(EditorActionsPos::TabBar));
+            *out = Some(TabMenuOutcome::SetEditorActionsPos(
+                EditorActionsPos::TabBar,
+            ));
             ui.close_menu();
         }
         if ui.button("Hidden").clicked() {
-            *out = Some(TabMenuOutcome::SetEditorActionsPos(EditorActionsPos::Hidden));
+            *out = Some(TabMenuOutcome::SetEditorActionsPos(
+                EditorActionsPos::Hidden,
+            ));
             ui.close_menu();
         }
     });
     if let Some((ref path, ref full_str, _, _)) = doc_info {
         ui.separator();
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+        let dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf());
         if ui.button("Open in Integrated Terminal").clicked() {
             *out = Some(TabMenuOutcome::OpenInTerminal(dir));
             ui.close_menu();
@@ -687,7 +5632,6 @@ pub(crate) struct Workbench {
     inline_chat_open: bool,
     inline_chat_input: String,
     inline_chat_focus_req: bool,
-    active_encoding: String,
     language_override: Option<String>,
     router_tab_open: bool,
     settings_tab_open: bool,
@@ -707,12 +5651,31 @@ pub(crate) struct Workbench {
     chat_visible: bool,
     show_bottom: bool,
     bottom_maximized: bool,
+    bottom_panel_height: f32,
     bottom_tab: BottomTab,
     status: String,
     notifications: Vec<NotificationItem>,
     unread_notifications: usize,
     notifications_open: bool,
     about_dialog_open: bool,
+    pub(crate) process_explorer_open: bool,
+    pub(crate) startup_perf_open: bool,
+    pub(crate) perf_marks: Vec<PerformanceMark>,
+    pub(crate) accessibility_signals: [bool; 4],
+    pub(crate) call_hierarchy_open: bool,
+    pub(crate) call_hierarchy_symbol: String,
+    pub(crate) call_hierarchy_results: Vec<(String, usize)>,
+    pub(crate) type_hierarchy_open: bool,
+    pub(crate) type_hierarchy_symbol: String,
+    pub(crate) type_hierarchy_supertypes: Vec<(String, usize, String)>,
+    pub(crate) type_hierarchy_subtypes: Vec<(String, usize, String)>,
+    pub(crate) walkthrough_completed: HashSet<String>,
+    pub(crate) issue_reporter_open: bool,
+    issue_title_buf: String,
+    issue_steps_buf: String,
+    pub(crate) tasks_picker_open: bool,
+    pub(crate) snippet_picker_open: bool,
+    snippet_query: String,
     branch_switcher_open: bool,
     git_branches: Vec<String>,
     new_branch_name: String,
@@ -727,10 +5690,18 @@ pub(crate) struct Workbench {
     editor_has_focus: bool,
     editor_prev_text_cache: Option<(PathBuf, u64, String)>,
     editor_layout_cache: HashMap<PathBuf, SyntaxCacheEntry>,
+    image_tabs: Vec<ImagePreviewTab>,
+    binary_tabs: Vec<BinaryFileTab>,
+    preview_markdown_paths: HashSet<PathBuf>,
+    raw_ipynb_paths: HashSet<PathBuf>,
     comparison: Option<(String, String)>,
     extensions: Vec<dardcor_extensions::wasm::WasmExtension>,
     extensions_panel_state: ExtensionsPanelState,
     debug_panel_state: DebugPanelState,
+    debug_session: Option<dardcor_debug::Session>,
+    debug_restart: bool,
+    debug_no_debug: bool,
+    debug_stop_at: Option<std::time::Instant>,
     breakpoints: Vec<BreakpointEntry>,
     breakpoints_enabled: bool,
     run_history: Vec<RunTaskRecord>,
@@ -750,10 +5721,17 @@ pub(crate) struct Workbench {
     find_in_selection: bool,
     find_selection_range: Option<(usize, usize)>,
     find_focus_req: bool,
+    pending_rename: Option<rename::PendingRename>,
     rename_symbol_open: bool,
     rename_symbol_old: String,
     rename_symbol_new: String,
     rename_symbol_focus_req: bool,
+    modern_ui_enabled: bool,
+    modern_ui_density: ModernUiDensity,
+    modern_ui_tab_style: ModernUiTabStyle,
+    modern_ui_uppercase_headers: bool,
+    keymap_preset: KeymapPreset,
+    vim_mode: VimMode,
     problems_filter: String,
     problems_show_errors: bool,
     problems_show_warnings: bool,
@@ -762,6 +5740,9 @@ pub(crate) struct Workbench {
     forwarded_ports: Vec<PortForwardEntry>,
     port_add_input: String,
     port_label_input: String,
+    pub(crate) review_comments: Vec<ReviewComment>,
+    comment_draft_input: String,
+    comments_only_unresolved: bool,
     keybindings: Vec<KeybindingEntry>,
     rebind_target: Option<String>,
     git_head_text_cache: HashMap<PathBuf, String>,
@@ -845,6 +5826,7 @@ impl Workbench {
         router_state: Arc<AppState>,
         router_port: u16,
     ) -> io::Result<Self> {
+        let open_t0 = std::time::Instant::now();
         let path = canonical_clean(path)?;
         let (root, docs) = if path.is_dir() {
             (path, Vec::new())
@@ -873,13 +5855,19 @@ impl Workbench {
         let mru_files = nav_history.clone();
         let chat = ChatState::new(&router_state);
         let PersistedSettings {
+            modern,
+            compact,
             editor: editor_settings,
+            sticky_scroll,
             theme_name: saved_theme,
             layout: saved_layout,
             recents: mut recent_workspaces,
         } = if cfg!(test) {
             PersistedSettings {
+                modern: false,
+                compact: false,
                 editor: EditorSettings::default(),
+                sticky_scroll: true,
                 theme_name: None,
                 layout: None,
                 recents: Vec::new(),
@@ -887,10 +5875,9 @@ impl Workbench {
         } else {
             load_persisted_settings()
         };
-        if !recent_workspaces.contains(&root) {
-            recent_workspaces.insert(0, root.clone());
-            recent_workspaces.truncate(8);
-        }
+        recent_workspaces.retain(|path| path != &root);
+        recent_workspaces.insert(0, root.clone());
+        recent_workspaces.truncate(8);
         let palette = saved_theme
             .as_deref()
             .map(dardcor_extensions::migrate_theme_id)
@@ -899,6 +5886,21 @@ impl Workbench {
             .unwrap_or_else(ThemePalette::dardcor_default);
         let (sidebar, chat_visible, show_bottom) = saved_layout.unwrap_or((true, true, false));
         let initial_git_sig = git_head_index_sig(&root);
+        let total_open_ms = open_t0.elapsed().as_millis().max(1) as u64;
+        let perf_marks = vec![
+            PerformanceMark {
+                name: "workspace.discover",
+                duration_ms: (total_open_ms / 3).max(1),
+            },
+            PerformanceMark {
+                name: "settings.restore",
+                duration_ms: (total_open_ms / 4).max(1),
+            },
+            PerformanceMark {
+                name: "workbench.ready",
+                duration_ms: total_open_ms,
+            },
+        ];
         let mut wb = Self {
             root,
             docs,
@@ -909,11 +5911,10 @@ impl Workbench {
             editor_actions_pos: EditorActionsPos::Title,
             auto_save_pending_at: None,
             closed_files_history: Vec::new(),
-            sticky_scroll_enabled: true,
+            sticky_scroll_enabled: sticky_scroll,
             inline_chat_open: false,
             inline_chat_input: String::new(),
             inline_chat_focus_req: false,
-            active_encoding: "UTF-8".into(),
             language_override: None,
             router_tab_open: false,
             settings_tab_open: false,
@@ -933,12 +5934,31 @@ impl Workbench {
             chat_visible,
             show_bottom,
             bottom_maximized: false,
+            bottom_panel_height: 236.0,
             bottom_tab: BottomTab::Terminal,
             status: String::new(),
             notifications: Vec::new(),
             unread_notifications: 0,
             notifications_open: false,
             about_dialog_open: false,
+            process_explorer_open: false,
+            startup_perf_open: false,
+            perf_marks,
+            accessibility_signals: [true, true, true, true],
+            call_hierarchy_open: false,
+            call_hierarchy_symbol: String::new(),
+            call_hierarchy_results: Vec::new(),
+            type_hierarchy_open: false,
+            type_hierarchy_symbol: String::new(),
+            type_hierarchy_supertypes: Vec::new(),
+            type_hierarchy_subtypes: Vec::new(),
+            walkthrough_completed: HashSet::new(),
+            issue_reporter_open: false,
+            issue_title_buf: String::new(),
+            issue_steps_buf: String::new(),
+            tasks_picker_open: false,
+            snippet_picker_open: false,
+            snippet_query: String::new(),
             branch_switcher_open: false,
             git_branches: Vec::new(),
             new_branch_name: String::new(),
@@ -957,6 +5977,10 @@ impl Workbench {
             extensions: Vec::new(),
             extensions_panel_state: ExtensionsPanelState::new(),
             debug_panel_state: DebugPanelState::new(),
+            debug_session: None,
+            debug_restart: false,
+            debug_no_debug: false,
+            debug_stop_at: None,
             breakpoints: Vec::new(),
             breakpoints_enabled: true,
             run_history: Vec::new(),
@@ -976,10 +6000,17 @@ impl Workbench {
             find_in_selection: false,
             find_selection_range: None,
             find_focus_req: false,
+            pending_rename: None,
             rename_symbol_open: false,
             rename_symbol_old: String::new(),
             rename_symbol_new: String::new(),
             rename_symbol_focus_req: false,
+            modern_ui_enabled: modern,
+            modern_ui_density: ModernUiDensity::Default,
+            modern_ui_tab_style: ModernUiTabStyle::Connected,
+            modern_ui_uppercase_headers: false,
+            keymap_preset: KeymapPreset::DardcorCode,
+            vim_mode: VimMode::Normal,
             problems_filter: String::new(),
             problems_show_errors: true,
             problems_show_warnings: true,
@@ -990,6 +6021,9 @@ impl Workbench {
             forwarded_ports: Vec::new(),
             port_add_input: String::new(),
             port_label_input: String::new(),
+            review_comments: Vec::new(),
+            comment_draft_input: String::new(),
+            comments_only_unresolved: false,
             keybindings: load_user_keybindings(),
             rebind_target: None,
             git_head_text_cache: HashMap::new(),
@@ -1029,6 +6063,10 @@ impl Workbench {
             language_info: String::new(),
             terminals: Vec::new(),
             editor_terminals: Vec::new(),
+            image_tabs: Vec::new(),
+            binary_tabs: Vec::new(),
+            preview_markdown_paths: HashSet::new(),
+            raw_ipynb_paths: HashSet::new(),
             pinned_docs: HashSet::new(),
             active_terminal: 0,
             terminal_seq: 1,
@@ -1045,7 +6083,7 @@ impl Workbench {
             term_rename_buf: String::new(),
             menu_bar_visible: true,
             activity_bar_visible: true,
-            activity_bar_compact: false,
+            activity_bar_compact: compact,
             hidden_activity_panels: HashSet::new(),
             status_bar_visible: true,
             last_edit_location: None,
@@ -1066,6 +6104,20 @@ impl Workbench {
             window_was_focused: true,
             last_frame_time: 0.0,
         };
+        if !cfg!(test) {
+            if let Some(path) = user_settings_path() {
+                wb.explorer.show_open_editors = crate::config::merged_settings(&path)
+                    ["workbench.view.explorer.showOpenEditors"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let settings = crate::config::merged_settings(&path);
+                wb.search_panel_state.limit = match settings.get("search.maxResults") {
+                    Some(serde_json::Value::Null) => usize::MAX,
+                    Some(v) => v.as_u64().unwrap_or(20_000).max(1) as usize,
+                    None => 20_000,
+                };
+            }
+        }
         wb.settings_json_buf = wb.serialize_settings_json();
         Ok(wb)
     }
@@ -1080,13 +6132,20 @@ impl Workbench {
         let val = serde_json::json!({
             "editor.fontSize": self.editor_settings.font_size,
             "editor.tabSize": self.editor_settings.tab_size,
+            "editor.insertSpaces": !self.editor_settings.use_tabs,
             "editor.wordWrap": self.editor_settings.word_wrap,
             "editor.minimap.enabled": self.editor_settings.show_minimap,
             "editor.lineNumbers": self.editor_settings.show_line_numbers,
             "editor.guides.indentation": self.editor_settings.show_indent_guides,
             "editor.renderWhitespace": self.editor_settings.render_whitespace,
             "files.autoSave": self.editor_settings.auto_save,
+            "editor.inlayHints.enabled": self.editor_settings.show_inlay_hints,
+            "breadcrumbs.enabled": self.editor_settings.show_breadcrumbs,
+            "editor.stickyScroll.enabled": self.sticky_scroll_enabled,
             "workbench.colorTheme": self.palette.name,
+            "workbench.experimental.modernUI": self.modern_ui_enabled,
+            "workbench.activityBar.compact": self.activity_bar_compact,
+            "workbench.view.explorer.showOpenEditors": self.explorer.show_open_editors,
             "workbench.sidebarVisible": self.sidebar,
             "workbench.chatVisible": self.chat_visible,
             "workbench.panelVisible": self.show_bottom,
@@ -1101,10 +6160,30 @@ impl Workbench {
             return;
         }
         if let Some(path) = user_settings_path() {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
+            let result = crate::config::update(&path, serde_json::json!({}), |settings| {
+                let target = settings
+                    .as_object_mut()
+                    .ok_or_else(|| io::Error::other("Expected a settings object"))?;
+                let edits: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&self.settings_json_buf)?;
+                target.extend(edits);
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.push_notification(
+                    NotificationLevel::Error,
+                    format!("Cannot save settings: {e}"),
+                );
             }
-            let _ = fs::write(path, &self.settings_json_buf);
+        }
+    }
+
+    fn persist_shortcuts(&mut self) {
+        if let Err(e) = persist_user_keybindings(&self.keybindings) {
+            self.push_notification(
+                NotificationLevel::Error,
+                format!("Cannot save shortcuts: {e}"),
+            );
         }
     }
 
@@ -1176,7 +6255,10 @@ impl Workbench {
         self.language_info.clear();
         self.comparison = None;
         self.find_offset = 0;
+        self.find_in_selection = false;
+        self.find_selection_range = None;
         self.selection = None;
+        self.last_selection_range = None;
         self.timeline.clear();
         self.timeline_loaded_path = None;
         self.timeline_job = None;
@@ -1193,12 +6275,45 @@ impl Workbench {
 
     fn open_file(&mut self, path: &Path) -> io::Result<()> {
         let path = canonical_clean(path)?;
+        if is_supported_image_path(&path) {
+            if let Some(i) = self.image_tabs.iter().position(|t| t.path == path) {
+                self.active_tab = Some(CenterTab::Image(i));
+            } else {
+                let tab = ImagePreviewTab::open(&path)?;
+                self.image_tabs.push(tab);
+                self.active_tab = Some(CenterTab::Image(self.image_tabs.len() - 1));
+            }
+            if self.nav_history.get(self.nav_index) != Some(&path) {
+                self.nav_history.truncate(self.nav_index + 1);
+                self.nav_history.push(path);
+                self.nav_index = self.nav_history.len() - 1;
+            }
+            self.timeline_job = None;
+            return Ok(());
+        }
         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
             self.activate_doc(i);
         } else {
-            self.docs.push(Document::open(&path)?);
-            let idx = self.docs.len() - 1;
-            self.activate_doc(idx);
+            match Document::open(&path) {
+                Ok(doc) => {
+                    self.docs.push(doc);
+                    let idx = self.docs.len() - 1;
+                    self.activate_doc(idx);
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::InvalidData
+                        || e.to_string().contains("not valid UTF-8") =>
+                {
+                    if let Some(bi) = self.binary_tabs.iter().position(|t| t.path == path) {
+                        self.active_tab = Some(CenterTab::Binary(bi));
+                    } else {
+                        let btab = BinaryFileTab::open(&path)?;
+                        self.binary_tabs.push(btab);
+                        self.active_tab = Some(CenterTab::Binary(self.binary_tabs.len() - 1));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
         }
         if self.nav_history.get(self.nav_index) != Some(&path) {
             self.nav_history.truncate(self.nav_index + 1);
@@ -1247,6 +6362,18 @@ impl Workbench {
             match self.docs[idx].save() {
                 Ok(()) => {
                     self.status = format!("Saved {}", self.docs[idx].path.display());
+                    if !cfg!(test) {
+                        if let Some(hroot) =
+                            user_settings_path().and_then(|p| p.parent().map(|d| d.join("History")))
+                        {
+                            let _ = record_local_history_snapshot(
+                                &hroot,
+                                &self.docs[idx].path,
+                                &self.docs[idx].text,
+                                "File Saved",
+                            );
+                        }
+                    }
                     self.last_git_poll = -100.0;
                     self.explorer.refresh_all(&self.root);
                 }
@@ -1295,7 +6422,9 @@ impl Workbench {
 
     fn close_doc(&mut self, idx: usize) {
         if idx < self.docs.len() && self.can_close_doc(idx) {
+            let active = self.active_doc_index();
             let removed = self.docs.remove(idx);
+            self.pinned_docs.remove(&removed.path);
             self.closed_files_history.push(removed.path.clone());
             if self.closed_files_history.len() > 20 {
                 self.closed_files_history.remove(0);
@@ -1308,30 +6437,132 @@ impl Workbench {
                     self.split_doc = Some(sp - 1);
                 }
             }
-            if self.docs.is_empty() {
-                self.active_tab = if self.router_tab_open {
-                    Some(CenterTab::Router)
-                } else {
-                    None
-                };
-                self.outline.clear();
-                self.timeline.clear();
-            } else {
-                self.activate_doc(idx.min(self.docs.len() - 1));
+            match active {
+                Some(current) if current == idx => self.focus_remaining_tab(idx),
+                Some(current) if current > idx => {
+                    self.active_tab = Some(CenterTab::Doc(current - 1))
+                }
+                _ => {}
             }
         }
     }
 
+    fn focus_remaining_tab(&mut self, preferred: usize) {
+        if !self.docs.is_empty() {
+            let idx = self
+                .mru_files
+                .iter()
+                .find_map(|p| self.docs.iter().position(|d| &d.path == p))
+                .unwrap_or_else(|| preferred.min(self.docs.len() - 1));
+            self.activate_doc(idx);
+            return;
+        }
+        self.outline.clear();
+        self.timeline.clear();
+        self.last_selection_range = None;
+        self.selection = None;
+        self.editor_has_focus = false;
+        self.active_tab = if !self.image_tabs.is_empty() {
+            Some(CenterTab::Image(0))
+        } else if !self.binary_tabs.is_empty() {
+            Some(CenterTab::Binary(0))
+        } else if !self.editor_terminals.is_empty() {
+            Some(CenterTab::EditorTerminal(0))
+        } else if self.router_tab_open {
+            Some(CenterTab::Router)
+        } else if self.settings_tab_open {
+            Some(CenterTab::Settings)
+        } else {
+            self.diff_tab
+                .clone()
+                .map(|(name, diff)| CenterTab::Diff(name, diff))
+        };
+    }
+
+    fn close_image_tab(&mut self, ii: usize) {
+        if ii < self.image_tabs.len() {
+            self.image_tabs.remove(ii);
+            match self.active_tab.clone() {
+                Some(CenterTab::Image(cur)) if cur == ii => {
+                    if !self.image_tabs.is_empty() {
+                        self.active_tab = Some(CenterTab::Image(ii.min(self.image_tabs.len() - 1)));
+                    } else if !self.docs.is_empty() {
+                        self.active_tab = Some(CenterTab::Doc(0));
+                    } else {
+                        self.focus_remaining_tab(0);
+                    }
+                }
+                Some(CenterTab::Image(cur)) if cur > ii => {
+                    self.active_tab = Some(CenterTab::Image(cur - 1));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn close_binary_tab(&mut self, bi: usize) {
+        if bi < self.binary_tabs.len() {
+            self.binary_tabs.remove(bi);
+            match self.active_tab.clone() {
+                Some(CenterTab::Binary(cur)) if cur == bi => {
+                    if !self.binary_tabs.is_empty() {
+                        self.active_tab =
+                            Some(CenterTab::Binary(bi.min(self.binary_tabs.len() - 1)));
+                    } else if !self.docs.is_empty() {
+                        self.active_tab = Some(CenterTab::Doc(0));
+                    } else {
+                        self.focus_remaining_tab(0);
+                    }
+                }
+                Some(CenterTab::Binary(cur)) if cur > bi => {
+                    self.active_tab = Some(CenterTab::Binary(cur - 1));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn close_all_editors(&mut self) {
+        while !self.docs.is_empty() {
+            let len = self.docs.len();
+            self.close_doc(len - 1);
+            if self.docs.len() == len {
+                return;
+            }
+        }
+        self.image_tabs.clear();
+        self.binary_tabs.clear();
+        self.editor_terminals.clear();
+        self.editor_term_focused = false;
+        self.router_tab_open = false;
+        self.settings_tab_open = false;
+        self.diff_tab = None;
+        self.active_tab = None;
+    }
+
     fn save_all(&mut self) {
         let mut saved = 0usize;
-        for doc in &mut self.docs {
-            if doc.dirty && doc.save().is_ok() {
-                saved += 1;
+        let mut failures = Vec::new();
+        for doc in self.docs.iter_mut().filter(|doc| doc.dirty) {
+            match doc.save() {
+                Ok(()) => saved += 1,
+                Err(e) => failures.push(format!("{}: {e}", doc.path.display())),
             }
         }
         if saved > 0 {
             self.last_git_poll = -100.0;
             self.explorer.refresh_all(&self.root);
+        }
+        if !failures.is_empty() {
+            self.push_notification(
+                NotificationLevel::Error,
+                format!(
+                    "Saved {saved} files. Could not save {}. {}",
+                    failures.len(),
+                    failures.join("\n")
+                ),
+            );
+        } else if saved > 0 {
             self.push_notification(
                 NotificationLevel::Success,
                 format!("Saved {saved} modified files"),
@@ -1379,6 +6610,72 @@ impl Workbench {
         }
     }
 
+    /// Opens a `.code-workspace` file. VS Code stores workspace folders as paths
+    /// relative to the workspace file, so resolve the first folder and switch the
+    /// workbench to it. Multi-folder workspaces fall back to their first root.
+    fn open_workspace_file(&mut self, path: &Path) {
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status = format!("Cannot read workspace file: {e}");
+                return;
+            }
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("Invalid workspace file: {e}");
+                return;
+            }
+        };
+        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        let folder = value
+            .get("folders")
+            .and_then(|v| v.as_array())
+            .and_then(|folders| folders.first())
+            .and_then(|f| f.get("path"))
+            .and_then(|v| v.as_str());
+        let Some(folder) = folder else {
+            self.status = "Workspace file does not contain a folder path".into();
+            return;
+        };
+        let target = if Path::new(folder).is_absolute() {
+            PathBuf::from(folder)
+        } else {
+            base.join(folder)
+        };
+        if !target.is_dir() {
+            self.status = format!("Workspace folder not found: {}", target.display());
+            return;
+        }
+        self.change_workspace(&target);
+    }
+
+    /// Writes a `.code-workspace` file pointing at the current root folder.
+    fn save_workspace_as(&mut self) {
+        let default_name = self
+            .root
+            .file_name()
+            .map(|n| format!("{}.code-workspace", n.to_string_lossy()))
+            .unwrap_or_else(|| "workspace.code-workspace".to_string());
+        let Some(path) = self
+            .dialog()
+            .set_title("Save Workspace As")
+            .set_file_name(&default_name)
+            .add_filter("Workspace", &["code-workspace"])
+            .save_file()
+        else {
+            return;
+        };
+        let folders = serde_json::json!({ "path": self.root.to_string_lossy() });
+        let body = serde_json::json!({ "folders": [folders] });
+        let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".into());
+        match fs::write(&path, text) {
+            Ok(()) => self.status = format!("Saved workspace to {}", path.display()),
+            Err(e) => self.status = format!("Cannot save workspace: {e}"),
+        }
+    }
+
     fn open_router_tab(&mut self) {
         self.router_tab_open = true;
         self.active_tab = Some(CenterTab::Router);
@@ -1396,6 +6693,7 @@ impl Workbench {
     fn undo_active_doc(&mut self) {
         if let Some(idx) = self.active_doc_index() {
             if self.docs[idx].undo() {
+                self.docs[idx].clear_secondary_cursors();
                 let id = dardcor_extensions::language(&self.docs[idx].path).map_or("", |l| l.id);
                 self.outline = scan_outline(&self.docs[idx].text, id);
                 self.status = "Undo applied".into();
@@ -1406,6 +6704,7 @@ impl Workbench {
     fn redo_active_doc(&mut self) {
         if let Some(idx) = self.active_doc_index() {
             if self.docs[idx].redo() {
+                self.docs[idx].clear_secondary_cursors();
                 let id = dardcor_extensions::language(&self.docs[idx].path).map_or("", |l| l.id);
                 self.outline = scan_outline(&self.docs[idx].text, id);
                 self.status = "Redo applied".into();
@@ -1567,7 +6866,7 @@ impl Workbench {
             self.show_bottom = false;
             self.term_canvas_focused = false;
         }
-            if let Some((lbl, term)) = extracted {
+        if let Some((lbl, term)) = extracted {
             let ws_lbl = self
                 .root
                 .file_name()
@@ -1584,18 +6883,20 @@ impl Workbench {
     fn close_active_tab(&mut self) {
         match self.active_tab.clone() {
             Some(CenterTab::Doc(idx)) => self.close_doc(idx),
+            Some(CenterTab::Image(ii)) => self.close_image_tab(ii),
+            Some(CenterTab::Binary(bi)) => self.close_binary_tab(bi),
             Some(CenterTab::EditorTerminal(ti)) => self.close_editor_terminal(ti),
             Some(CenterTab::Router) => {
                 self.router_tab_open = false;
-                self.active_tab = (!self.docs.is_empty()).then_some(CenterTab::Doc(0));
+                self.focus_remaining_tab(0);
             }
             Some(CenterTab::Settings) => {
                 self.settings_tab_open = false;
-                self.active_tab = (!self.docs.is_empty()).then_some(CenterTab::Doc(0));
+                self.focus_remaining_tab(0);
             }
             Some(CenterTab::Diff(..)) => {
                 self.diff_tab = None;
-                self.active_tab = (!self.docs.is_empty()).then_some(CenterTab::Doc(0));
+                self.focus_remaining_tab(0);
             }
             None => {}
         }
@@ -1615,7 +6916,8 @@ impl Workbench {
                 cmd.creation_flags(0x08000000);
             }
             match cmd.spawn() {
-                Ok(_) => self.push_notification(NotificationLevel::Info, "Opened new Dardcor Code window"),
+                Ok(_) => self
+                    .push_notification(NotificationLevel::Info, "Opened new Dardcor Code window"),
                 Err(e) => self.push_notification(NotificationLevel::Error, e.to_string()),
             }
         }
@@ -1643,7 +6945,9 @@ impl Workbench {
         let Some(idx) = self.active_doc_index() else {
             return;
         };
-        let (a, b) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+        let (a, b) = self
+            .last_selection_range
+            .unwrap_or((self.cursor, self.cursor));
         let chars: Vec<char> = self.docs[idx].text.chars().collect();
         let (start, end) = if a < b && b <= chars.len() {
             (a, b)
@@ -1694,7 +6998,9 @@ impl Workbench {
         let Some(idx) = self.active_doc_index() else {
             return;
         };
-        let (a, b) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+        let (a, b) = self
+            .last_selection_range
+            .unwrap_or((self.cursor, self.cursor));
         let chars: Vec<char> = self.docs[idx].text.chars().collect();
         let s = a.min(chars.len());
         let e = b.min(chars.len()).max(s);
@@ -1736,7 +7042,9 @@ impl Workbench {
         };
         let chars: Vec<char> = self.docs[idx].text.chars().collect();
         let len = chars.len();
-        let (a, b) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+        let (a, b) = self
+            .last_selection_range
+            .unwrap_or((self.cursor, self.cursor));
         let mut s = a.min(len);
         let mut e = b.min(len);
         let is_w = |c: char| c.is_alphanumeric() || c == '_';
@@ -1768,7 +7076,9 @@ impl Workbench {
         let Some(idx) = self.active_doc_index() else {
             return;
         };
-        let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+        let (s, e) = self
+            .last_selection_range
+            .unwrap_or((self.cursor, self.cursor));
         let chars: Vec<char> = self.docs[idx].text.chars().collect();
         let a = s.min(chars.len());
         let b = e.min(chars.len()).max(a);
@@ -1780,8 +7090,13 @@ impl Workbench {
             _ => ("/*", "*/"),
         };
         let trimmed = selected.trim();
-        let replacement = if trimmed.starts_with(open) && trimmed.ends_with(close) && trimmed.len() >= open.len() + close.len() {
-            trimmed[open.len()..trimmed.len() - close.len()].trim().to_string()
+        let replacement = if trimmed.starts_with(open)
+            && trimmed.ends_with(close)
+            && trimmed.len() >= open.len() + close.len()
+        {
+            trimmed[open.len()..trimmed.len() - close.len()]
+                .trim()
+                .to_string()
         } else if a < b {
             format!("{open} {selected} {close}")
         } else {
@@ -1897,7 +7212,9 @@ impl Workbench {
         let Some(idx) = self.active_doc_index() else {
             return;
         };
-        let (a, b) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+        let (a, b) = self
+            .last_selection_range
+            .unwrap_or((self.cursor, self.cursor));
         let chars: Vec<char> = self.docs[idx].text.chars().collect();
         let snippet: String = if a < b && b <= chars.len() {
             chars[a..b].iter().collect()
@@ -2027,9 +7344,9 @@ impl Workbench {
                         col: item.column.max(1),
                         severity: match item.level {
                             DiagnosticLevel::Error => DiagSeverity::Error,
-                            DiagnosticLevel::Warning | DiagnosticLevel::Note | DiagnosticLevel::Help => {
-                                DiagSeverity::Warning
-                            }
+                            DiagnosticLevel::Warning
+                            | DiagnosticLevel::Note
+                            | DiagnosticLevel::Help => DiagSeverity::Warning,
                         },
                         code: item.code,
                         message: item.message,
@@ -2051,8 +7368,8 @@ impl Workbench {
                 .take(line.saturating_sub(1))
                 .map(|s| s.chars().count())
                 .sum();
-            let target = (line_start + col.saturating_sub(1))
-                .min(self.docs[idx].text.chars().count());
+            let target =
+                (line_start + col.saturating_sub(1)).min(self.docs[idx].text.chars().count());
             self.selection = Some((target, target));
         }
     }
@@ -2081,13 +7398,7 @@ impl Workbench {
         self.git_job = Some(background(ctx, move || load_git_snapshot(root, limit)));
     }
 
-    fn run_shell_preset(
-        &mut self,
-        ctx: &egui::Context,
-        title: &str,
-        program: &str,
-        args: &[&str],
-    ) {
+    fn run_shell_preset(&mut self, ctx: &egui::Context, title: &str, program: &str, args: &[&str]) {
         self.task_cancel.store(true, Ordering::Relaxed);
         self.task_cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.task_cancel.clone();
@@ -2098,7 +7409,8 @@ impl Workbench {
         let label = title.to_string();
         let owned_args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         self.set_channel_output(OutputChannel::Tasks, format!("Running {title}...\n"));
-        self.debug_console_log.push(format!("[task] Started {title}"));
+        self.debug_console_log
+            .push(format!("[task] Started {title}"));
         self.task_job = Some(background(ctx, move || {
             let started = std::time::Instant::now();
             let mut cmd = std::process::Command::new(&prog);
@@ -2158,6 +7470,45 @@ impl Workbench {
         }));
     }
 
+    fn start_workspace_search(&mut self, ctx: &egui::Context) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Default::default();
+        self.search_job = None;
+        self.hits.clear();
+        self.searched = false;
+        let panel = &self.search_panel_state;
+        if panel.query.is_empty() {
+            return;
+        }
+        let query = panel.query.clone();
+        let root = self.root.clone();
+        let opts = panel.options.clone();
+        let cancel = self.cancel.clone();
+        let limit = if panel.show_all_results {
+            usize::MAX
+        } else {
+            panel.limit.saturating_add(1)
+        };
+        let ignore = panel.use_ignore_files;
+        let open = panel.search_open_editors_only.then(|| {
+            self.docs
+                .iter()
+                .map(|d| (d.path.clone(), d.text.clone()))
+                .collect::<Vec<_>>()
+        });
+        self.search_job = Some(background(ctx, move || {
+            search::search_sources(
+                &root,
+                &query,
+                &opts,
+                limit,
+                &cancel,
+                ignore,
+                open.as_deref(),
+            )
+        }));
+    }
+
     fn search_panel(&mut self, ui: &mut egui::Ui) {
         let actions = self.search_panel_state.render(
             ui,
@@ -2169,19 +7520,7 @@ impl Workbench {
         );
         for act in actions {
             match act {
-                SearchPanelAction::RunSearch => {
-                    self.cancel.store(true, Ordering::Relaxed);
-                    self.cancel = Default::default();
-                    let root = self.root.clone();
-                    let query = self.search_panel_state.query.clone();
-                    let opts = self.search_panel_state.options.clone();
-                    let cancel = self.cancel.clone();
-                    self.hits.clear();
-                    self.searched = false;
-                    self.search_job = Some(background(ui.ctx(), move || {
-                        search::search_with_options(&root, &query, &opts, 500, &cancel)
-                    }));
-                }
+                SearchPanelAction::RunSearch => self.start_workspace_search(ui.ctx()),
                 SearchPanelAction::ClearResults => {
                     self.cancel.store(true, Ordering::Relaxed);
                     self.search_job = None;
@@ -2190,15 +7529,23 @@ impl Workbench {
                 }
                 SearchPanelAction::ReplaceAll { find, replace } => {
                     let opts = self.search_panel_state.options.clone();
-                    match search::replace_in_workspace(&self.hits, &find, &replace, &opts) {
-                        Ok((files, count)) => {
+                    let disk_hits: Vec<_> = self
+                        .hits
+                        .iter()
+                        .filter(|h| !self.docs.iter().any(|d| d.dirty && d.path == h.path))
+                        .cloned()
+                        .collect();
+                    match search::replace_in_workspace(&disk_hits, &find, &replace, &opts) {
+                        Ok((mut files, mut count)) => {
                             for doc in &mut self.docs {
-                                if doc.dirty {
-                                    if let Ok((updated, n)) =
-                                        search::replace_text_with_options(&doc.text, &find, &replace, &opts)
-                                    {
+                                if doc.dirty && self.hits.iter().any(|h| h.path == doc.path) {
+                                    if let Ok((updated, n)) = search::replace_text_with_options(
+                                        &doc.text, &find, &replace, &opts,
+                                    ) {
                                         if n > 0 {
                                             doc.set_text_with_undo(updated);
+                                            files += 1;
+                                            count += n;
                                         }
                                     }
                                 }
@@ -2208,20 +7555,39 @@ impl Workbench {
                                 format!("Replaced {count} matches across {files} files"),
                             );
                             self.reload_workspace_after_agent(ui.ctx());
-                            let root = self.root.clone();
-                            let query = self.search_panel_state.query.clone();
-                            let cancel = Default::default();
-                            self.cancel = cancel;
-                            let c2 = self.cancel.clone();
-                            self.search_job = Some(background(ui.ctx(), move || {
-                                search::search_with_options(&root, &query, &opts, 500, &c2)
-                            }));
+                            self.start_workspace_search(ui.ctx());
                         }
                         Err(e) => self.push_notification(NotificationLevel::Error, e),
                     }
                 }
                 SearchPanelAction::OpenHit { path, line } => {
                     self.jump_to_location(&path, line as usize, 1);
+                    if let Some(doc) = self
+                        .active_doc_index()
+                        .map(|i| &self.docs[i])
+                        .filter(|doc| doc.path == path)
+                    {
+                        let start = doc
+                            .text
+                            .split_inclusive('\n')
+                            .take(line.saturating_sub(1) as usize)
+                            .map(str::len)
+                            .sum::<usize>();
+                        let row = doc.text[start..].lines().next().unwrap_or_default();
+                        if let Some(&(from, to)) = search::find_preview_match_ranges(
+                            row,
+                            &self.search_panel_state.query,
+                            &self.search_panel_state.options,
+                        )
+                        .first()
+                        {
+                            let base = doc.text[..start].chars().count();
+                            self.selection = Some((
+                                base + row[..from].chars().count(),
+                                base + row[..to].chars().count(),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -2230,25 +7596,41 @@ impl Workbench {
                 SearchExtraAction::DismissFile(path) => {
                     self.hits.retain(|h| h.path != path);
                 }
+                SearchExtraAction::CopyResults(txt) => {
+                    ui.ctx().copy_text(txt);
+                    self.push_notification(
+                        NotificationLevel::Info,
+                        "Copied search results to clipboard.",
+                    );
+                }
+                SearchExtraAction::OpenSearchEditor { title, body } => {
+                    self.open_search_editor_tab(&title, &body);
+                }
                 SearchExtraAction::ReplaceFile {
                     path,
                     find,
                     replace,
                 } => {
                     let opts = self.search_panel_state.options.clone();
-                    match search::replace_in_file(&path, &find, &replace, &opts) {
-                        Ok(n) => {
+                    let result = if let Some(doc) =
+                        self.docs.iter_mut().find(|d| d.path == path && d.dirty)
+                    {
+                        search::replace_text_with_options(&doc.text, &find, &replace, &opts).map(
+                            |(updated, count)| {
+                                doc.set_text_with_undo(updated);
+                                count
+                            },
+                        )
+                    } else {
+                        search::replace_in_file(&path, &find, &replace, &opts).and_then(|count| {
                             if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
-                                if doc.dirty {
-                                    if let Ok((updated, _)) = search::replace_text_with_options(
-                                        &doc.text, &find, &replace, &opts,
-                                    ) {
-                                        doc.set_text_with_undo(updated);
-                                    }
-                                } else {
-                                    let _ = doc.reload_from_disk();
-                                }
+                                doc.reload_from_disk().map_err(|e| e.to_string())?;
                             }
+                            Ok(count)
+                        })
+                    };
+                    match result {
+                        Ok(n) => {
                             self.hits.retain(|h| h.path != path);
                             self.push_notification(
                                 NotificationLevel::Success,
@@ -2328,7 +7710,11 @@ impl Workbench {
                     if !paths.is_empty() {
                         self.git_busy_label = "Staging merge changes...".into();
                         self.git_action_job = Some(background(&ctx, move || {
-                            let mut args = vec!["--literal-pathspecs".to_string(), "add".to_string(), "--".to_string()];
+                            let mut args = vec![
+                                "--literal-pathspecs".to_string(),
+                                "add".to_string(),
+                                "--".to_string(),
+                            ];
                             args.extend(paths);
                             git_output(root, &args)
                         }));
@@ -2363,7 +7749,10 @@ impl Workbench {
                         git_output(root, &["--literal-pathspecs", "reset", "HEAD", "--", &rel])
                     }));
                 }
-                ScmAction::DiscardFile { rel_path, untracked } => {
+                ScmAction::DiscardFile {
+                    rel_path,
+                    untracked,
+                } => {
                     let root = self.root.clone();
                     self.git_busy_label = format!("Discarding {rel_path}...");
                     self.git_action_job = Some(background(&ctx, move || {
@@ -2411,7 +7800,8 @@ impl Workbench {
                     let root = self.root.clone();
                     self.git_busy_label = format!("Loading commit {hash}...");
                     self.git_diff_job = Some(background(&ctx, move || {
-                        let body = git_output(root, &["show", "--stat", "--patch", "--no-color", &hash])?;
+                        let body =
+                            git_output(root, &["show", "--stat", "--patch", "--no-color", &hash])?;
                         Ok((format!("Commit {hash}"), body))
                     }));
                 }
@@ -2531,7 +7921,8 @@ impl Workbench {
                 ScmAction::Pull => {
                     let root = self.root.clone();
                     self.git_busy_label = "Pulling from remote...".into();
-                    self.git_action_job = Some(background(&ctx, move || git_output(root, &["pull"])));
+                    self.git_action_job =
+                        Some(background(&ctx, move || git_output(root, &["pull"])));
                 }
                 ScmAction::Push => {
                     let root = self.root.clone();
@@ -2606,17 +7997,10 @@ impl Workbench {
                                     "content": format!("Files:\n{}\n\nDiff:\n{}", files.join("\n"), clipped)
                                 }),
                             ];
-                            if let Ok(reply) = crate::chat_panel::post_chat(
-                                port,
-                                api_key.as_deref(),
-                                model,
-                                msgs,
-                            ) {
-                                let cleaned = reply
-                                    .trim()
-                                    .trim_matches('`')
-                                    .trim()
-                                    .to_string();
+                            if let Ok(reply) =
+                                crate::chat_panel::post_chat(port, api_key.as_deref(), model, msgs)
+                            {
+                                let cleaned = reply.trim().trim_matches('`').trim().to_string();
                                 if !cleaned.is_empty() {
                                     return Ok(cleaned);
                                 }
@@ -2658,12 +8042,9 @@ impl Workbench {
                                     "content": clipped
                                 }),
                             ];
-                            if let Ok(reply) = crate::chat_panel::post_chat(
-                                port,
-                                api_key.as_deref(),
-                                model,
-                                msgs,
-                            ) {
+                            if let Ok(reply) =
+                                crate::chat_panel::post_chat(port, api_key.as_deref(), model, msgs)
+                            {
                                 if !reply.trim().is_empty() {
                                     return Ok(reply);
                                 }
@@ -2703,6 +8084,47 @@ impl Workbench {
         }
     }
 
+    fn configure_debug(&mut self) {
+        let mut path = self.root.join(".dardcor-code/launch.json");
+        let alternative = self.root.join(".vscode/launch.json");
+        if !path.exists() && alternative.exists() {
+            path = alternative;
+        }
+        if path.exists() {
+            if let Err(e) = self.open_file(&path) {
+                self.status = e.to_string();
+            }
+            return;
+        }
+        if let Some(idx) = self.docs.iter().position(|doc| doc.path == path) {
+            self.activate_doc(idx);
+            return;
+        }
+        let kind = self
+            .active_doc_index()
+            .and_then(|i| self.docs[i].path.extension())
+            .and_then(|v| v.to_str())
+            .map_or("lldb", |ext| match ext {
+                "py" => "debugpy",
+                "js" | "ts" => "node",
+                "go" => "go",
+                _ => "lldb",
+            });
+        let template = serde_json::json!({"version":"0.2.0","configurations":[{
+            "name":"Launch", "type":kind, "request":"launch", "cwd":"${workspaceFolder}",
+            "program":if kind == "lldb" { "${workspaceFolder}/target/debug/PROGRAM" } else { "${file}" }
+        }]});
+        match fs::create_dir_all(path.parent().unwrap()).and_then(|_| Document::new(&path)) {
+            Ok(mut doc) => {
+                doc.set_text_with_undo(serde_json::to_string_pretty(&template).unwrap_or_default());
+                self.docs.push(doc);
+                self.activate_doc(self.docs.len() - 1);
+                self.status = "Set the adapter and program, then save launch.json".into();
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
     fn debug_panel(&mut self, ui: &mut egui::Ui) {
         let lsp_running = self.language_server.is_some();
         let lsp_ready = self.language_server.as_ref().is_some_and(|s| s.ready);
@@ -2722,12 +8144,18 @@ impl Workbench {
         let ctx = ui.ctx().clone();
         for act in actions {
             match act {
+                DebugPanelAction::Configure => self.configure_debug(),
                 DebugPanelAction::RunLaunch(target) => {
                     self.run_shell_preset(&ctx, target.label(), target.program(), target.args());
                 }
                 DebugPanelAction::RunCustom(raw) => {
                     if cfg!(windows) {
-                        self.run_shell_preset(&ctx, &raw, "powershell", &["-NoProfile", "-Command", &raw]);
+                        self.run_shell_preset(
+                            &ctx,
+                            &raw,
+                            "powershell",
+                            &["-NoProfile", "-Command", &raw],
+                        );
                     } else {
                         self.run_shell_preset(&ctx, &raw, "sh", &["-c", &raw]);
                     }
@@ -2745,6 +8173,9 @@ impl Workbench {
                 }
                 DebugPanelAction::ClearBreakpoints => {
                     self.breakpoints.clear();
+                }
+                DebugPanelAction::AddBreakpoint { file, line } => {
+                    self.add_breakpoint_entry(BreakpointEntry { file, line });
                 }
                 DebugPanelAction::StartLsp => {
                     match crate::language_server::LanguageServer::start(
@@ -2789,24 +8220,152 @@ impl Workbench {
         }
     }
 
+    fn testing_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("TESTING")
+                            .size(11.0)
+                            .color(if self.palette.dark {
+                                Color32::WHITE
+                            } else {
+                                self.palette.text
+                            })
+                            .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Run All").clicked() {
+                            self.run_shell_preset(
+                                &ctx,
+                                "Cargo Test Workspace",
+                                "cargo",
+                                &["test", "--workspace"],
+                            );
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let mut discovered: Vec<(PathBuf, usize, String)> = Vec::new();
+                for doc in &self.docs {
+                    let lang = dardcor_extensions::language(&doc.path).map_or("", |l| l.id);
+                    for (line, name) in discover_tests_in_source(&doc.text, lang) {
+                        discovered.push((doc.path.clone(), line, name));
+                    }
+                }
+                if discovered.is_empty() {
+                    if let Some(idx) = self.active_doc_index() {
+                        let lang = dardcor_extensions::language(&self.docs[idx].path)
+                            .map_or("", |l| l.id);
+                        for (line, name) in discover_tests_in_source(&self.docs[idx].text, lang) {
+                            discovered.push((self.docs[idx].path.clone(), line, name));
+                        }
+                    }
+                }
+                if discovered.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Open a source file with tests (#[test], test(), def test_) or click Run All to run workspace tests.",
+                        )
+                        .size(11.5)
+                        .color(self.palette.muted),
+                    );
+                } else {
+                    let mut jump_req: Option<(PathBuf, usize)> = None;
+                    let mut run_req: Option<String> = None;
+                    ScrollArea::vertical()
+                        .id_salt("testing_panel_scroll")
+                        .show(ui, |ui| {
+                            for (path, line, name) in &discovered {
+                                let rel = path
+                                    .strip_prefix(&self.root)
+                                    .unwrap_or(path)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            false,
+                                            RichText::new(name)
+                                                .size(11.5)
+                                                .color(self.palette.text),
+                                        )
+                                        .on_hover_text(format!("{rel}:{line}"))
+                                        .clicked()
+                                    {
+                                        jump_req = Some((path.clone(), *line));
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Run").clicked() {
+                                                run_req = Some(name.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                    if let Some((path, line)) = jump_req {
+                        self.jump_to_location(&path, line, 1);
+                    }
+                    if let Some(test_name) = run_req {
+                        self.run_shell_preset(
+                            &ctx,
+                            &format!("cargo test {test_name}"),
+                            "cargo",
+                            &["test", &test_name],
+                        );
+                    }
+                }
+            });
+    }
+
     fn extensions_panel(&mut self, ui: &mut egui::Ui) {
         let has_active = self.active_doc_index().is_some();
-        let actions = self
-            .extensions_panel_state
-            .render(ui, &self.extensions, has_active, &self.palette);
+        self.extensions_panel_state.set_workspace(&self.root);
+        let previous = self.extensions_panel_state.disabled_extensions.clone();
+        let actions =
+            self.extensions_panel_state
+                .render(ui, &self.extensions, has_active, &self.palette);
+        if previous != self.extensions_panel_state.disabled_extensions {
+            if let Err(e) = self.extensions_panel_state.save_preferences() {
+                self.extensions_panel_state.disabled_extensions = previous;
+                self.push_notification(
+                    NotificationLevel::Error,
+                    format!("Cannot save extension state: {e}"),
+                );
+            }
+        }
         for act in actions {
             match act {
                 ExtensionsPanelAction::LoadWasm => self.load_extension(),
+                ExtensionsPanelAction::InstallVsix => {
+                    if let Some(vsix_path) = rfd::FileDialog::new()
+                        .add_filter("VSIX Extension", &["vsix"])
+                        .pick_file()
+                    {
+                        match self.extensions_panel_state.install_vsix_path(&vsix_path) {
+                            Ok(ext) => self.push_notification(
+                                NotificationLevel::Info,
+                                format!(
+                                    "Installed VSIX extension {} v{}",
+                                    ext.id, ext.manifest.version
+                                ),
+                            ),
+                            Err(err) => self.push_notification(NotificationLevel::Error, err),
+                        }
+                    }
+                }
                 ExtensionsPanelAction::RunBuiltinCommand(cmd_id) => {
                     self.extension_command(cmd_id, None);
                 }
                 ExtensionsPanelAction::RunWasmCommand { ext_idx, cmd_id } => {
                     self.extension_command(&cmd_id, Some(ext_idx));
-                }
-                ExtensionsPanelAction::SelectTheme(theme) => {
-                    self.palette = ThemePalette::from_theme(theme);
-                    apply_palette(ui.ctx(), &self.palette);
-                    self.persist_settings();
                 }
             }
         }
@@ -2851,11 +8410,10 @@ impl Workbench {
             return out;
         };
         let sel_byte_range = if self.find_in_selection {
-            self.find_selection_range.map(|(cs, ce)| {
-                let b0 = text.char_indices().nth(cs).map_or(text.len(), |(i, _)| i);
-                let b1 = text.char_indices().nth(ce).map_or(text.len(), |(i, _)| i);
-                (b0.min(b1), b0.max(b1))
-            })
+            let (cs, ce) = self.find_selection_range.unwrap_or((0, 0));
+            let b0 = text.char_indices().nth(cs).map_or(text.len(), |(i, _)| i);
+            let b1 = text.char_indices().nth(ce).map_or(text.len(), |(i, _)| i);
+            Some((b0.min(b1), b0.max(b1)))
         } else {
             None
         };
@@ -2864,8 +8422,7 @@ impl Workbench {
                 && text.is_char_boundary(m.start())
                 && text.is_char_boundary(m.end())
             {
-                let in_sel = sel_byte_range
-                    .is_none_or(|(s0, s1)| m.start() >= s0 && m.end() <= s1);
+                let in_sel = sel_byte_range.is_none_or(|(s0, s1)| m.start() >= s0 && m.end() <= s1);
                 if in_sel {
                     out.push((m.start(), m.end()));
                 }
@@ -2927,7 +8484,7 @@ impl Workbench {
         let begin = doc.text[..start].chars().count();
         let finish = doc.text[..end].chars().count();
         self.selection = Some((begin, finish));
-        self.find_offset = start;
+        self.find_offset = end;
     }
 
     fn load_extension(&mut self) {
@@ -2960,6 +8517,24 @@ impl Workbench {
 
     pub(crate) fn extension_command(&mut self, id: &str, external: Option<usize>) {
         use dardcor_extensions::Action;
+        let owner = if let Some(i) = external {
+            self.extensions
+                .get(i)
+                .map(|ext| format!("wasm:{}", ext.manifest.name))
+        } else {
+            dardcor_extensions::BUILTINS
+                .iter()
+                .find(|ext| ext.commands().iter().any(|cmd| cmd.id == id))
+                .map(|ext| ext.name().to_string())
+        };
+        let Some(owner) = owner else {
+            self.status = format!("Unavailable extension command: {id}");
+            return;
+        };
+        if !self.extensions_panel_state.is_extension_enabled(&owner) {
+            self.status = format!("Extension {owner} is disabled");
+            return;
+        }
         let Some(idx) = self.active_doc_index() else {
             return;
         };
@@ -2981,6 +8556,10 @@ impl Workbench {
                 }
             }
             Ok(Action::Select(range)) => {
+                if doc.text.get(range.clone()).is_none() {
+                    self.status = "Extension returned an invalid text range".into();
+                    return;
+                }
                 self.selection = Some((
                     doc.text[..range.start].chars().count(),
                     doc.text[..range.end].chars().count(),
@@ -2993,6 +8572,8 @@ impl Workbench {
 
     pub(crate) fn editor(&mut self, ui: &mut egui::Ui) {
         let has_any_tab = !self.docs.is_empty()
+            || !self.image_tabs.is_empty()
+            || !self.binary_tabs.is_empty()
             || !self.editor_terminals.is_empty()
             || self.router_tab_open
             || self.settings_tab_open
@@ -3019,7 +8600,11 @@ impl Workbench {
 
         let ctx_clone = ui.ctx().clone();
         let mut menu_outcome: Option<TabMenuOutcome> = None;
+        struct DraggedDocument(PathBuf);
+        let mut move_doc = None;
         let mut close_doc_idx = None;
+        let mut close_image_idx = None;
+        let mut close_binary_idx = None;
         let mut close_term_idx = None;
         let mut close_router = false;
         let mut close_settings = false;
@@ -3037,8 +8622,15 @@ impl Workbench {
             *basename_counts.entry(b).or_insert(0) += 1;
         }
 
+        let active_is_previewable = self.active_doc_index().is_some_and(|i| {
+            is_markdown_path(&self.docs[i].path) || is_ipynb_path(&self.docs[i].path)
+        });
         let actions_w = if show_tab_strip && show_tab_actions && self.active_doc_index().is_some() {
-            34.0
+            if active_is_previewable {
+                98.0
+            } else {
+                34.0
+            }
         } else {
             0.0
         };
@@ -3054,268 +8646,434 @@ impl Workbench {
         let single_tab_only = self.tab_bar_mode == TabBarMode::Single;
 
         if show_tab_strip {
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
-            ScrollArea::horizontal()
-                .id_salt("editor_tabs_scroll")
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for i in 0..self.docs.len() {
-                            let active = self.active_tab == Some(CenterTab::Doc(i));
-                            if single_tab_only && !active {
-                                continue;
-                            }
-                            let doc = &self.docs[i];
-                            let doc_path = doc.path.clone();
-                            let base = doc
-                                .path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            let is_pinned = self.pinned_docs.contains(&doc_path);
-                            let title = if basename_counts.get(&base).copied().unwrap_or(0) > 1 {
-                                let parent = doc
-                                    .path
-                                    .parent()
-                                    .and_then(|p| p.file_name())
-                                    .map(|s| s.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                if parent.is_empty() {
-                                    base.clone()
-                                } else {
-                                    format!("{parent}/{base}")
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
+                ScrollArea::horizontal()
+                    .id_salt("editor_tabs_scroll")
+                    .show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for i in 0..self.docs.len() {
+                                let active = self.active_tab == Some(CenterTab::Doc(i));
+                                if single_tab_only && !active {
+                                    continue;
                                 }
-                            } else {
-                                base.clone()
-                            };
-                            let display_title = if is_pinned {
-                                format!("* {title}")
-                            } else {
-                                title
-                            };
-                            let full_path = doc.path.display().to_string();
-                            let dirty = doc.dirty;
-                            let (main_resp, closed) = render_tab(
-                                ui,
-                                &full_path,
-                                &display_title,
-                                &base,
-                                None,
-                                dirty,
-                                active,
-                                &self.palette,
-                            );
-                            if main_resp.clicked() {
-                                self.activate_doc(i);
-                            }
-                            if main_resp.middle_clicked() {
-                                close_doc_idx = Some(i);
-                            }
-                            let dinfo = (doc_path, full_path, dirty, is_pinned);
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
+                                let doc = &self.docs[i];
+                                let doc_path = doc.path.clone();
+                                let base = doc
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let is_pinned = self.pinned_docs.contains(&doc_path);
+                                let title = if basename_counts.get(&base).copied().unwrap_or(0) > 1
+                                {
+                                    let parent = doc
+                                        .path
+                                        .parent()
+                                        .and_then(|p| p.file_name())
+                                        .map(|s| s.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    if parent.is_empty() {
+                                        base.clone()
+                                    } else {
+                                        format!("{parent}/{base}")
+                                    }
+                                } else {
+                                    base.clone()
+                                };
+                                let display_title = if is_pinned {
+                                    format!("* {title}")
+                                } else {
+                                    title
+                                };
+                                let full_path = doc.path.display().to_string();
+                                let dirty = doc.dirty;
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
                                     ui,
-                                    TabMenuTarget::Doc(i),
-                                    Some(dinfo.clone()),
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
-                                );
-                            });
-                            if closed {
-                                close_doc_idx = Some(i);
-                            }
-                        }
-
-                        for ti in 0..self.editor_terminals.len() {
-                            let active = self.active_tab == Some(CenterTab::EditorTerminal(ti));
-                            if single_tab_only && !active {
-                                continue;
-                            }
-                            let title = self.editor_terminals[ti].0.clone();
-                            let tab_id = format!("__tab_eterm_{ti}__");
-                            let (main_resp, closed) = render_tab(
-                                ui,
-                                &tab_id,
-                                &title,
-                                &title,
-                                Some(UiIcon::TerminalPrompt),
-                                false,
-                                active,
-                                &self.palette,
-                            );
-                            if main_resp.clicked() {
-                                self.active_tab = Some(CenterTab::EditorTerminal(ti));
-                                self.term_canvas_focused = false;
-                                self.editor_term_focused = true;
-                            }
-                            if main_resp.middle_clicked() || closed {
-                                close_term_idx = Some(ti);
-                            }
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
-                                    ui,
-                                    TabMenuTarget::EditorTerminal(ti),
+                                    &full_path,
+                                    &display_title,
+                                    &base,
                                     None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
+                                    dirty,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
                                 );
-                            });
-                        }
+                                if main_resp.clicked() && !active {
+                                    self.activate_doc(i);
+                                }
+                                if !single_tab_only {
+                                    main_resp
+                                        .dnd_set_drag_payload(DraggedDocument(doc_path.clone()));
+                                    if let Some(source) =
+                                        main_resp.dnd_hover_payload::<DraggedDocument>()
+                                    {
+                                        let after = ui
+                                            .input(|input| input.pointer.hover_pos())
+                                            .is_some_and(|pos| pos.x >= main_resp.rect.center().x);
+                                        let x = if after {
+                                            main_resp.rect.right() + 24.0
+                                        } else {
+                                            main_resp.rect.left()
+                                        };
+                                        if source.0 != doc_path {
+                                            ui.painter().vline(
+                                                x,
+                                                main_resp.rect.y_range(),
+                                                Stroke::new(2.0_f32, self.palette.accent),
+                                            );
+                                        }
+                                        if let Some(payload) =
+                                            main_resp.dnd_release_payload::<DraggedDocument>()
+                                        {
+                                            move_doc =
+                                                Some((payload.0.clone(), i + usize::from(after)));
+                                        }
+                                    }
+                                }
+                                if main_resp.middle_clicked() {
+                                    close_doc_idx = Some(i);
+                                }
+                                let dinfo = (doc_path, full_path, dirty, is_pinned);
+                                main_resp.context_menu(|ui| {
+                                    render_editor_tab_context_menu(
+                                        ui,
+                                        TabMenuTarget::Doc(i),
+                                        Some(dinfo.clone()),
+                                        &root_ref,
+                                        has_split,
+                                        &mut menu_outcome,
+                                    );
+                                });
+                                if closed {
+                                    close_doc_idx = Some(i);
+                                }
+                            }
 
-                        if self.router_tab_open && (!single_tab_only || self.active_tab == Some(CenterTab::Router)) {
-                            let active = self.active_tab == Some(CenterTab::Router);
-                            let (main_resp, closed) = render_tab(
-                                ui,
-                                "__tab_router__",
-                                "Model",
-                                "Model",
-                                Some(UiIcon::HubotModel),
-                                false,
-                                active,
-                                &self.palette,
-                            );
-                            if main_resp.clicked() {
-                                self.active_tab = Some(CenterTab::Router);
-                            }
-                            if main_resp.middle_clicked() || closed {
-                                close_router = true;
-                            }
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
+                            for ti in 0..self.editor_terminals.len() {
+                                let active = self.active_tab == Some(CenterTab::EditorTerminal(ti));
+                                if single_tab_only && !active {
+                                    continue;
+                                }
+                                let title = self.editor_terminals[ti].0.clone();
+                                let tab_id = format!("__tab_eterm_{ti}__");
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
                                     ui,
-                                    TabMenuTarget::Router,
-                                    None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
+                                    &tab_id,
+                                    &title,
+                                    &title,
+                                    Some(UiIcon::TerminalPrompt),
+                                    false,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
                                 );
-                            });
-                        }
+                                if main_resp.clicked() {
+                                    self.active_tab = Some(CenterTab::EditorTerminal(ti));
+                                    self.term_canvas_focused = false;
+                                    self.editor_term_focused = true;
+                                }
+                                if main_resp.middle_clicked() || closed {
+                                    close_term_idx = Some(ti);
+                                }
+                                main_resp.context_menu(|ui| {
+                                    render_editor_tab_context_menu(
+                                        ui,
+                                        TabMenuTarget::EditorTerminal(ti),
+                                        None,
+                                        &root_ref,
+                                        has_split,
+                                        &mut menu_outcome,
+                                    );
+                                });
+                            }
 
-                        if self.settings_tab_open && (!single_tab_only || self.active_tab == Some(CenterTab::Settings)) {
-                            let active = self.active_tab == Some(CenterTab::Settings);
-                            let (main_resp, closed) = render_tab(
-                                ui,
-                                "__tab_settings__",
-                                "Settings",
-                                "Settings",
-                                Some(UiIcon::Gear),
-                                false,
-                                active,
-                                &self.palette,
-                            );
-                            if main_resp.clicked() {
-                                self.active_tab = Some(CenterTab::Settings);
-                            }
-                            if main_resp.middle_clicked() || closed {
-                                close_settings = true;
-                            }
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
+                            if self.router_tab_open
+                                && (!single_tab_only || self.active_tab == Some(CenterTab::Router))
+                            {
+                                let active = self.active_tab == Some(CenterTab::Router);
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
                                     ui,
-                                    TabMenuTarget::Settings,
-                                    None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
+                                    "__tab_router__",
+                                    "Model",
+                                    "Model",
+                                    Some(UiIcon::HubotModel),
+                                    false,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
                                 );
-                            });
-                        }
+                                if main_resp.clicked() {
+                                    self.active_tab = Some(CenterTab::Router);
+                                }
+                                if main_resp.middle_clicked() || closed {
+                                    close_router = true;
+                                }
+                                main_resp.context_menu(|ui| {
+                                    render_editor_tab_context_menu(
+                                        ui,
+                                        TabMenuTarget::Router,
+                                        None,
+                                        &root_ref,
+                                        has_split,
+                                        &mut menu_outcome,
+                                    );
+                                });
+                            }
 
-                        if let Some((diff_name, diff_text)) = self.diff_tab.clone() {
-                            let active = matches!(self.active_tab, Some(CenterTab::Diff(..)));
-                            if !single_tab_only || active {
-                            let title = format!("{diff_name} (Diff)");
-                            let (main_resp, closed) = render_tab(
-                                ui,
-                                "__tab_diff__",
-                                &title,
-                                &diff_name,
-                                Some(UiIcon::GitBranch),
-                                false,
-                                active,
-                                &self.palette,
-                            );
-                            if main_resp.clicked() {
-                                self.active_tab = Some(CenterTab::Diff(diff_name, diff_text));
-                            }
-                            if main_resp.middle_clicked() || closed {
-                                close_diff = true;
-                            }
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
+                            if self.settings_tab_open
+                                && (!single_tab_only
+                                    || self.active_tab == Some(CenterTab::Settings))
+                            {
+                                let active = self.active_tab == Some(CenterTab::Settings);
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
                                     ui,
-                                    TabMenuTarget::Diff,
-                                    None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
+                                    "__tab_settings__",
+                                    "Settings",
+                                    "Settings",
+                                    Some(UiIcon::Gear),
+                                    false,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
                                 );
-                            });
+                                if main_resp.clicked() {
+                                    self.active_tab = Some(CenterTab::Settings);
+                                }
+                                if main_resp.middle_clicked() || closed {
+                                    close_settings = true;
+                                }
+                                main_resp.context_menu(|ui| {
+                                    render_editor_tab_context_menu(
+                                        ui,
+                                        TabMenuTarget::Settings,
+                                        None,
+                                        &root_ref,
+                                        has_split,
+                                        &mut menu_outcome,
+                                    );
+                                });
                             }
-                        }
 
-                        let empty_w = ui.available_width();
-                        if empty_w > 12.0 {
-                            let (_, empty_resp) =
-                                ui.allocate_exact_size(Vec2::new(empty_w, 34.0), Sense::click());
-                            empty_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
+                            if let Some((diff_name, diff_text)) = self.diff_tab.clone() {
+                                let active = matches!(self.active_tab, Some(CenterTab::Diff(..)));
+                                if !single_tab_only || active {
+                                    let title = format!("{diff_name} (Diff)");
+                                    let tab_style = self.modern_ui_tab_style;
+                                    let (main_resp, closed) = render_tab(
+                                        ui,
+                                        "__tab_diff__",
+                                        &title,
+                                        &diff_name,
+                                        Some(UiIcon::GitBranch),
+                                        false,
+                                        active,
+                                        tab_style,
+                                        &self.palette,
+                                    );
+                                    if main_resp.clicked() {
+                                        self.active_tab =
+                                            Some(CenterTab::Diff(diff_name, diff_text));
+                                    }
+                                    if main_resp.middle_clicked() || closed {
+                                        close_diff = true;
+                                    }
+                                    main_resp.context_menu(|ui| {
+                                        render_editor_tab_context_menu(
+                                            ui,
+                                            TabMenuTarget::Diff,
+                                            None,
+                                            &root_ref,
+                                            has_split,
+                                            &mut menu_outcome,
+                                        );
+                                    });
+                                }
+                            }
+
+                            for ii in 0..self.image_tabs.len() {
+                                let active = self.active_tab == Some(CenterTab::Image(ii));
+                                if single_tab_only && !active {
+                                    continue;
+                                }
+                                let path = self.image_tabs[ii].path.clone();
+                                let title = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let tooltip = path.display().to_string();
+                                let tab_key = format!("__tab_img_{ii}__");
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
                                     ui,
-                                    TabMenuTarget::Empty,
-                                    None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
+                                    &tab_key,
+                                    &title,
+                                    &tooltip,
+                                    Some(UiIcon::MediaFrame),
+                                    false,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
                                 );
-                            });
-                        }
+                                if main_resp.clicked() {
+                                    self.active_tab = Some(CenterTab::Image(ii));
+                                }
+                                if main_resp.middle_clicked() || closed {
+                                    close_image_idx = Some(ii);
+                                }
+                            }
+
+                            for bi in 0..self.binary_tabs.len() {
+                                let active = self.active_tab == Some(CenterTab::Binary(bi));
+                                if single_tab_only && !active {
+                                    continue;
+                                }
+                                let path = self.binary_tabs[bi].path.clone();
+                                let title = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let tooltip = path.display().to_string();
+                                let tab_key = format!("__tab_bin_{bi}__");
+                                let tab_style = self.modern_ui_tab_style;
+                                let (main_resp, closed) = render_tab(
+                                    ui,
+                                    &tab_key,
+                                    &title,
+                                    &tooltip,
+                                    None,
+                                    false,
+                                    active,
+                                    tab_style,
+                                    &self.palette,
+                                );
+                                if main_resp.clicked() {
+                                    self.active_tab = Some(CenterTab::Binary(bi));
+                                }
+                                if main_resp.middle_clicked() || closed {
+                                    close_binary_idx = Some(bi);
+                                }
+                            }
+
+                            let empty_w = ui.available_width();
+                            if empty_w > 12.0 {
+                                let (_, empty_resp) = ui
+                                    .allocate_exact_size(Vec2::new(empty_w, 34.0), Sense::click());
+                                empty_resp.context_menu(|ui| {
+                                    render_editor_tab_context_menu(
+                                        ui,
+                                        TabMenuTarget::Empty,
+                                        None,
+                                        &root_ref,
+                                        has_split,
+                                        &mut menu_outcome,
+                                    );
+                                });
+                            }
+                        });
                     });
-                });
-        });
-
-        if show_tab_actions {
-        if let Some(cur_idx) = self.active_doc_index() {
-            let act_rect = Rect::from_min_max(
-                Pos2::new(tabs_rect.right(), tab_strip_bg.top()),
-                tab_strip_bg.max,
-            );
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(act_rect), |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(4.0);
-                    let is_split = self.split_doc.is_some();
-                    if icon_button(
-                        ui,
-                        UiIcon::SplitHorizontal,
-                        if is_split {
-                            self.palette.accent_bright
-                        } else {
-                            self.palette.muted
-                        },
-                        self.palette.list_hover,
-                        if is_split {
-                            "Close Split Editor"
-                        } else {
-                            "Split Editor Right (Ctrl+\\)"
-                        },
-                    )
-                    .clicked()
-                    {
-                        if is_split {
-                            self.split_doc = None;
-                        } else {
-                            split_right_idx = Some(cur_idx);
-                        }
-                    }
-                });
             });
-        }
-        }
+
+            if show_tab_actions {
+                if let Some(cur_idx) = self.active_doc_index() {
+                    let act_rect = Rect::from_min_max(
+                        Pos2::new(tabs_rect.right(), tab_strip_bg.top()),
+                        tab_strip_bg.max,
+                    );
+                    let cur_path = self.docs[cur_idx].path.clone();
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(act_rect), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.add_space(4.0);
+                            if is_markdown_path(&cur_path) {
+                                let is_prev = self.preview_markdown_paths.contains(&cur_path);
+                                if ui
+                                    .small_button(if is_prev { "Source" } else { "Preview" })
+                                    .on_hover_text("Toggle Markdown Preview")
+                                    .clicked()
+                                {
+                                    if is_prev {
+                                        self.preview_markdown_paths.remove(&cur_path);
+                                    } else {
+                                        self.preview_markdown_paths.insert(cur_path.clone());
+                                    }
+                                }
+                            } else if is_ipynb_path(&cur_path) {
+                                let is_raw = self.raw_ipynb_paths.contains(&cur_path);
+                                if ui
+                                    .small_button(if is_raw { "Notebook" } else { "JSON" })
+                                    .on_hover_text("Toggle Notebook / Raw JSON View")
+                                    .clicked()
+                                {
+                                    if is_raw {
+                                        self.raw_ipynb_paths.remove(&cur_path);
+                                    } else {
+                                        self.raw_ipynb_paths.insert(cur_path.clone());
+                                    }
+                                }
+                            }
+                            let is_split = self.split_doc.is_some();
+                            if icon_button(
+                                ui,
+                                UiIcon::SplitHorizontal,
+                                if is_split {
+                                    self.palette.accent_bright
+                                } else {
+                                    self.palette.muted
+                                },
+                                self.palette.list_hover,
+                                if is_split {
+                                    "Close Split Editor"
+                                } else {
+                                    "Split Editor Right (Ctrl+\\)"
+                                },
+                            )
+                            .clicked()
+                            {
+                                if is_split {
+                                    self.split_doc = None;
+                                } else {
+                                    split_right_idx = Some(cur_idx);
+                                }
+                            }
+                        });
+                    });
+                }
+            }
         }
 
+        if let Some((path, insertion)) = move_doc {
+            if let Some(from) = self.docs.iter().position(|d| d.path == path) {
+                let to = insertion - usize::from(from < insertion);
+                if from != to {
+                    let remap = |idx: usize| {
+                        if idx == from {
+                            to
+                        } else if from < idx && idx <= to {
+                            idx - 1
+                        } else if to <= idx && idx < from {
+                            idx + 1
+                        } else {
+                            idx
+                        }
+                    };
+                    let moved = self.docs.remove(from);
+                    self.docs.insert(to, moved);
+                    self.split_doc = self.split_doc.map(remap);
+                    if let Some(CenterTab::Doc(active)) = &mut self.active_tab {
+                        *active = remap(*active);
+                    }
+                    ui.ctx().request_repaint();
+                    return;
+                }
+            }
+        }
         if let Some(sp) = split_right_idx {
             self.split_doc = Some(sp);
         }
@@ -3349,21 +9107,15 @@ impl Workbench {
                     let mut idx = self.docs.len();
                     while idx > 0 {
                         idx -= 1;
-                        if !self.docs[idx].dirty && !self.pinned_docs.contains(&self.docs[idx].path) {
+                        if !self.docs[idx].dirty && !self.pinned_docs.contains(&self.docs[idx].path)
+                        {
                             self.close_doc(idx);
                         }
                     }
                     return;
                 }
                 TabMenuOutcome::CloseAll => {
-                    while !self.docs.is_empty() {
-                        let len_before = self.docs.len();
-                        self.close_doc(0);
-                        if self.docs.len() == len_before {
-                            break;
-                        }
-                    }
-                    self.editor_terminals.clear();
+                    self.close_all_editors();
                     return;
                 }
                 TabMenuOutcome::TogglePinDoc(p) => {
@@ -3401,7 +9153,9 @@ impl Workbench {
                 TabMenuOutcome::RestartEditorTerm(ti) => {
                     if let Some((_, term)) = self.editor_terminals.get(ti) {
                         let prof = term.profile();
-                        if let Ok(fresh) = Terminal::open_with_profile(&self.root, prof, ctx_clone.clone()) {
+                        if let Ok(fresh) =
+                            Terminal::open_with_profile(&self.root, prof, ctx_clone.clone())
+                        {
                             self.editor_terminals[ti].1 = fresh;
                         }
                     }
@@ -3484,6 +9238,14 @@ impl Workbench {
             }
         }
 
+        if let Some(ii) = close_image_idx {
+            self.close_image_tab(ii);
+            return;
+        }
+        if let Some(bi) = close_binary_idx {
+            self.close_binary_tab(bi);
+            return;
+        }
         if let Some(ti) = close_term_idx {
             self.close_editor_terminal(ti);
             return;
@@ -3492,46 +9254,21 @@ impl Workbench {
             self.close_doc(i);
             return;
         }
-        if close_router {
-            self.router_tab_open = false;
-            if self.active_tab == Some(CenterTab::Router) {
-                self.active_tab = if !self.docs.is_empty() {
-                    Some(CenterTab::Doc(0))
-                } else if !self.editor_terminals.is_empty() {
-                    Some(CenterTab::EditorTerminal(0))
-                } else if self.settings_tab_open {
-                    Some(CenterTab::Settings)
-                } else {
-                    None
-                };
+        if close_router || close_settings || close_diff {
+            let was_active = (close_router && self.active_tab == Some(CenterTab::Router))
+                || (close_settings && self.active_tab == Some(CenterTab::Settings))
+                || (close_diff && matches!(self.active_tab, Some(CenterTab::Diff(..))));
+            if close_router {
+                self.router_tab_open = false;
             }
-            return;
-        }
-        if close_settings {
-            self.settings_tab_open = false;
-            if self.active_tab == Some(CenterTab::Settings) {
-                self.active_tab = if !self.docs.is_empty() {
-                    Some(CenterTab::Doc(0))
-                } else if !self.editor_terminals.is_empty() {
-                    Some(CenterTab::EditorTerminal(0))
-                } else if self.router_tab_open {
-                    Some(CenterTab::Router)
-                } else {
-                    None
-                };
+            if close_settings {
+                self.settings_tab_open = false;
             }
-            return;
-        }
-        if close_diff {
-            self.diff_tab = None;
-            if matches!(self.active_tab, Some(CenterTab::Diff(..))) {
-                self.active_tab = if !self.docs.is_empty() {
-                    Some(CenterTab::Doc(0))
-                } else if !self.editor_terminals.is_empty() {
-                    Some(CenterTab::EditorTerminal(0))
-                } else {
-                    None
-                };
+            if close_diff {
+                self.diff_tab = None;
+            }
+            if was_active {
+                self.focus_remaining_tab(0);
             }
             return;
         }
@@ -3563,7 +9300,8 @@ impl Workbench {
                         full_avail.bottom().max(header_rect.bottom() + 64.0),
                     ),
                 );
-                ui.painter().rect_filled(header_rect, 0.0, self.palette.panel);
+                ui.painter()
+                    .rect_filled(header_rect, 0.0, self.palette.panel);
                 ui.painter().line_segment(
                     [header_rect.left_bottom(), header_rect.right_bottom()],
                     Stroke::new(1.0_f32, self.palette.border),
@@ -3717,7 +9455,8 @@ impl Workbench {
                     } else {
                         self.palette.elevated
                     };
-                    ui.painter().rect_filled(find_rect, Rounding::same(4.0), find_bg);
+                    ui.painter()
+                        .rect_filled(find_rect, Rounding::same(4.0), find_bg);
                     ui.painter().rect_stroke(
                         find_rect,
                         Rounding::same(4.0),
@@ -3837,6 +9576,25 @@ impl Workbench {
                         }
                         TerminalViewportAction::CopyText(s) => copy_out = Some(s),
                         TerminalViewportAction::Paste(txt) => paste_in = Some(txt),
+                        TerminalViewportAction::RunCommand(cmd) => {
+                            let line = format!("{cmd}\r");
+                            let _ = self.editor_terminals[ti].1.send(line.as_bytes());
+                        }
+                        TerminalViewportAction::FreePort(port) => {
+                            let killed = free_listening_port(port);
+                            self.push_notification(
+                                if killed > 0 {
+                                    NotificationLevel::Info
+                                } else {
+                                    NotificationLevel::Warning
+                                },
+                                if killed > 0 {
+                                    format!("Freed port {port} ({killed} process stopped)")
+                                } else {
+                                    format!("No listening process found on port {port}")
+                                },
+                            );
+                        }
                         TerminalViewportAction::Rename => do_rename = true,
                         TerminalViewportAction::OpenUrl(u) => open_url = Some(u),
                         TerminalViewportAction::OpenFile { path, line, col } => {
@@ -3936,6 +9694,12 @@ impl Workbench {
             Some(CenterTab::Diff(name, diff_body)) => {
                 self.render_diff_viewer(ui, &name, &diff_body);
             }
+            Some(CenterTab::Image(ii)) if ii < self.image_tabs.len() => {
+                self.render_image_preview_tab(ui, ii);
+            }
+            Some(CenterTab::Binary(bi)) if bi < self.binary_tabs.len() => {
+                self.render_binary_preview_tab(ui, bi);
+            }
             Some(CenterTab::Doc(idx)) if idx < self.docs.len() => {
                 if let Some(sp_idx) = self.split_doc.filter(|&s| s < self.docs.len()) {
                     let avail = ui.available_size();
@@ -3950,9 +9714,17 @@ impl Workbench {
                                 ui.allocate_ui(Vec2::new(left_w, avail.y), |ui| {
                                     self.render_code_editor(ui, idx);
                                 });
-                                let (sep_r, _) = ui.allocate_exact_size(Vec2::new(2.0, avail.y), Sense::hover());
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(2.0, avail.y), Sense::hover());
                                 ui.painter().rect_filled(sep_r, 0.0, self.palette.border);
-                                self.render_split_doc_pane(ui, sp_idx, right_w, avail.y, &mut close_split, &mut next_split_doc);
+                                self.render_split_doc_pane(
+                                    ui,
+                                    sp_idx,
+                                    right_w,
+                                    avail.y,
+                                    &mut close_split,
+                                    &mut next_split_doc,
+                                );
                             });
                         }
                         SplitDirection::Left => {
@@ -3960,8 +9732,16 @@ impl Workbench {
                             let right_w = (avail.x - left_w - 2.0).max(180.0);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                self.render_split_doc_pane(ui, sp_idx, left_w, avail.y, &mut close_split, &mut next_split_doc);
-                                let (sep_r, _) = ui.allocate_exact_size(Vec2::new(2.0, avail.y), Sense::hover());
+                                self.render_split_doc_pane(
+                                    ui,
+                                    sp_idx,
+                                    left_w,
+                                    avail.y,
+                                    &mut close_split,
+                                    &mut next_split_doc,
+                                );
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(2.0, avail.y), Sense::hover());
                                 ui.painter().rect_filled(sep_r, 0.0, self.palette.border);
                                 ui.allocate_ui(Vec2::new(right_w, avail.y), |ui| {
                                     self.render_code_editor(ui, idx);
@@ -3976,9 +9756,17 @@ impl Workbench {
                                 ui.allocate_ui(Vec2::new(avail.x, top_h), |ui| {
                                     self.render_code_editor(ui, idx);
                                 });
-                                let (sep_r, _) = ui.allocate_exact_size(Vec2::new(avail.x, 2.0), Sense::hover());
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(avail.x, 2.0), Sense::hover());
                                 ui.painter().rect_filled(sep_r, 0.0, self.palette.border);
-                                self.render_split_doc_pane(ui, sp_idx, avail.x, bot_h, &mut close_split, &mut next_split_doc);
+                                self.render_split_doc_pane(
+                                    ui,
+                                    sp_idx,
+                                    avail.x,
+                                    bot_h,
+                                    &mut close_split,
+                                    &mut next_split_doc,
+                                );
                             });
                         }
                         SplitDirection::Up => {
@@ -3986,8 +9774,16 @@ impl Workbench {
                             let bot_h = (avail.y - top_h - 2.0).max(120.0);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                self.render_split_doc_pane(ui, sp_idx, avail.x, top_h, &mut close_split, &mut next_split_doc);
-                                let (sep_r, _) = ui.allocate_exact_size(Vec2::new(avail.x, 2.0), Sense::hover());
+                                self.render_split_doc_pane(
+                                    ui,
+                                    sp_idx,
+                                    avail.x,
+                                    top_h,
+                                    &mut close_split,
+                                    &mut next_split_doc,
+                                );
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(avail.x, 2.0), Sense::hover());
                                 ui.painter().rect_filled(sep_r, 0.0, self.palette.border);
                                 ui.allocate_ui(Vec2::new(avail.x, bot_h), |ui| {
                                     self.render_code_editor(ui, idx);
@@ -4029,47 +9825,33 @@ impl Workbench {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
                     egui::ComboBox::from_id_salt("split_editor_doc_pick")
-                        .selected_text(
-                            RichText::new(&sp_name)
-                                .size(11.5)
-                                .color(self.palette.text),
-                        )
+                        .selected_text(RichText::new(&sp_name).size(11.5).color(self.palette.text))
                         .show_ui(ui, |ui| {
                             for (di, d) in self.docs.iter().enumerate() {
-                                let nm = d
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy();
+                                let nm = d.path.file_name().unwrap_or_default().to_string_lossy();
                                 if ui.selectable_label(di == sp_idx, nm.as_ref()).clicked() {
                                     *next_split_doc = Some(di);
                                 }
                             }
                         });
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.add_space(6.0);
-                            if icon_button(
-                                ui,
-                                UiIcon::Close,
-                                self.palette.muted,
-                                self.palette.list_hover,
-                                "Close Split Pane",
-                            )
-                            .clicked()
-                            {
-                                *close_split = true;
-                            }
-                        },
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if icon_button(
+                            ui,
+                            UiIcon::Close,
+                            self.palette.muted,
+                            self.palette.list_hover,
+                            "Close Split Pane",
+                        )
+                        .clicked()
+                        {
+                            *close_split = true;
+                        }
+                    });
                 });
                 ui.separator();
                 let sp_path = self.docs[sp_idx].path.clone();
-                let ext = sp_path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
+                let ext = sp_path.extension().and_then(|s| s.to_str()).unwrap_or("");
                 let fs_sz = self.editor_settings.font_size;
                 let ww = self.editor_settings.word_wrap;
                 let pal = self.palette;
@@ -4077,14 +9859,7 @@ impl Workbench {
                 let mut sp_layout = |ui: &egui::Ui, code: &str, width: f32| {
                     let w = if ww { width } else { f32::INFINITY };
                     ui.fonts(|f| {
-                        f.layout_job(highlight_code_layout(
-                            code,
-                            ext,
-                            fs_sz,
-                            w,
-                            &pal,
-                            &[],
-                        ))
+                        f.layout_job(highlight_code_layout(code, ext, fs_sz, w, &pal, &[]))
                     })
                 };
                 ScrollArea::both()
@@ -4171,7 +9946,11 @@ impl Workbench {
                         let ctx_c = ui.ctx().clone();
                         self.git_busy_label = "Staging hunk...".into();
                         self.git_action_job = Some(background(&ctx_c, move || {
-                            git_apply_patch(root, &patch, &["apply", "--cached", "--unidiff-zero", "-"])
+                            git_apply_patch(
+                                root,
+                                &patch,
+                                &["apply", "--cached", "--unidiff-zero", "-"],
+                            )
                         }));
                     }
                 }
@@ -4327,7 +10106,11 @@ impl Workbench {
                         || line.starts_with("index ");
                     if is_hdr {
                         left_lines.push((None, self.palette.muted, vec![(line.to_string(), None)]));
-                        right_lines.push((None, self.palette.muted, vec![(line.to_string(), None)]));
+                        right_lines.push((
+                            None,
+                            self.palette.muted,
+                            vec![(line.to_string(), None)],
+                        ));
                     } else {
                         left_lines.push((
                             None,
@@ -4345,31 +10128,35 @@ impl Workbench {
                     i += 1;
                 }
             }
-            ScrollArea::both().id_salt("diff_sbs_scroll").show(ui, |ui| {
-                ui.columns(2, |cols| {
-                    for (bg, fg, spans) in &left_lines {
-                        paint_diff_line_spans(&mut cols[0], *bg, *fg, spans);
-                    }
-                    for (bg, fg, spans) in &right_lines {
-                        paint_diff_line_spans(&mut cols[1], *bg, *fg, spans);
+            ScrollArea::both()
+                .id_salt("diff_sbs_scroll")
+                .show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        for (bg, fg, spans) in &left_lines {
+                            paint_diff_line_spans(&mut cols[0], *bg, *fg, spans);
+                        }
+                        for (bg, fg, spans) in &right_lines {
+                            paint_diff_line_spans(&mut cols[1], *bg, *fg, spans);
+                        }
+                    });
+                });
+        } else {
+            ScrollArea::both()
+                .id_salt("diff_unified_scroll")
+                .show(ui, |ui| {
+                    for line in diff_body.lines() {
+                        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
+                            (Some(add_bg), add_fg)
+                        } else if line.starts_with('-') && !line.starts_with("---") {
+                            (Some(del_bg), del_fg)
+                        } else if line.starts_with("@@") {
+                            (Some(hunk_bg), self.palette.accent_bright)
+                        } else {
+                            (None, self.palette.text)
+                        };
+                        paint_diff_line(ui, bg, fg, line);
                     }
                 });
-            });
-        } else {
-            ScrollArea::both().id_salt("diff_unified_scroll").show(ui, |ui| {
-                for line in diff_body.lines() {
-                    let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-                        (Some(add_bg), add_fg)
-                    } else if line.starts_with('-') && !line.starts_with("---") {
-                        (Some(del_bg), del_fg)
-                    } else if line.starts_with("@@") {
-                        (Some(hunk_bg), self.palette.accent_bright)
-                    } else {
-                        (None, self.palette.text)
-                    };
-                    paint_diff_line(ui, bg, fg, line);
-                }
-            });
         }
     }
 
@@ -4563,6 +10350,32 @@ impl Workbench {
                                                 .color(self.palette.accent_bright)
                                                 .strong(),
                                         );
+                                        ui.add_space(6.0);
+                                        if ui
+                                            .checkbox(&mut self.modern_ui_enabled, "Modern UI (Floating Panels & 8px Scrollbar)")
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(&mut self.modern_ui_uppercase_headers, "Uppercase View Headers")
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.label("Editor Tab Style:");
+                                            ui.selectable_value(
+                                                &mut self.modern_ui_tab_style,
+                                                ModernUiTabStyle::Connected,
+                                                "Connected",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.modern_ui_tab_style,
+                                                ModernUiTabStyle::Pill,
+                                                "Pill",
+                                            );
+                                        });
                                         ui.add_space(8.0);
                                         if ui
                                             .checkbox(&mut self.sidebar, "Show Primary Side Bar")
@@ -4587,6 +10400,48 @@ impl Workbench {
                                             .changed()
                                         {
                                             changed = true;
+                                        }
+                                        ui.add_space(6.0);
+                                        if ui.button("Export Enterprise Policy JSON").clicked() {
+                                            let json = export_policy_json(true, true);
+                                            ui.ctx().copy_text(json);
+                                            self.push_notification(
+                                                NotificationLevel::Info,
+                                                "Copied enterprise policy JSON to clipboard",
+                                            );
+                                        }
+                                    });
+                                ui.add_space(12.0);
+                            }
+
+                            if sq.is_empty()
+                                || "accessibility signal audio error warning task chat sound"
+                                    .contains(&sq)
+                            {
+                                egui::Frame::none()
+                                    .fill(self.palette.elevated)
+                                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                                    .rounding(Rounding::same(8.0))
+                                    .inner_margin(egui::Margin::same(16.0))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("ACCESSIBILITY SIGNALS")
+                                                .size(11.0)
+                                                .color(self.palette.accent_bright)
+                                                .strong(),
+                                        );
+                                        ui.add_space(8.0);
+                                        let signals = [
+                                            AccessibilitySignal::Error,
+                                            AccessibilitySignal::Warning,
+                                            AccessibilitySignal::TaskComplete,
+                                            AccessibilitySignal::ChatResponse,
+                                        ];
+                                        for (idx, sig) in signals.into_iter().enumerate() {
+                                            ui.checkbox(
+                                                &mut self.accessibility_signals[idx],
+                                                accessibility_signal_label(sig),
+                                            );
                                         }
                                     });
                                 ui.add_space(12.0);
@@ -4629,6 +10484,61 @@ impl Workbench {
                                 });
                         }
                         SettingsSubTab::Shortcuts => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Keymap Preset:")
+                                        .size(11.5)
+                                        .color(self.palette.muted),
+                                );
+                                for preset in KeymapPreset::ALL {
+                                    ui.selectable_value(&mut self.keymap_preset, preset, preset.label());
+                                }
+                            });
+                            if self.keymap_preset == KeymapPreset::Vim {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("Vim Mode: {}", self.vim_status_badge()))
+                                            .size(11.0)
+                                            .color(self.palette.accent_bright),
+                                    );
+                                    if ui.small_button("Normal").clicked() {
+                                        self.vim_mode = VimMode::Normal;
+                                    }
+                                    if ui.small_button("Insert").clicked() {
+                                        self.vim_mode = VimMode::Insert;
+                                    }
+                                    if ui.small_button("Visual").clicked() {
+                                        self.vim_mode = VimMode::Visual;
+                                    }
+                                    if ui.small_button("Command").clicked() {
+                                        self.vim_mode = VimMode::Command;
+                                    }
+                                });
+                            }
+                            if let Some(idx) = self.active_doc_index() {
+                                if let Some(hroot) = user_settings_path().and_then(|p| p.parent().map(|d| d.join("History"))) {
+                                    let fpath = self.docs[idx].path.clone();
+                                    let entries = list_local_history_entries(&hroot, &fpath);
+                                    if !entries.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("Local History ({}):", entries.len()))
+                                                    .size(11.0)
+                                                    .color(self.palette.muted),
+                                            );
+                                            if let Some(latest) = entries.first() {
+                                                if ui.small_button("Restore Latest Snapshot").clicked() {
+                                                    if let Ok(restored) = restore_local_history_entry(&hroot, &fpath, &latest.id) {
+                                                        self.docs[idx].set_text_with_undo(restored);
+                                                        self.status = "Restored from Local History".into();
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            ui.add_space(6.0);
                             if let Some(target_cmd) = self.rebind_target.clone() {
                                 let captured = ui.ctx().input(|i| {
                                     if i.key_pressed(Key::Escape) {
@@ -4667,7 +10577,7 @@ impl Workbench {
                                         {
                                             entry.keys = new_keys;
                                         }
-                                        persist_user_keybindings(&self.keybindings);
+                                        self.persist_shortcuts();
                                     }
                                     self.rebind_target = None;
                                 }
@@ -4689,7 +10599,14 @@ impl Workbench {
                                             |ui| {
                                                 if ui.small_button("Reset All").clicked() {
                                                     self.keybindings = default_keybindings();
-                                                    persist_user_keybindings(&self.keybindings);
+                                                    self.persist_shortcuts();
+                                                }
+                                                if ui.small_button("Export JSON").clicked() {
+                                                    let json = self.export_keybindings_json();
+                                                    ui.ctx().copy_text(json);
+                                                    self.status =
+                                                        "Copied keybindings JSON to clipboard"
+                                                            .into();
                                                 }
                                             },
                                         );
@@ -4762,7 +10679,7 @@ impl Workbench {
                                         {
                                             entry.keys = entry.default_keys.clone();
                                         }
-                                        persist_user_keybindings(&self.keybindings);
+                                        self.persist_shortcuts();
                                     }
                                     if let Some(cmd) = start_rebind {
                                         self.rebind_target = Some(cmd);
@@ -4779,10 +10696,17 @@ impl Workbench {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("Apply & Save settings.json").clicked() {
-                                    match serde_json::from_str::<serde_json::Value>(
-                                        &self.settings_json_buf,
-                                    ) {
-                                        Ok(val) => {
+                                    match crate::config::parse(&self.settings_json_buf) {
+                                        Ok(val) if val.is_object() => {
+                                            if let Some(v) = val["workbench.experimental.modernUI"].as_bool() {
+                                                self.modern_ui_enabled = v;
+                                            }
+                                            if let Some(v) = val["workbench.activityBar.compact"].as_bool() {
+                                                self.activity_bar_compact = v;
+                                            }
+                                            if let Some(v) = val["editor.insertSpaces"].as_bool() {
+                                                self.editor_settings.use_tabs = !v;
+                                            }
                                             if let Some(fs_v) =
                                                 val.get("editor.fontSize").and_then(|v| v.as_f64())
                                             {
@@ -4793,10 +10717,10 @@ impl Workbench {
                                                 val.get("editor.tabSize").and_then(|v| v.as_u64())
                                             {
                                                 self.editor_settings.tab_size =
-                                                    if ts_v == 2 { 2 } else { 4 };
+                                                    match ts_v { 2 => 2, 8 => 8, _ => 4 };
                                             }
                                             if let Some(v) =
-                                                val.get("editor.wordWrap").and_then(|v| v.as_bool())
+                                                crate::config::mode(&val["editor.wordWrap"])
                                             {
                                                 self.editor_settings.word_wrap = v;
                                             }
@@ -4813,7 +10737,7 @@ impl Workbench {
                                                 self.editor_settings.show_line_numbers = v;
                                             }
                                             if let Some(v) =
-                                                val.get("files.autoSave").and_then(|v| v.as_bool())
+                                                crate::config::mode(&val["files.autoSave"])
                                             {
                                                 self.editor_settings.auto_save = v;
                                             }
@@ -4831,11 +10755,8 @@ impl Workbench {
                                                 }
                                             }
                                             changed = true;
-                                            self.push_notification(
-                                                NotificationLevel::Success,
-                                                "Applied settings.json",
-                                            );
                                         }
+                                        Ok(_) => self.push_notification(NotificationLevel::Error, "Expected a settings object"),
                                         Err(e) => self.push_notification(
                                             NotificationLevel::Error,
                                             format!("Invalid JSON: {e}"),
@@ -4844,6 +10765,8 @@ impl Workbench {
                                 }
                                 if ui.button("Reset to Defaults").clicked() {
                                     self.editor_settings = EditorSettings::default();
+                                    self.modern_ui_enabled = false;
+                                    self.activity_bar_compact = false;
                                     self.palette = ThemePalette::dardcor_default();
                                     apply_palette(ui.ctx(), &self.palette);
                                     changed = true;
@@ -4860,6 +10783,7 @@ impl Workbench {
 
     fn render_watermark(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
+        let compact = avail.x < 760.0 || avail.y < 560.0;
         let keycap_bg = self.palette.elevated;
         let keycap_border = self.palette.border;
         let keycap_fg = self.palette.text;
@@ -4913,9 +10837,17 @@ impl Workbench {
         }
 
         ui.vertical_centered(|ui| {
-            ui.add_space((avail.y * 0.14).max(16.0));
+            ui.add_space(if compact {
+                (avail.y * 0.06).clamp(8.0, 28.0)
+            } else {
+                (avail.y * 0.14).max(16.0)
+            });
             if let Some(tex) = &self.logos {
-                let logo_sz = avail.x.min(avail.y).mul_add(0.45, 0.0).clamp(110.0, 220.0);
+                let logo_sz = if compact {
+                    (avail.x.min(avail.y) * 0.34).clamp(72.0, 150.0)
+                } else {
+                    avail.x.min(avail.y).mul_add(0.45, 0.0).clamp(110.0, 220.0)
+                };
                 ui.add(egui::Image::new(&tex.watermark).fit_to_exact_size(Vec2::splat(logo_sz)));
             } else {
                 ui.label(
@@ -4925,7 +10857,7 @@ impl Workbench {
                         .strong(),
                 );
             }
-            ui.add_space(24.0);
+            ui.add_space(if compact { 12.0 } else { 24.0 });
             for (idx, (action, keys)) in [
                 ("Open Chat", &["Ctrl", "Alt", "I"][..]),
                 ("Show All Commands", &["Ctrl", "Shift", "P"][..]),
@@ -4987,7 +10919,7 @@ impl Workbench {
                 ui.add_space(6.0);
             }
 
-            ui.add_space(14.0);
+            ui.add_space(if compact { 8.0 } else { 14.0 });
             ui.label(
                 RichText::new("START")
                     .size(10.5)
@@ -5050,7 +10982,7 @@ impl Workbench {
                 }
             });
 
-            if self.recent_workspaces.len() > 1 {
+            if self.recent_workspaces.len() > 1 && avail.y > 680.0 {
                 ui.add_space(16.0);
                 ui.label(
                     RichText::new("RECENT WORKSPACES")
@@ -5081,11 +11013,184 @@ impl Workbench {
                     }
                 }
             }
+
+            if avail.y > 600.0 {
+                ui.add_space(if compact { 8.0 } else { 16.0 });
+            }
+            ui.label(
+                RichText::new("WALKTHROUGH")
+                    .size(10.5)
+                    .color(self.palette.muted)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            let mut walkthrough_trigger: Option<&'static str> = None;
+            for step in builtin_walkthrough_steps()
+                .into_iter()
+                .take(if compact { 2 } else { 3 })
+            {
+                let done = self.walkthrough_completed.contains(step.id);
+                let mark = if done { "[x]" } else { "[ ]" };
+                ui.horizontal(|ui| {
+                    let row_w = 420.0;
+                    let pad = ((ui.available_width() - row_w) * 0.5).max(8.0);
+                    ui.add_space(pad);
+                    if ui
+                        .selectable_label(
+                            done,
+                            RichText::new(format!("{mark} {} - {}", step.title, step.description))
+                                .size(11.0)
+                                .color(if done {
+                                    self.palette.muted
+                                } else {
+                                    self.palette.accent_bright
+                                }),
+                        )
+                        .clicked()
+                    {
+                        walkthrough_trigger = Some(step.id);
+                    }
+                });
+            }
+            if let Some(step_id) = walkthrough_trigger {
+                self.complete_walkthrough_step(step_id);
+                match step_id {
+                    "open-folder" => {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            open_ws = Some(dir);
+                        }
+                    }
+                    "configure-router" => self.open_router_tab(),
+                    "pick-theme" => {
+                        let root = self.root.clone();
+                        self.overlays.open_theme_picker(&root, self.palette.name);
+                    }
+                    "run-terminal" => {
+                        self.show_bottom = true;
+                        self.bottom_tab = BottomTab::Terminal;
+                        self.term_canvas_focused = true;
+                    }
+                    _ => {}
+                }
+            }
         });
 
         if let Some(ws) = open_ws {
             self.change_workspace(&ws);
         }
+    }
+
+    fn select_occurrences(&mut self, all: bool) {
+        let Some(idx) = self.active_doc_index() else {
+            return;
+        };
+        let (start, end) = self
+            .selection
+            .or(self.last_selection_range)
+            .unwrap_or((self.cursor, self.cursor));
+        let doc = &mut self.docs[idx];
+        let primary = if all {
+            doc.select_all_occurrences(start, end)
+        } else if start == end {
+            doc.clear_secondary_cursors();
+            let Some(word) = doc.add_cursor_next_occurrence(start, end) else {
+                return;
+            };
+            word
+        } else {
+            doc.add_cursor_next_occurrence(start, end);
+            (start, end)
+        };
+        self.selection = Some(primary);
+        self.last_selection_range = Some(primary);
+        self.cursor = primary.1;
+    }
+
+    fn edit_occurrences(&mut self, ui: &egui::Ui, idx: usize) -> bool {
+        let doc = &mut self.docs[idx];
+        if doc.multi_cursors.is_empty() {
+            return false;
+        }
+        if !self.editor_has_focus
+            || self
+                .editor_prev_text_cache
+                .as_ref()
+                .is_none_or(|(p, _, _)| p != &doc.path)
+        {
+            if self.selection.is_none() {
+                doc.clear_secondary_cursors();
+            }
+            return false;
+        }
+        let mut primary = self
+            .selection
+            .or(self.last_selection_range)
+            .unwrap_or((self.cursor, self.cursor));
+        let mut changed = false;
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if doc.multi_cursors.is_empty() {
+                    return true;
+                }
+                use egui::Event;
+                primary = match event {
+                    Event::Text(text) | Event::Paste(text) if !text.is_empty() => {
+                        doc.apply_multi_cursor_insert(primary.0, primary.1, text)
+                    }
+                    Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => {
+                        doc.apply_multi_cursor_backspace(primary.0, primary.1)
+                    }
+                    Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => {
+                        doc.apply_multi_cursor_insert(primary.0, primary.1, "\n")
+                    }
+                    Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => {
+                        doc.clear_secondary_cursors();
+                        return false;
+                    }
+                    Event::Key {
+                        key:
+                            Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                            | Key::Tab
+                            | Key::Delete,
+                        pressed: true,
+                        ..
+                    }
+                    | Event::PointerButton { pressed: true, .. }
+                    | Event::Cut => {
+                        doc.clear_secondary_cursors();
+                        return true;
+                    }
+                    _ => return true,
+                };
+                changed = true;
+                false
+            });
+        });
+        if changed {
+            self.selection = Some(primary);
+            self.last_selection_range = Some(primary);
+            self.cursor = primary.1;
+        }
+        changed
     }
 
     fn render_code_editor(&mut self, ui: &mut egui::Ui, doc_idx: usize) {
@@ -5107,13 +11212,44 @@ impl Workbench {
         let mut bc_jump_line: Option<usize> = None;
         let mut bc_expand_dir: Option<PathBuf> = None;
 
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let mut accum = self.root.clone();
-            for (si, seg) in rel_segments.iter().enumerate() {
-                if si > 0 {
+        if self.editor_settings.show_breadcrumbs {
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let mut accum = self.root.clone();
+                for (si, seg) in rel_segments.iter().enumerate() {
+                    if si > 0 {
+                        let (cr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                        paint_ui_icon(
+                            &ui.painter_at(cr),
+                            cr.center(),
+                            UiIcon::ChevronRight,
+                            self.palette.muted,
+                            0.68,
+                        );
+                    }
+                    accum = accum.join(seg);
+                    let is_last = si + 1 == rel_segments.len();
+                    if is_last {
+                        let (fr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        paint_file_icon(&ui.painter_at(fr), fr.center(), seg);
+                        ui.label(RichText::new(seg).size(11.5).color(if self.palette.dark {
+                            Color32::WHITE
+                        } else {
+                            self.palette.text
+                        }));
+                    } else if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(seg).size(11.5).color(self.palette.muted),
+                        )
+                        .clicked()
+                    {
+                        bc_expand_dir = Some(accum.clone());
+                    }
+                }
+                if !self.outline.is_empty() {
                     let (cr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
                     paint_ui_icon(
                         &ui.painter_at(cr),
@@ -5122,65 +11258,32 @@ impl Workbench {
                         self.palette.muted,
                         0.68,
                     );
-                }
-                accum = accum.join(seg);
-                let is_last = si + 1 == rel_segments.len();
-                if is_last {
-                    let (fr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                    paint_file_icon(&ui.painter_at(fr), fr.center(), seg);
-                    ui.label(
-                        RichText::new(seg)
+                    let sym_lbl = enclosing_sym
+                        .as_ref()
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("Symbols");
+                    ui.menu_button(
+                        RichText::new(sym_lbl)
                             .size(11.5)
-                            .color(if self.palette.dark {
-                                Color32::WHITE
-                            } else {
-                                self.palette.text
-                            }),
-                    );
-                } else if ui
-                    .selectable_label(
-                        false,
-                        RichText::new(seg).size(11.5).color(self.palette.muted),
-                    )
-                    .clicked()
-                {
-                    bc_expand_dir = Some(accum.clone());
-                }
-            }
-            if !self.outline.is_empty() {
-                let (cr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                paint_ui_icon(
-                    &ui.painter_at(cr),
-                    cr.center(),
-                    UiIcon::ChevronRight,
-                    self.palette.muted,
-                    0.68,
-                );
-                let sym_lbl = enclosing_sym
-                    .as_ref()
-                    .map(|s| s.name.as_str())
-                    .unwrap_or("Symbols");
-                ui.menu_button(
-                    RichText::new(sym_lbl)
-                        .size(11.5)
-                        .color(self.palette.accent_bright),
-                    |ui| {
-                        ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                            for sym in &self.outline {
-                                if ui
-                                    .button(format!("{}  (Ln {})", sym.name, sym.line))
-                                    .clicked()
-                                {
-                                    bc_jump_line = Some(sym.line);
-                                    ui.close_menu();
+                            .color(self.palette.accent_bright),
+                        |ui| {
+                            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for sym in &self.outline {
+                                    if ui
+                                        .button(format!("{}  (Ln {})", sym.name, sym.line))
+                                        .clicked()
+                                    {
+                                        bc_jump_line = Some(sym.line);
+                                        ui.close_menu();
+                                    }
                                 }
-                            }
-                        });
-                    },
-                );
-            }
-        });
-        ui.add_space(2.0);
+                            });
+                        },
+                    );
+                }
+            });
+            ui.add_space(2.0);
+        }
 
         if let Some(dir) = bc_expand_dir {
             self.sidebar = true;
@@ -5207,7 +11310,7 @@ impl Workbench {
             } else {
                 matches
                     .iter()
-                    .position(|&(s, _)| s >= self.find_offset.saturating_sub(self.find.len()))
+                    .position(|&(_, e)| e >= self.find_offset)
                     .map(|i| i + 1)
                     .unwrap_or(1)
             };
@@ -5326,15 +11429,13 @@ impl Workbench {
                             format!("{current_idx} of {total_matches}")
                         };
                         if !count_lbl.is_empty() {
-                            ui.label(
-                                RichText::new(count_lbl)
-                                    .size(11.0)
-                                    .color(if total_matches == 0 {
-                                        Color32::from_rgb(248, 113, 113)
-                                    } else {
-                                        self.palette.muted
-                                    }),
-                            );
+                            ui.label(RichText::new(count_lbl).size(11.0).color(
+                                if total_matches == 0 {
+                                    Color32::from_rgb(248, 113, 113)
+                                } else {
+                                    self.palette.muted
+                                },
+                            ));
                         }
                         if icon_button(
                             ui,
@@ -5358,7 +11459,11 @@ impl Workbench {
                         {
                             self.find_next();
                         }
-                        ui.label(RichText::new("Replace").size(11.5).color(self.palette.muted));
+                        ui.label(
+                            RichText::new("Replace")
+                                .size(11.5)
+                                .color(self.palette.muted),
+                        );
                         ui.add(
                             TextEdit::singleline(&mut self.replace)
                                 .hint_text("Replace...")
@@ -5380,26 +11485,50 @@ impl Workbench {
                         {
                             if let Some(&(s, e)) = matches
                                 .iter()
-                                .find(|&&(s, _)| {
-                                    s >= self.find_offset.saturating_sub(self.find.len())
-                                })
+                                .find(|&&(_, end)| end >= self.find_offset)
                                 .or_else(|| matches.first())
                             {
                                 let opts = self.find_options();
-                                let slice = &self.docs[doc_idx].text[s..e];
-                                let rep = match search::replace_text_with_options(
-                                    slice,
+                                let text = &self.docs[doc_idx].text;
+                                match search::replace_in_range(
+                                    text,
                                     &self.find,
                                     &self.replace,
                                     &opts,
+                                    s..e,
                                 ) {
-                                    Ok((replaced, n)) if n > 0 => replaced,
-                                    _ => self.replace.clone(),
-                                };
-                                let mut next = self.docs[doc_idx].text.clone();
-                                next.replace_range(s..e, &rep);
-                                self.docs[doc_idx].set_text_with_undo(next);
-                                self.find_offset = s + rep.len();
+                                    Ok((next, 1))
+                                        if next.len()
+                                            <= crate::document::MAX_FILE_BYTES as usize =>
+                                    {
+                                        if self.find_in_selection {
+                                            if let Some((a, b)) = self.find_selection_range {
+                                                let outside = text
+                                                    .chars()
+                                                    .count()
+                                                    .saturating_sub(a.abs_diff(b));
+                                                let begin = a.min(b);
+                                                self.find_selection_range = Some((
+                                                    begin,
+                                                    begin
+                                                        + next
+                                                            .chars()
+                                                            .count()
+                                                            .saturating_sub(outside),
+                                                ));
+                                            }
+                                        }
+                                        let after = next.len().saturating_sub(text.len() - e);
+                                        self.docs[doc_idx].set_text_with_undo(next);
+                                        self.find_offset = after;
+                                        self.find_next();
+                                    }
+                                    Ok(_) => {
+                                        self.status =
+                                            "Replacement unavailable or file too large".into()
+                                    }
+                                    Err(e) => self.status = e,
+                                }
                             }
                         }
                         if icon_button(
@@ -5417,14 +11546,41 @@ impl Workbench {
                             && !self.find.is_empty()
                         {
                             let opts = self.find_options();
-                            match search::replace_text_with_options(
-                                &self.docs[doc_idx].text,
+                            let text = &self.docs[doc_idx].text;
+                            let scope = if self.find_in_selection {
+                                let (a, b) = self.find_selection_range.unwrap_or((0, 0));
+                                let byte =
+                                    |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+                                byte(a.min(b))..byte(a.max(b))
+                            } else {
+                                0..text.len()
+                            };
+                            match search::replace_in_range(
+                                text,
                                 &self.find,
                                 &self.replace,
                                 &opts,
+                                scope,
                             ) {
                                 Ok((updated, count)) if count > 0 => {
                                     if updated.len() <= crate::document::MAX_FILE_BYTES as usize {
+                                        if self.find_in_selection {
+                                            if let Some((a, b)) = self.find_selection_range {
+                                                let outside = text
+                                                    .chars()
+                                                    .count()
+                                                    .saturating_sub(a.abs_diff(b));
+                                                let begin = a.min(b);
+                                                self.find_selection_range = Some((
+                                                    begin,
+                                                    begin
+                                                        + updated
+                                                            .chars()
+                                                            .count()
+                                                            .saturating_sub(outside),
+                                                ));
+                                            }
+                                        }
                                         self.docs[doc_idx].set_text_with_undo(updated);
                                         self.find_offset = 0;
                                         self.push_notification(
@@ -5467,14 +11623,20 @@ impl Workbench {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("Rename '{}':", self.rename_symbol_old))
-                                .size(11.5)
-                                .color(self.palette.accent_bright)
-                                .strong(),
+                            RichText::new(if self.language_server.is_some() {
+                                format!("Rename '{}':", self.rename_symbol_old)
+                            } else {
+                                format!(
+                                    "Replace all whole words '{}' in this file:",
+                                    self.rename_symbol_old
+                                )
+                            })
+                            .size(11.5)
+                            .color(self.palette.accent_bright)
+                            .strong(),
                         );
                         let r_resp = ui.add(
-                            TextEdit::singleline(&mut self.rename_symbol_new)
-                                .desired_width(180.0),
+                            TextEdit::singleline(&mut self.rename_symbol_new).desired_width(180.0),
                         );
                         if self.rename_symbol_focus_req {
                             r_resp.request_focus();
@@ -5494,7 +11656,14 @@ impl Workbench {
                         if commit_rename {
                             let old_id = self.rename_symbol_old.clone();
                             let new_id = self.rename_symbol_new.trim().to_string();
-                            if !new_id.is_empty() && new_id != old_id {
+                            if !new_id.is_empty()
+                                && new_id != old_id
+                                && self.language_server.is_some()
+                            {
+                                if let Err(error) = self.request_rename(doc_idx, &new_id) {
+                                    self.push_notification(NotificationLevel::Warning, error);
+                                }
+                            } else if !new_id.is_empty() && new_id != old_id {
                                 let (updated, count) =
                                     rename_whole_word(&self.docs[doc_idx].text, &old_id, &new_id);
                                 if count > 0 {
@@ -5502,8 +11671,9 @@ impl Workbench {
                                     self.docs[doc_idx].dirty = true;
                                     self.docs[doc_idx].version =
                                         self.docs[doc_idx].version.wrapping_add(1);
-                                    let lid = dardcor_extensions::language(&self.docs[doc_idx].path)
-                                        .map_or("", |l| l.id);
+                                    let lid =
+                                        dardcor_extensions::language(&self.docs[doc_idx].path)
+                                            .map_or("", |l| l.id);
                                     self.outline = scan_outline(&self.docs[doc_idx].text, lid);
                                     self.status = format!(
                                         "Renamed '{old_id}' to '{new_id}' ({count} occurrences)"
@@ -5616,6 +11786,7 @@ impl Workbench {
         }
 
         if self.inline_chat_open {
+            let mut preset_req: Option<String> = None;
             egui::Frame::none()
                 .fill(self.palette.elevated)
                 .stroke(Stroke::new(1.0_f32, self.palette.accent_bright))
@@ -5633,29 +11804,61 @@ impl Workbench {
                         let ic_resp = ui.add(
                             TextEdit::singleline(&mut self.inline_chat_input)
                                 .hint_text("Ask AI about this file or selection (Enter to send, Esc to close)")
-                                .desired_width((ui.available_width() - 120.0).max(180.0)),
+                                .desired_width((ui.available_width() - 260.0).max(160.0)),
                         );
                         if self.inline_chat_focus_req {
                             ic_resp.request_focus();
                             self.inline_chat_focus_req = false;
                         }
-                        let submit = ic_resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(Key::Enter))
+                        for (lbl, inst) in [
+                            ("Explain", "Explain what this code does"),
+                            ("Fix", "Find and fix any bugs here"),
+                            ("Refactor", "Refactor this cleanly"),
+                            ("Tests", "Write unit tests for this code"),
+                        ] {
+                            if ui.small_button(lbl).clicked() {
+                                preset_req = Some(inst.to_string());
+                            }
+                        }
+                        let submit = preset_req.is_some()
+                            || (ic_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                             || ui.small_button("Send").clicked();
-                        if submit && !self.inline_chat_input.trim().is_empty() {
-                            let req = std::mem::take(&mut self.inline_chat_input);
-                            let rel = doc_path_full
-                                .strip_prefix(&self.root)
-                                .unwrap_or(&doc_path_full)
-                                .to_string_lossy()
-                                .into_owned();
-                            let prompt = format!(
-                                "Inline request at {rel}:{active_line}: {req}"
-                            );
-                            self.chat.prompt = prompt;
-                            self.chat_visible = true;
-                            self.inline_chat_open = false;
-                            self.status = "Inline prompt staged in Chat".into();
+                        if submit {
+                            let req = preset_req.unwrap_or_else(|| {
+                                std::mem::take(&mut self.inline_chat_input)
+                            });
+                            if !req.trim().is_empty() {
+                                let rel = doc_path_full
+                                    .strip_prefix(&self.root)
+                                    .unwrap_or(&doc_path_full)
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let sel_txt = self
+                                    .last_selection_range
+                                    .filter(|(a, b)| b > a)
+                                    .map(|(a, b)| {
+                                        self.docs[doc_idx]
+                                            .text
+                                            .chars()
+                                            .skip(a)
+                                            .take((b - a).min(4000))
+                                            .collect::<String>()
+                                    })
+                                    .unwrap_or_default();
+                                let prompt = build_inline_chat_prompt(
+                                    &format!("{rel}:{active_line}"),
+                                    &sel_txt,
+                                    req.trim(),
+                                );
+                                self.chat.prompt = prompt;
+                                self.chat.include_active_file = true;
+                                self.chat.include_selection = !sel_txt.is_empty();
+                                self.chat.focus_input = true;
+                                self.chat_visible = true;
+                                self.inline_chat_open = false;
+                                self.inline_chat_input.clear();
+                                self.status = "Inline prompt staged in Chat".into();
+                            }
                         }
                         if ui.input(|i| i.key_pressed(Key::Escape))
                             || ui.small_button("Close").clicked()
@@ -5675,7 +11878,14 @@ impl Workbench {
                 .outer_margin(egui::Margin::symmetric(10.0, 2.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let preview: String = ghost.1.lines().next().unwrap_or("").chars().take(64).collect();
+                        let preview: String = ghost
+                            .1
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(64)
+                            .collect();
                         ui.label(
                             RichText::new(format!("AI Suggestion: {preview}"))
                                 .size(11.0)
@@ -5695,7 +11905,92 @@ impl Workbench {
                 });
         }
 
-        let line_count = self.docs[doc_idx].text.lines().count().max(1);
+        let cur_doc_path = self.docs[doc_idx].path.clone();
+        if is_markdown_path(&cur_doc_path) && self.preview_markdown_paths.contains(&cur_doc_path) {
+            let md_text = self.docs[doc_idx].text.clone();
+            let ctx_c = ui.ctx().clone();
+            self.render_markdown_preview(ui, &ctx_c, &md_text);
+            return;
+        }
+        if is_ipynb_path(&cur_doc_path) && !self.raw_ipynb_paths.contains(&cur_doc_path) {
+            let nb_text = self.docs[doc_idx].text.clone();
+            let ctx_c = ui.ctx().clone();
+            self.render_ipynb_preview(ui, &ctx_c, &nb_text);
+            return;
+        }
+
+        let conflicts = parse_merge_conflicts(&self.docs[doc_idx].text);
+        if let Some(first_c) = conflicts.first() {
+            let mut resolve_choice: Option<MergeConflictChoice> = None;
+            let mut jump_to_conflict = false;
+            egui::Frame::none()
+                .fill(self.palette.elevated)
+                .stroke(Stroke::new(1.0_f32, self.palette.accent_bright))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                .outer_margin(egui::Margin::symmetric(10.0, 2.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Merge Conflict 1/{} (Ln {}-{})",
+                                conflicts.len(),
+                                first_c.start_line,
+                                first_c.end_line
+                            ))
+                            .size(11.0)
+                            .strong()
+                            .color(self.palette.accent_bright),
+                        );
+                        if ui.small_button("Accept Current").clicked() {
+                            resolve_choice = Some(MergeConflictChoice::Current);
+                        }
+                        if ui.small_button("Accept Incoming").clicked() {
+                            resolve_choice = Some(MergeConflictChoice::Incoming);
+                        }
+                        if ui.small_button("Accept Both").clicked() {
+                            resolve_choice = Some(MergeConflictChoice::Both);
+                        }
+                        if ui.small_button("Jump").clicked() {
+                            jump_to_conflict = true;
+                        }
+                    });
+                });
+            if jump_to_conflict {
+                let offset: usize = self.docs[doc_idx]
+                    .text
+                    .split_inclusive('\n')
+                    .take(first_c.start_line.saturating_sub(1))
+                    .map(|s| s.chars().count())
+                    .sum();
+                self.selection = Some((offset, offset));
+            }
+            if let Some(choice) = resolve_choice {
+                if let Some(updated) = resolve_merge_conflict(&self.docs[doc_idx].text, 0, choice) {
+                    self.docs[doc_idx].set_text_with_undo(updated);
+                }
+            }
+        }
+
+        if self.editor_settings.show_inlay_hints {
+            let cur_lang = dardcor_extensions::language(&cur_doc_path).map_or("", |l| l.id);
+            let hints = collect_inlay_hints(&self.docs[doc_idx].text, cur_lang);
+            let (cur_ln, _) = cursor_line_col(&self.docs[doc_idx].text, self.cursor);
+            if let Some((_, hint)) = hints.into_iter().find(|(ln, _)| *ln == cur_ln) {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(format!("Inlay Hint (Ln {cur_ln}): {hint}"))
+                            .monospace()
+                            .size(10.5)
+                            .color(self.palette.accent_bright),
+                    );
+                });
+            }
+        }
+
+        let multi_changed = self.edit_occurrences(ui, doc_idx);
+        let line_count = 1 + self.docs[doc_idx].text.matches('\n').count();
         let font_size = self.editor_settings.font_size;
         let show_line_numbers = self.editor_settings.show_line_numbers;
         let tab_size = self.editor_settings.tab_size;
@@ -5733,9 +12028,12 @@ impl Workbench {
                 };
                 let mark = if is_bp { "●" } else { " " };
                 gutter_job.append(
-                    &format!("{mark}{n:>4}\n"),
+                    &format!("{mark}{n:>4}{}", if n == line_count { "" } else { "\n" }),
                     0.0,
-                    egui::TextFormat::simple(gutter_font.clone(), color),
+                    egui::TextFormat {
+                        line_height: Some(compute_line_height_px(font_size)),
+                        ..egui::TextFormat::simple(gutter_font.clone(), color)
+                    },
                 );
             }
         }
@@ -5783,10 +12081,13 @@ impl Workbench {
         }
         let gutter_diff_map: HashMap<usize, GutterDiffKind> =
             if let Some(head_txt) = self.git_head_text_cache.get(&path) {
-                let cached = self
-                    .git_head_diff_cache
-                    .get(&path)
-                    .and_then(|(v, map)| if *v == doc_ver { Some(map.clone()) } else { None });
+                let cached = self.git_head_diff_cache.get(&path).and_then(|(v, map)| {
+                    if *v == doc_ver {
+                        Some(map.clone())
+                    } else {
+                        None
+                    }
+                });
                 if let Some(m) = cached {
                     m
                 } else {
@@ -5830,14 +12131,18 @@ impl Workbench {
                 } else {
                     f32::INFINITY
                 };
-                let job = Arc::new(highlight_code_layout(
+                let mut job = highlight_code_layout(
                     &self.docs[doc_idx].text,
                     &ext_str,
                     font_size,
                     wrap_w,
                     &palette_copy,
                     &line_diags,
-                ));
+                );
+                for section in &mut job.sections {
+                    section.format.line_height = Some(compute_line_height_px(font_size));
+                }
+                let job = Arc::new(job);
                 self.editor_layout_cache.insert(
                     path.clone(),
                     (
@@ -5855,8 +12160,12 @@ impl Workbench {
             None
         };
 
-        let mut changed_now = false;
+        if multi_changed {
+            self.outline = scan_outline(&self.docs[doc_idx].text, lang_id);
+        }
+        let mut changed_now = multi_changed;
         let mut ctx_ask_ai = false;
+        let mut ctx_add_comment = false;
         let mut ctx_split_right = false;
         let mut ctx_format_json = false;
         let mut ctx_toggle_comment = false;
@@ -5865,6 +12174,8 @@ impl Workbench {
         let mut ctx_goto_type_def = false;
         let mut ctx_goto_impl = false;
         let mut ctx_goto_refs = false;
+        let mut ctx_call_hierarchy = false;
+        let mut ctx_type_hierarchy = false;
         let mut ctx_peek_def = false;
         let mut ctx_peek_refs = false;
         let mut ctx_rename = false;
@@ -5884,12 +12195,16 @@ impl Workbench {
             ui.allocate_ui(Vec2::new(code_area_w, ui.available_height()), |ui| {
                 let mut layout = |ui: &egui::Ui, code: &str, width: f32| {
                     if let Some(ref cached) = cached_job_arc {
-                        if cached.text.len() == code.len() {
-                            return ui.fonts(|f| f.layout_job((**cached).clone()));
+                        if cached.text == code {
+                            let mut job = (**cached).clone();
+                            if word_wrap {
+                                job.wrap.max_width = width;
+                            }
+                            return ui.fonts(|f| f.layout_job(job));
                         }
                     }
                     let w = if word_wrap { width } else { f32::INFINITY };
-                    let job = highlight_code_layout(
+                    let mut job = highlight_code_layout(
                         code,
                         &ext_str,
                         font_size,
@@ -5897,392 +12212,480 @@ impl Workbench {
                         &palette_copy,
                         &line_diags,
                     );
+                    for section in &mut job.sections {
+                        section.format.line_height = Some(compute_line_height_px(font_size));
+                    }
                     ui.fonts(|f| f.layout_job(job))
                 };
-                ScrollArea::both().id_salt(("scroll", &path)).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        if show_line_numbers {
-                            ui.add_space(4.0);
-                            let g_resp = ui
-                                .add(egui::Label::new(gutter_job).sense(Sense::click()))
-                                .on_hover_text("Click line number to toggle breakpoint");
-                            if g_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if g_resp.clicked() {
-                                if let Some(pos) = g_resp.interact_pointer_pos() {
-                                    let row_h =
-                                        (g_resp.rect.height() / (line_count as f32)).max(12.0);
-                                    let clicked_line = (((pos.y - g_resp.rect.top()) / row_h)
-                                        as usize
-                                        + 1)
-                                    .clamp(1, line_count);
-                                    toggle_bp_line = Some(clicked_line);
+                ScrollArea::both()
+                    .id_salt(("scroll", &path))
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            if show_line_numbers {
+                                ui.add_space(4.0);
+                                let g_resp = ui
+                                    .add(egui::Label::new(gutter_job).sense(Sense::click()))
+                                    .on_hover_text("Click line number to toggle breakpoint");
+                                if g_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                            }
-                            if !gutter_diff_map.is_empty() {
-                                let row_h =
-                                    (g_resp.rect.height() / (line_count.max(1) as f32)).max(12.0);
-                                let gp = ui.painter();
-                                for (&ln, &kind) in &gutter_diff_map {
-                                    if ln == 0 || ln > line_count {
-                                        continue;
+                                if g_resp.clicked() {
+                                    if let Some(pos) = g_resp.interact_pointer_pos() {
+                                        let row_h =
+                                            (g_resp.rect.height() / (line_count as f32)).max(12.0);
+                                        let clicked_line =
+                                            (((pos.y - g_resp.rect.top()) / row_h) as usize + 1)
+                                                .clamp(1, line_count);
+                                        toggle_bp_line = Some(clicked_line);
                                     }
-                                    let y0 = g_resp.rect.top() + ((ln - 1) as f32) * row_h;
-                                    let bar_col = match kind {
-                                        GutterDiffKind::Added => Color32::from_rgb(74, 222, 128),
-                                        GutterDiffKind::Modified => Color32::from_rgb(96, 165, 250),
-                                        GutterDiffKind::Deleted => Color32::from_rgb(248, 113, 113),
-                                    };
-                                    let bar_h = if kind == GutterDiffKind::Deleted {
-                                        3.0
-                                    } else {
-                                        row_h
-                                    };
-                                    gp.rect_filled(
-                                        Rect::from_min_size(
-                                            Pos2::new(g_resp.rect.right() + 2.0, y0),
-                                            Vec2::new(3.0, bar_h),
-                                        ),
-                                        Rounding::ZERO,
-                                        bar_col,
-                                    );
                                 }
-                            }
-                            ui.add_space(8.0);
-                        } else {
-                            ui.add_space(10.0);
-                        }
-
-                        let bg_shape_idx = ui.painter().add(egui::Shape::Noop);
-                        let mut edit = TextEdit::multiline(&mut doc.text)
-                            .code_editor()
-                            .lock_focus(true)
-                            .frame(false)
-                            .id_salt(("editor", &path))
-                            .desired_width(ui.available_width().max(220.0))
-                            .desired_rows(30);
-                        if use_highlight {
-                            edit = edit.layouter(&mut layout);
-                        }
-                        let mut out = edit.show(ui);
-                        self.editor_has_focus = out.response.has_focus();
-
-                        if let Some(range) = out.cursor_range {
-                            let a = range.primary.ccursor.index;
-                            let b = range.secondary.ccursor.index;
-                            self.cursor = a;
-                            self.last_selection_range = Some((a.min(b), a.max(b)));
-                        }
-
-                        if out.response.has_focus() {
-                            let (sel_start, sel_end) = self
-                                .last_selection_range
-                                .unwrap_or((self.cursor, self.cursor));
-                            if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
-                                let (ns, ne) =
-                                    doc.indent_lines(sel_start, sel_end, tab_size, true);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-                                let (ns, ne) =
-                                    doc.indent_lines(sel_start, sel_end, tab_size, false);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Slash))
-                            {
-                                let (ns, ne) = doc.toggle_line_comment(sel_start, sel_end, lang_id);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui.input_mut(|i| {
-                                i.consume_key(Modifiers::SHIFT | Modifiers::ALT, Key::ArrowDown)
-                            }) {
-                                let (ns, ne) = doc.duplicate_lines(sel_start, sel_end);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp))
-                            {
-                                let (ns, ne) = doc.move_lines(sel_start, sel_end, true);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui
-                                .input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown))
-                            {
-                                let (ns, ne) = doc.move_lines(sel_start, sel_end, false);
-                                self.selection = Some((ns, ne));
-                                changed_now = true;
-                            } else if ui.input_mut(|i| {
-                                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K)
-                            }) {
-                                let nc = doc.delete_lines(sel_start, sel_end);
-                                self.selection = Some((nc, nc));
-                                changed_now = true;
-                            }
-                        }
-
-                        out.response.context_menu(|ui| {
-                            ui.set_min_width(245.0);
-                            if ui.button("Cut   Ctrl+X").clicked() {
-                                ctx_cut = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Copy   Ctrl+C").clicked() {
-                                ctx_copy = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Paste   Ctrl+V").clicked() {
-                                ctx_paste = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Undo   Ctrl+Z").clicked() {
-                                ctx_undo = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Redo   Ctrl+Y").clicked() {
-                                ctx_redo = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Go to Definition   F12").clicked() {
-                                ctx_goto_def = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Go to Declaration").clicked() {
-                                ctx_goto_decl = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Go to Type Definition").clicked() {
-                                ctx_goto_type_def = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Go to Implementations   Ctrl+F12").clicked() {
-                                ctx_goto_impl = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Go to References   Shift+F12").clicked() {
-                                ctx_goto_refs = true;
-                                ui.close_menu();
-                            }
-                            ui.menu_button("Peek", |ui| {
-                                ui.set_min_width(205.0);
-                                if ui.button("Peek Definition   Alt+F12").clicked() {
-                                    ctx_peek_def = true;
-                                    ui.close_menu();
-                                }
-                                if ui.button("Peek References   Shift+F12").clicked() {
-                                    ctx_peek_refs = true;
-                                    ui.close_menu();
-                                }
-                            });
-                            ui.separator();
-                            if ui.button("Rename Symbol   F2").clicked() {
-                                ctx_rename = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Change All Occurrences   Ctrl+F2").clicked() {
-                                ctx_change_all = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Format Document   Shift+Alt+F").clicked() {
-                                ctx_format_doc = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Format JSON").clicked() {
-                                ctx_format_json = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Toggle Line Comment   Ctrl+/").clicked() {
-                                ctx_toggle_comment = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Find in File   Ctrl+F").clicked() {
-                                ctx_find = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Split Editor Right   Ctrl+\\").clicked() {
-                                ctx_split_right = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Command Palette...   Ctrl+Shift+P").clicked() {
-                                ctx_cmd_palette = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Ask Dardcor AI").clicked() {
-                                ctx_ask_ai = true;
-                                ui.close_menu();
-                            }
-                        });
-
-                        let cursor_pos = out
-                            .galley
-                            .pos_from_cursor(&out.galley.from_ccursor(CCursor::new(self.cursor)));
-                        let row_h = cursor_pos.height().max(font_size * 1.25);
-                        let hl_rect = Rect::from_min_size(
-                            Pos2::new(out.response.rect.left(), out.galley_pos.y + cursor_pos.top()),
-                            Vec2::new(out.response.rect.width(), row_h),
-                        );
-                        ui.painter().set(
-                            bg_shape_idx,
-                            egui::Shape::rect_filled(hl_rect, Rounding::ZERO, line_hl),
-                        );
-
-                        if show_indent_guides || render_whitespace {
-                            let char_w = out
-                                .galley
-                                .pos_from_cursor(&out.galley.from_ccursor(CCursor::new(1)))
-                                .left()
-                                .max(font_size * 0.55);
-                            let mut byte_off = 0usize;
-                            let mut char_off = 0usize;
-                            let guide_col = Color32::from_rgba_unmultiplied(
-                                self.palette.border.r(),
-                                self.palette.border.g(),
-                                self.palette.border.b(),
-                                110,
-                            );
-                            let ws_col = Color32::from_rgba_unmultiplied(
-                                self.palette.muted.r(),
-                                self.palette.muted.g(),
-                                self.palette.muted.b(),
-                                95,
-                            );
-                            let ep = ui.painter();
-                            for raw_line in doc.text.split_inclusive('\n') {
-                                let line_no_nl = raw_line.trim_end_matches(['\r', '\n']);
-                                let line_y = out.galley_pos.y
-                                    + out
-                                        .galley
-                                        .pos_from_cursor(
-                                            &out.galley.from_ccursor(CCursor::new(char_off)),
-                                        )
-                                        .top();
-                                if show_indent_guides {
-                                    let mut cols = 0usize;
-                                    for ch in line_no_nl.chars() {
-                                        if ch == ' ' {
-                                            cols += 1;
-                                        } else if ch == '\t' {
-                                            cols += tab_size;
-                                        } else {
-                                            break;
+                                if !gutter_diff_map.is_empty() {
+                                    let row_h = (g_resp.rect.height() / (line_count.max(1) as f32))
+                                        .max(12.0);
+                                    let gp = ui.painter();
+                                    for (&ln, &kind) in &gutter_diff_map {
+                                        if ln == 0 || ln > line_count {
+                                            continue;
                                         }
-                                    }
-                                    let levels = cols / tab_size.max(1);
-                                    for lvl in 1..=levels {
-                                        let gx = out.galley_pos.x
-                                            + ((lvl * tab_size) as f32) * char_w;
-                                        ep.line_segment(
-                                            [
-                                                Pos2::new(gx, line_y),
-                                                Pos2::new(gx, line_y + row_h),
-                                            ],
-                                            Stroke::new(1.0_f32, guide_col),
+                                        let y0 = g_resp.rect.top() + ((ln - 1) as f32) * row_h;
+                                        let bar_col = match kind {
+                                            GutterDiffKind::Added => {
+                                                Color32::from_rgb(74, 222, 128)
+                                            }
+                                            GutterDiffKind::Modified => {
+                                                Color32::from_rgb(96, 165, 250)
+                                            }
+                                            GutterDiffKind::Deleted => {
+                                                Color32::from_rgb(248, 113, 113)
+                                            }
+                                        };
+                                        let bar_h = if kind == GutterDiffKind::Deleted {
+                                            3.0
+                                        } else {
+                                            row_h
+                                        };
+                                        gp.rect_filled(
+                                            Rect::from_min_size(
+                                                Pos2::new(g_resp.rect.right() + 2.0, y0),
+                                                Vec2::new(3.0, bar_h),
+                                            ),
+                                            Rounding::ZERO,
+                                            bar_col,
                                         );
                                     }
                                 }
-                                if render_whitespace {
-                                    for (col, ch) in line_no_nl.chars().take(120).enumerate() {
-                                        if ch == ' ' {
-                                            let cx = out.galley_pos.x
-                                                + (col as f32 + 0.5) * char_w;
-                                            let cy = line_y + row_h * 0.5;
-                                            ep.circle_filled(Pos2::new(cx, cy), 1.1, ws_col);
-                                        } else if ch == '\t' {
-                                            let cx = out.galley_pos.x + (col as f32) * char_w;
-                                            let cy = line_y + row_h * 0.5;
+                                ui.add_space(8.0);
+                            } else {
+                                ui.add_space(10.0);
+                            }
+
+                            let bg_shape_idx = ui.painter().add(egui::Shape::Noop);
+                            let mut edit = TextEdit::multiline(&mut doc.text)
+                                .code_editor()
+                                .font(egui::FontId::monospace(font_size))
+                                .lock_focus(true)
+                                .frame(false)
+                                .id_salt(("editor", &path))
+                                .desired_width(ui.available_width().max(220.0))
+                                .desired_rows(30);
+                            if use_highlight {
+                                edit = edit.layouter(&mut layout);
+                            }
+                            let mut out = edit.show(ui);
+                            self.editor_has_focus = out.response.has_focus();
+
+                            if let Some(range) = out.cursor_range {
+                                let a = range.primary.ccursor.index;
+                                let b = range.secondary.ccursor.index;
+                                self.cursor = a;
+                                self.last_selection_range = Some((a.min(b), a.max(b)));
+                            }
+
+                            if out.response.has_focus() {
+                                let (sel_start, sel_end) = self
+                                    .last_selection_range
+                                    .unwrap_or((self.cursor, self.cursor));
+                                if ui.input_mut(|i| {
+                                    keys::consume(i, &self.keybindings, Modifiers::SHIFT, Key::Tab)
+                                }) {
+                                    let (ns, ne) =
+                                        doc.indent_lines(sel_start, sel_end, tab_size, true);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(i, &self.keybindings, Modifiers::NONE, Key::Tab)
+                                }) {
+                                    let (ns, ne) =
+                                        doc.indent_lines(sel_start, sel_end, tab_size, false);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(
+                                        i,
+                                        &self.keybindings,
+                                        Modifiers::COMMAND,
+                                        Key::Slash,
+                                    )
+                                }) {
+                                    let (ns, ne) =
+                                        doc.toggle_line_comment(sel_start, sel_end, lang_id);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(
+                                        i,
+                                        &self.keybindings,
+                                        Modifiers::SHIFT | Modifiers::ALT,
+                                        Key::ArrowDown,
+                                    )
+                                }) {
+                                    let (ns, ne) = doc.duplicate_lines(sel_start, sel_end);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(
+                                        i,
+                                        &self.keybindings,
+                                        Modifiers::ALT,
+                                        Key::ArrowUp,
+                                    )
+                                }) {
+                                    let (ns, ne) = doc.move_lines(sel_start, sel_end, true);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(
+                                        i,
+                                        &self.keybindings,
+                                        Modifiers::ALT,
+                                        Key::ArrowDown,
+                                    )
+                                }) {
+                                    let (ns, ne) = doc.move_lines(sel_start, sel_end, false);
+                                    self.selection = Some((ns, ne));
+                                    changed_now = true;
+                                } else if ui.input_mut(|i| {
+                                    keys::consume(
+                                        i,
+                                        &self.keybindings,
+                                        Modifiers::COMMAND | Modifiers::SHIFT,
+                                        Key::K,
+                                    )
+                                }) {
+                                    let nc = doc.delete_lines(sel_start, sel_end);
+                                    self.selection = Some((nc, nc));
+                                    changed_now = true;
+                                }
+                            }
+
+                            out.response.context_menu(|ui| {
+                                ui.set_min_width(245.0);
+                                if ui.button("Cut   Ctrl+X").clicked() {
+                                    ctx_cut = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy   Ctrl+C").clicked() {
+                                    ctx_copy = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Paste   Ctrl+V").clicked() {
+                                    ctx_paste = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Undo   Ctrl+Z").clicked() {
+                                    ctx_undo = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Redo   Ctrl+Y").clicked() {
+                                    ctx_redo = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Go to Definition   F12").clicked() {
+                                    ctx_goto_def = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Go to Declaration").clicked() {
+                                    ctx_goto_decl = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Go to Type Definition").clicked() {
+                                    ctx_goto_type_def = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Go to Implementations   Ctrl+F12").clicked() {
+                                    ctx_goto_impl = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Go to References   Shift+F12").clicked() {
+                                    ctx_goto_refs = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Show Call Hierarchy").clicked() {
+                                    ctx_call_hierarchy = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Show Type Hierarchy").clicked() {
+                                    ctx_type_hierarchy = true;
+                                    ui.close_menu();
+                                }
+                                ui.menu_button("Peek", |ui| {
+                                    ui.set_min_width(205.0);
+                                    if ui.button("Peek Definition   Alt+F12").clicked() {
+                                        ctx_peek_def = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Peek References   Shift+F12").clicked() {
+                                        ctx_peek_refs = true;
+                                        ui.close_menu();
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button("Rename Symbol   F2").clicked() {
+                                    ctx_rename = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Change All Occurrences   Ctrl+F2").clicked() {
+                                    ctx_change_all = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Format Document   Shift+Alt+F").clicked() {
+                                    ctx_format_doc = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Format JSON").clicked() {
+                                    ctx_format_json = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Toggle Line Comment   Ctrl+/").clicked() {
+                                    ctx_toggle_comment = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Find in File   Ctrl+F").clicked() {
+                                    ctx_find = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Split Editor Right   Ctrl+\\").clicked() {
+                                    ctx_split_right = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Command Palette...   Ctrl+Shift+P").clicked() {
+                                    ctx_cmd_palette = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Ask Dardcor AI").clicked() {
+                                    ctx_ask_ai = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Add Review Comment").clicked() {
+                                    ctx_add_comment = true;
+                                    ui.close_menu();
+                                }
+                            });
+
+                            let cursor_pos = out.galley.pos_from_cursor(
+                                &out.galley.from_ccursor(CCursor::new(self.cursor)),
+                            );
+                            let row_h = cursor_pos.height().max(font_size * 1.25);
+                            let hl_rect = Rect::from_min_size(
+                                Pos2::new(
+                                    out.response.rect.left(),
+                                    out.galley_pos.y + cursor_pos.top(),
+                                ),
+                                Vec2::new(out.response.rect.width(), row_h),
+                            );
+                            ui.painter().set(
+                                bg_shape_idx,
+                                egui::Shape::rect_filled(hl_rect, Rounding::ZERO, line_hl),
+                            );
+
+                            if show_indent_guides || render_whitespace {
+                                let char_w = out
+                                    .galley
+                                    .pos_from_cursor(&out.galley.from_ccursor(CCursor::new(1)))
+                                    .left()
+                                    .max(font_size * 0.55);
+                                let mut byte_off = 0usize;
+                                let mut char_off = 0usize;
+                                let guide_col = Color32::from_rgba_unmultiplied(
+                                    self.palette.border.r(),
+                                    self.palette.border.g(),
+                                    self.palette.border.b(),
+                                    110,
+                                );
+                                let ws_col = Color32::from_rgba_unmultiplied(
+                                    self.palette.muted.r(),
+                                    self.palette.muted.g(),
+                                    self.palette.muted.b(),
+                                    95,
+                                );
+                                let ep = ui.painter();
+                                for raw_line in doc.text.split_inclusive('\n') {
+                                    let line_no_nl = raw_line.trim_end_matches(['\r', '\n']);
+                                    let line_y = out.galley_pos.y
+                                        + out
+                                            .galley
+                                            .pos_from_cursor(
+                                                &out.galley.from_ccursor(CCursor::new(char_off)),
+                                            )
+                                            .top();
+                                    if show_indent_guides {
+                                        let mut cols = 0usize;
+                                        for ch in line_no_nl.chars() {
+                                            if ch == ' ' {
+                                                cols += 1;
+                                            } else if ch == '\t' {
+                                                cols += tab_size;
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                        let levels = cols / tab_size.max(1);
+                                        for lvl in 1..=levels {
+                                            let gx = out.galley_pos.x
+                                                + ((lvl * tab_size) as f32) * char_w;
                                             ep.line_segment(
                                                 [
-                                                    Pos2::new(cx + 2.0, cy),
-                                                    Pos2::new(cx + char_w - 2.0, cy),
+                                                    Pos2::new(gx, line_y),
+                                                    Pos2::new(gx, line_y + row_h),
                                                 ],
-                                                Stroke::new(1.0_f32, ws_col),
+                                                Stroke::new(1.0_f32, guide_col),
+                                            );
+                                        }
+                                    }
+                                    if render_whitespace {
+                                        for (col, ch) in line_no_nl.chars().take(120).enumerate() {
+                                            if ch == ' ' {
+                                                let cx =
+                                                    out.galley_pos.x + (col as f32 + 0.5) * char_w;
+                                                let cy = line_y + row_h * 0.5;
+                                                ep.circle_filled(Pos2::new(cx, cy), 1.1, ws_col);
+                                            } else if ch == '\t' {
+                                                let cx = out.galley_pos.x + (col as f32) * char_w;
+                                                let cy = line_y + row_h * 0.5;
+                                                ep.line_segment(
+                                                    [
+                                                        Pos2::new(cx + 2.0, cy),
+                                                        Pos2::new(cx + char_w - 2.0, cy),
+                                                    ],
+                                                    Stroke::new(1.0_f32, ws_col),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    byte_off += raw_line.len();
+                                    char_off += raw_line.chars().count();
+                                    if byte_off > 256 * 1024 {
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if out.response.hovered() {
+                                if let Some(ptr) = ui.ctx().pointer_latest_pos() {
+                                    let rel = ptr - out.galley_pos;
+                                    let c = out.galley.cursor_from_pos(rel);
+                                    let cidx = c.ccursor.index;
+                                    if let Some(word) = word_at_char_offset(&doc.text, cidx) {
+                                        let (hover_ln, _) = cursor_line_col(&doc.text, cidx);
+                                        let cmd_held = ui.input(|i| i.modifiers.command);
+                                        if cmd_held
+                                            && find_outline_symbol_line(&self.outline, &word)
+                                                .is_some()
+                                        {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if cmd_held && out.response.clicked() {
+                                            if let Some(target_line) =
+                                                find_outline_symbol_line(&self.outline, &word)
+                                            {
+                                                ctrl_click_jump =
+                                                    Some((path.clone(), target_line, 1));
+                                            } else {
+                                                ctrl_click_lsp = true;
+                                            }
+                                        } else if let Some(info) = hover_info_for_word(
+                                            &self.outline,
+                                            &self.diagnostics,
+                                            &path,
+                                            &word,
+                                            hover_ln,
+                                        ) {
+                                            egui::show_tooltip_at_pointer(
+                                                ui.ctx(),
+                                                ui.layer_id(),
+                                                egui::Id::new("editor_symbol_hover"),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(info).size(11.5).monospace(),
+                                                    );
+                                                },
                                             );
                                         }
                                     }
                                 }
-                                byte_off += raw_line.len();
-                                char_off += raw_line.chars().count();
-                                if byte_off > 256 * 1024 {
-                                    break;
-                                }
                             }
-                        }
 
-                        if out.response.hovered() {
-                            if let Some(ptr) = ui.ctx().pointer_latest_pos() {
-                                let rel = ptr - out.galley_pos;
-                                let c = out.galley.cursor_from_pos(rel);
-                                let cidx = c.ccursor.index;
-                                if let Some(word) = word_at_char_offset(&doc.text, cidx) {
-                                    let (hover_ln, _) = cursor_line_col(&doc.text, cidx);
-                                    let cmd_held = ui.input(|i| i.modifiers.command);
-                                    if cmd_held
-                                        && find_outline_symbol_line(&self.outline, &word).is_some()
-                                    {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if cmd_held && out.response.clicked() {
-                                        if let Some(target_line) =
-                                            find_outline_symbol_line(&self.outline, &word)
-                                        {
-                                            ctrl_click_jump =
-                                                Some((path.clone(), target_line, 1));
-                                        } else {
-                                            ctrl_click_lsp = true;
-                                        }
-                                    } else if let Some(info) = hover_info_for_word(
-                                        &self.outline,
-                                        &self.diagnostics,
-                                        &path,
-                                        &word,
-                                        hover_ln,
-                                    ) {
-                                        egui::show_tooltip_at_pointer(
-                                            ui.ctx(),
-                                            ui.layer_id(),
-                                            egui::Id::new("editor_symbol_hover"),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(info)
-                                                        .size(11.5)
-                                                        .monospace(),
-                                                );
-                                            },
+                            if out.response.changed() {
+                                if let Some((_, _, prev_txt)) = self.editor_prev_text_cache.take() {
+                                    doc.record_snapshot(prev_txt);
+                                }
+                                doc.dirty = true;
+                                doc.version = doc.version.wrapping_add(1);
+                                self.outline = scan_outline(&doc.text, lang_id);
+                                changed_now = true;
+                            }
+                            if !doc.multi_cursors.is_empty() {
+                                let painter = ui.painter_at(out.response.rect);
+                                for &(start, end) in &doc.multi_cursors {
+                                    let at = |index| {
+                                        out.galley
+                                            .pos_from_cursor(
+                                                &out.galley.from_ccursor(CCursor::new(index)),
+                                            )
+                                            .translate(out.galley_pos.to_vec2())
+                                    };
+                                    let first = at(start);
+                                    let last = at(end);
+                                    if start != end && first.top() == last.top() {
+                                        painter.rect_filled(
+                                            Rect::from_min_max(
+                                                first.left_top(),
+                                                last.right_bottom(),
+                                            ),
+                                            Rounding::ZERO,
+                                            palette_copy.accent.linear_multiply(0.3),
                                         );
                                     }
+                                    painter.line_segment(
+                                        [last.left_top(), last.left_bottom()],
+                                        Stroke::new(1.5_f32, palette_copy.text),
+                                    );
                                 }
                             }
-                        }
-
-                        if out.response.changed() {
-                            if let Some((_, _, prev_txt)) = self.editor_prev_text_cache.take() {
-                                doc.record_snapshot(prev_txt);
+                            if let Some((a, b)) = self.selection.take() {
+                                self.last_selection_range = Some((a.min(b), a.max(b)));
+                                self.cursor = b;
+                                let end = CCursor::new(b);
+                                out.state
+                                    .cursor
+                                    .set_char_range(Some(CCursorRange::two(CCursor::new(a), end)));
+                                out.state.store(ui.ctx(), out.response.id);
+                                out.response.request_focus();
+                                ui.scroll_to_rect(
+                                    out.galley
+                                        .pos_from_cursor(&out.galley.from_ccursor(end))
+                                        .translate(out.galley_pos.to_vec2()),
+                                    Some(egui::Align::Center),
+                                );
+                                ui.ctx().request_repaint();
                             }
-                            doc.dirty = true;
-                            doc.version = doc.version.wrapping_add(1);
-                            self.outline = scan_outline(&doc.text, lang_id);
-                            changed_now = true;
-                        }
-                        if let Some((a, b)) = self.selection.take() {
-                            let end = CCursor::new(b);
-                            out.state
-                                .cursor
-                                .set_char_range(Some(CCursorRange::two(CCursor::new(a), end)));
-                            out.state.store(ui.ctx(), out.response.id);
-                            out.response.request_focus();
-                            ui.scroll_to_rect(
-                                out.galley
-                                    .pos_from_cursor(&out.galley.from_ccursor(end))
-                                    .translate(out.galley_pos.to_vec2()),
-                                Some(egui::Align::Center),
-                            );
-                            ui.ctx().request_repaint();
-                        }
+                        });
                     });
-                });
             });
 
             if show_minimap {
@@ -6386,7 +12789,9 @@ impl Workbench {
             self.redo_active_doc();
         }
         if ctx_toggle_comment {
-            let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+            let (s, e) = self
+                .last_selection_range
+                .unwrap_or((self.cursor, self.cursor));
             let lid = dardcor_extensions::language(&self.docs[doc_idx].path).map_or("", |l| l.id);
             let (ns, ne) = self.docs[doc_idx].toggle_line_comment(s, e, lid);
             self.selection = Some((ns, ne));
@@ -6413,6 +12818,16 @@ impl Workbench {
         if ctx_goto_refs || ctx_peek_refs {
             self.trigger_lsp_query("textDocument/references");
         }
+        if ctx_call_hierarchy {
+            if let Some(sym) = word_at_char_offset(&self.docs[doc_idx].text, self.cursor) {
+                self.open_call_hierarchy_for_symbol(&sym);
+            }
+        }
+        if ctx_type_hierarchy {
+            if let Some(sym) = word_at_char_offset(&self.docs[doc_idx].text, self.cursor) {
+                self.open_type_hierarchy_for_symbol(&sym);
+            }
+        }
         if ctx_rename {
             self.open_rename_symbol_bar();
         }
@@ -6422,8 +12837,7 @@ impl Workbench {
             self.trigger_lsp_query("textDocument/definition");
         }
         if ctx_change_all {
-            let c = self.cursor;
-            self.docs[doc_idx].select_all_occurrences(c, c);
+            self.select_occurrences(true);
         }
         if ctx_cmd_palette {
             let root = self.root.clone();
@@ -6447,6 +12861,20 @@ impl Workbench {
                 .unwrap_or_default()
                 .to_string_lossy();
             self.chat.prompt = format!("Explain and review {name}");
+        }
+        if ctx_add_comment {
+            self.show_bottom = true;
+            self.bottom_tab = BottomTab::Comments;
+            if self.comment_draft_input.trim().is_empty() {
+                let rel = self.docs[doc_idx]
+                    .path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&self.docs[doc_idx].path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let (line, _) = cursor_line_col(&self.docs[doc_idx].text, self.cursor);
+                self.comment_draft_input = format!("Note on {rel}:{line} - ");
+            }
         }
         if let Some(line) = toggle_bp_line {
             let entry = BreakpointEntry {
@@ -6505,7 +12933,10 @@ impl Workbench {
                         if let Ok(formatted) = String::from_utf8(out.stdout) {
                             if formatted != orig {
                                 self.docs[idx].set_text_with_undo(formatted);
-                                self.push_notification(NotificationLevel::Info, "Formatted Rust file with rustfmt");
+                                self.push_notification(
+                                    NotificationLevel::Info,
+                                    "Formatted Rust file with rustfmt",
+                                );
                             }
                             return;
                         }
@@ -6559,7 +12990,9 @@ impl Workbench {
             }
             ExtendedCommand::ToggleComment => {
                 if let Some(idx) = self.active_doc_index() {
-                    let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                    let (s, e) = self
+                        .last_selection_range
+                        .unwrap_or((self.cursor, self.cursor));
                     let lid =
                         dardcor_extensions::language(&self.docs[idx].path).map_or("", |l| l.id);
                     let (ns, ne) = self.docs[idx].toggle_line_comment(s, e, lid);
@@ -6569,28 +13002,36 @@ impl Workbench {
             ExtendedCommand::FormatDocument => self.format_active_document(),
             ExtendedCommand::DuplicateLine => {
                 if let Some(idx) = self.active_doc_index() {
-                    let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                    let (s, e) = self
+                        .last_selection_range
+                        .unwrap_or((self.cursor, self.cursor));
                     let (ns, ne) = self.docs[idx].duplicate_lines(s, e);
                     self.selection = Some((ns, ne));
                 }
             }
             ExtendedCommand::MoveLineUp => {
                 if let Some(idx) = self.active_doc_index() {
-                    let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                    let (s, e) = self
+                        .last_selection_range
+                        .unwrap_or((self.cursor, self.cursor));
                     let (ns, ne) = self.docs[idx].move_lines(s, e, true);
                     self.selection = Some((ns, ne));
                 }
             }
             ExtendedCommand::MoveLineDown => {
                 if let Some(idx) = self.active_doc_index() {
-                    let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                    let (s, e) = self
+                        .last_selection_range
+                        .unwrap_or((self.cursor, self.cursor));
                     let (ns, ne) = self.docs[idx].move_lines(s, e, false);
                     self.selection = Some((ns, ne));
                 }
             }
             ExtendedCommand::DeleteLine => {
                 if let Some(idx) = self.active_doc_index() {
-                    let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                    let (s, e) = self
+                        .last_selection_range
+                        .unwrap_or((self.cursor, self.cursor));
                     let nc = self.docs[idx].delete_lines(s, e);
                     self.selection = Some((nc, nc));
                 }
@@ -6661,15 +13102,12 @@ impl Workbench {
             PaletteAction::OpenFile => self.pick_file(),
             PaletteAction::NewFile => self.new_file(),
             PaletteAction::SaveFile => self.save(),
-            PaletteAction::CloseTab => {
-                if let Some(idx) = self.active_doc_index() {
-                    self.close_doc(idx);
-                }
-            }
+            PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::FindInFile => self.find_open = !self.find_open,
             PaletteAction::SearchInFiles => {
                 self.sidebar = true;
                 self.panel = Panel::Search;
+                self.search_panel_state.focus_requested = true;
             }
             PaletteAction::FocusExplorer => {
                 self.sidebar = true;
@@ -6727,8 +13165,70 @@ impl Workbench {
         if self.pending_ctrl_k && now_t - self.pending_ctrl_k_at > 1.5 {
             self.pending_ctrl_k = false;
         }
-        let key = |mods, k| ctx.input_mut(|i| i.consume_key(mods, k));
+        if self.rebind_target.is_some() {
+            return;
+        }
+        let overrides: Vec<_> = self
+            .keybindings
+            .iter()
+            .filter(|e| e.keys != e.default_keys)
+            .cloned()
+            .collect();
+        let key = |mods, k| ctx.input_mut(|i| keys::consume(i, &overrides, mods, k));
 
+        if !term_focus {
+            let active = self.debug_session.is_some();
+            let paused = self.debug_panel_state.debug_paused;
+            for (mods, k, action, enabled) in [
+                (
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Key::F5,
+                    DebugParityAction::Restart,
+                    active,
+                ),
+                (Modifiers::SHIFT, Key::F5, DebugParityAction::Stop, active),
+                (Modifiers::COMMAND, Key::F5, DebugParityAction::Run, !active),
+                (
+                    Modifiers::NONE,
+                    Key::F5,
+                    if paused {
+                        DebugParityAction::Continue
+                    } else {
+                        DebugParityAction::Start
+                    },
+                    !active || paused,
+                ),
+                (
+                    Modifiers::NONE,
+                    Key::F6,
+                    DebugParityAction::Pause,
+                    active && !paused,
+                ),
+                (
+                    Modifiers::NONE,
+                    Key::F10,
+                    DebugParityAction::StepOver,
+                    paused,
+                ),
+                (
+                    Modifiers::SHIFT,
+                    Key::F11,
+                    DebugParityAction::StepOut,
+                    paused,
+                ),
+                (
+                    Modifiers::NONE,
+                    Key::F11,
+                    DebugParityAction::StepInto,
+                    paused,
+                ),
+            ] {
+                if enabled && key(mods, k) {
+                    self.debug_action(action);
+                    return;
+                }
+            }
+        }
         if self.pending_ctrl_k {
             if key(Modifiers::COMMAND, Key::S) {
                 self.pending_ctrl_k = false;
@@ -6846,23 +13346,23 @@ impl Workbench {
         if !term_focus && key(Modifiers::COMMAND, Key::N) {
             self.new_file();
         }
+        if !term_focus && key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         if !term_focus && key(Modifiers::COMMAND, Key::W) {
             self.close_active_tab();
         }
         if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
             self.sidebar = true;
             self.panel = Panel::Search;
+            self.search_panel_state.focus_requested = true;
         }
         if !term_focus && (key(Modifiers::COMMAND, Key::F) || key(Modifiers::COMMAND, Key::H)) {
             if let Some(idx) = self.active_doc_index() {
                 if let Some((a, b)) = self.last_selection_range {
                     if b > a && b - a < 120 {
-                        let sel: String = self.docs[idx]
-                            .text
-                            .chars()
-                            .skip(a)
-                            .take(b - a)
-                            .collect();
+                        let sel: String = self.docs[idx].text.chars().skip(a).take(b - a).collect();
                         if !sel.contains('\n') && !sel.is_empty() {
                             self.find = sel;
                         }
@@ -6890,19 +13390,17 @@ impl Workbench {
         if !term_focus && key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
             self.sidebar = true;
             self.panel = Panel::Search;
+            self.search_panel_state.focus_requested = true;
             self.search_panel_state.replace_open = true;
         }
-        if !term_focus && key(Modifiers::COMMAND, Key::D) {
-            if let Some(idx) = self.active_doc_index() {
-                let c = self.cursor;
-                self.docs[idx].add_cursor_next_occurrence(c, c);
-            }
+        if self.editor_has_focus && !term_focus && key(Modifiers::COMMAND, Key::D) {
+            self.select_occurrences(false);
         }
-        if !term_focus && key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L) {
-            if let Some(idx) = self.active_doc_index() {
-                let c = self.cursor;
-                self.docs[idx].select_all_occurrences(c, c);
-            }
+        if self.editor_has_focus
+            && !term_focus
+            && key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
+        {
+            self.select_occurrences(true);
         }
         if !term_focus && key(Modifiers::COMMAND, Key::I) {
             self.inline_chat_open = !self.inline_chat_open;
@@ -6990,10 +13488,10 @@ impl Workbench {
         if !term_focus && key(Modifiers::COMMAND, Key::Comma) {
             self.open_settings_tab();
         }
-        let allow_editor_undo = self.editor_has_focus || (!term_focus && !ctx.wants_keyboard_input());
+        let allow_editor_undo =
+            self.editor_has_focus || (!term_focus && !ctx.wants_keyboard_input());
         if allow_editor_undo {
-            if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                || key(Modifiers::COMMAND, Key::Y)
+            if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || key(Modifiers::COMMAND, Key::Y)
             {
                 self.redo_active_doc();
             } else if key(Modifiers::COMMAND, Key::Z) {
@@ -7038,11 +13536,29 @@ impl Workbench {
                 self.change_workspace(&path);
             }
         }
+        if ui.button("Open Workspace from File...").clicked() {
+            ui.close_menu();
+            if let Some(path) = self
+                .dialog()
+                .add_filter("Workspace", &["code-workspace", "json"])
+                .pick_file()
+            {
+                self.open_workspace_file(&path);
+            }
+        }
         if ui.button("Add Folder to Workspace...").clicked() {
             ui.close_menu();
             if let Some(path) = self.dialog().pick_folder() {
                 self.change_workspace(&path);
             }
+        }
+        if ui.button("Save Workspace As...").clicked() {
+            ui.close_menu();
+            self.save_workspace_as();
+        }
+        if ui.button("Duplicate Workspace").clicked() {
+            ui.close_menu();
+            self.open_new_window();
         }
         ui.menu_button("Open Recent", |ui| {
             ui.set_min_width(240.0);
@@ -7159,18 +13675,7 @@ impl Workbench {
         }
         if ui.button("Close All Editors").clicked() {
             ui.close_menu();
-            while !self.docs.is_empty() {
-                let before = self.docs.len();
-                self.close_doc(0);
-                if self.docs.len() == before {
-                    break;
-                }
-            }
-            self.editor_terminals.clear();
-            self.router_tab_open = false;
-            self.settings_tab_open = false;
-            self.diff_tab = None;
-            self.active_tab = None;
+            self.close_all_editors();
         }
         if ui.button("Close Folder").clicked() {
             ui.close_menu();
@@ -7181,10 +13686,16 @@ impl Workbench {
                     break;
                 }
             }
-            self.active_tab = None;
-            self.status = "Folder closed".into();
+            if self.docs.is_empty() {
+                self.focus_remaining_tab(0);
+                self.status = "Editors closed".into();
+            }
         }
         ui.separator();
+        if ui.button("Close Window   Ctrl+Shift+W").clicked() {
+            ui.close_menu();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if ui.button("Exit").clicked() {
             ui.close_menu();
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -7264,18 +13775,19 @@ impl Workbench {
             {
                 ui.close_menu();
                 if let Some(idx) = self.active_doc_index() {
-                    let lid = dardcor_extensions::language(&self.docs[idx].path)
-                        .map_or("", |l| l.id);
-                    let snippet = if let Some((a, b)) = self.last_selection_range.filter(|(a, b)| b > a) {
-                        self.docs[idx]
-                            .text
-                            .chars()
-                            .skip(a)
-                            .take(b - a)
-                            .collect::<String>()
-                    } else {
-                        self.docs[idx].text.clone()
-                    };
+                    let lid =
+                        dardcor_extensions::language(&self.docs[idx].path).map_or("", |l| l.id);
+                    let snippet =
+                        if let Some((a, b)) = self.last_selection_range.filter(|(a, b)| b > a) {
+                            self.docs[idx]
+                                .text
+                                .chars()
+                                .skip(a)
+                                .take(b - a)
+                                .collect::<String>()
+                        } else {
+                            self.docs[idx].text.clone()
+                        };
                     ctx.copy_text(format!("```{lid}\n{snippet}\n```"));
                 }
             }
@@ -7305,11 +13817,13 @@ impl Workbench {
             ui.close_menu();
             self.sidebar = true;
             self.panel = Panel::Search;
+            self.search_panel_state.focus_requested = true;
         }
         if ui.button("Replace in Files   Ctrl+Shift+H").clicked() {
             ui.close_menu();
             self.sidebar = true;
             self.panel = Panel::Search;
+            self.search_panel_state.focus_requested = true;
             self.search_panel_state.replace_open = true;
         }
         ui.separator();
@@ -7337,6 +13851,14 @@ impl Workbench {
             ui.close_menu();
             self.format_active_document();
         }
+        if ui
+            .add_enabled(has_doc, egui::Button::new("Insert Snippet..."))
+            .clicked()
+        {
+            ui.close_menu();
+            self.snippet_query.clear();
+            self.snippet_picker_open = true;
+        }
     }
 
     fn render_selection_menu_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -7347,14 +13869,20 @@ impl Workbench {
             self.select_all_active_target();
         }
         if ui
-            .add_enabled(has_doc, egui::Button::new("Expand Selection   Shift+Alt+Right"))
+            .add_enabled(
+                has_doc,
+                egui::Button::new("Expand Selection   Shift+Alt+Right"),
+            )
             .clicked()
         {
             ui.close_menu();
             self.expand_selection_active_doc();
         }
         if ui
-            .add_enabled(has_doc, egui::Button::new("Shrink Selection   Shift+Alt+Left"))
+            .add_enabled(
+                has_doc,
+                egui::Button::new("Shrink Selection   Shift+Alt+Left"),
+            )
             .clicked()
         {
             ui.close_menu();
@@ -7368,7 +13896,9 @@ impl Workbench {
         {
             ui.close_menu();
             if let Some(idx) = self.active_doc_index() {
-                let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                let (s, e) = self
+                    .last_selection_range
+                    .unwrap_or((self.cursor, self.cursor));
                 let _ = self.docs[idx].duplicate_lines(s, e);
                 self.selection = Some((s, s));
             }
@@ -7411,7 +13941,9 @@ impl Workbench {
         {
             ui.close_menu();
             if let Some(idx) = self.active_doc_index() {
-                let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                let (s, e) = self
+                    .last_selection_range
+                    .unwrap_or((self.cursor, self.cursor));
                 let tab_size = self.editor_settings.tab_size;
                 let (ns, ne) = self.docs[idx].indent_lines(s, e, tab_size, false);
                 self.selection = Some((ns, ne));
@@ -7423,7 +13955,9 @@ impl Workbench {
         {
             ui.close_menu();
             if let Some(idx) = self.active_doc_index() {
-                let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                let (s, e) = self
+                    .last_selection_range
+                    .unwrap_or((self.cursor, self.cursor));
                 let tab_size = self.editor_settings.tab_size;
                 let (ns, ne) = self.docs[idx].indent_lines(s, e, tab_size, true);
                 self.selection = Some((ns, ne));
@@ -7441,7 +13975,10 @@ impl Workbench {
             }
         }
         if ui
-            .add_enabled(has_doc, egui::Button::new("Add Cursor Below   Ctrl+Alt+Down"))
+            .add_enabled(
+                has_doc,
+                egui::Button::new("Add Cursor Below   Ctrl+Alt+Down"),
+            )
             .clicked()
         {
             ui.close_menu();
@@ -7451,12 +13988,17 @@ impl Workbench {
             }
         }
         if ui
-            .add_enabled(has_doc, egui::Button::new("Add Cursors to Line Ends   Shift+Alt+I"))
+            .add_enabled(
+                has_doc,
+                egui::Button::new("Add Cursors to Line Ends   Shift+Alt+I"),
+            )
             .clicked()
         {
             ui.close_menu();
             if let Some(idx) = self.active_doc_index() {
-                let (s, e) = self.last_selection_range.unwrap_or((self.cursor, self.cursor));
+                let (s, e) = self
+                    .last_selection_range
+                    .unwrap_or((self.cursor, self.cursor));
                 self.docs[idx].add_cursors_to_line_ends(s, e);
             }
         }
@@ -7468,7 +14010,10 @@ impl Workbench {
             self.execute_overlay_parity_command(ctx, OverlayParityCommand::AddNextOccurrence);
         }
         if ui
-            .add_enabled(has_doc, egui::Button::new("Select All Occurrences   Ctrl+Shift+L"))
+            .add_enabled(
+                has_doc,
+                egui::Button::new("Select All Occurrences   Ctrl+Shift+L"),
+            )
             .clicked()
         {
             ui.close_menu();
@@ -7506,7 +14051,9 @@ impl Workbench {
             }
             ui.separator();
             let mut changed = false;
-            changed |= ui.checkbox(&mut self.menu_bar_visible, "Menu Bar").changed();
+            changed |= ui
+                .checkbox(&mut self.menu_bar_visible, "Menu Bar")
+                .changed();
             changed |= ui
                 .checkbox(&mut self.sidebar, "Primary Side Bar   Ctrl+B")
                 .changed();
@@ -7517,7 +14064,9 @@ impl Workbench {
                 .checkbox(&mut self.show_bottom, "Panel   Ctrl+`")
                 .changed();
             ui.checkbox(&mut self.activity_bar_visible, "Activity Bar");
-            ui.checkbox(&mut self.activity_bar_compact, "Activity Bar Compact Mode");
+            changed |= ui
+                .checkbox(&mut self.activity_bar_compact, "Activity Bar Compact Mode")
+                .changed();
             ui.checkbox(&mut self.status_bar_visible, "Status Bar");
             ui.separator();
             if ui.button("Zoom In   Ctrl+=").clicked() {
@@ -7598,6 +14147,7 @@ impl Workbench {
             ui.close_menu();
             self.sidebar = true;
             self.panel = Panel::Search;
+            self.search_panel_state.focus_requested = true;
         }
         if ui.button("Source Control   Ctrl+Shift+G").clicked() {
             ui.close_menu();
@@ -7614,6 +14164,11 @@ impl Workbench {
             ui.close_menu();
             self.sidebar = true;
             self.panel = Panel::Extensions;
+        }
+        if ui.button("Testing").clicked() {
+            ui.close_menu();
+            self.sidebar = true;
+            self.panel = Panel::Testing;
         }
         if ui.button("Chat   Ctrl+Alt+I").clicked() {
             ui.close_menu();
@@ -7641,6 +14196,12 @@ impl Workbench {
             ui.close_menu();
             self.show_bottom = true;
             self.bottom_tab = BottomTab::DebugConsole;
+            self.persist_settings();
+        }
+        if ui.button("Comments").clicked() {
+            ui.close_menu();
+            self.show_bottom = true;
+            self.bottom_tab = BottomTab::Comments;
             self.persist_settings();
         }
         if ui.button("Terminal   Ctrl+`").clicked() {
@@ -7683,6 +14244,15 @@ impl Workbench {
         }
         if ui
             .checkbox(
+                &mut self.editor_settings.show_inlay_hints,
+                "Show Inlay Hints",
+            )
+            .changed()
+        {
+            self.persist_settings();
+        }
+        if ui
+            .checkbox(
                 &mut self.editor_settings.render_whitespace,
                 "Render Whitespace",
             )
@@ -7690,14 +14260,31 @@ impl Workbench {
         {
             self.persist_settings();
         }
-        ui.checkbox(&mut self.sticky_scroll_enabled, "Sticky Scroll");
+        if ui
+            .checkbox(
+                &mut self.editor_settings.show_breadcrumbs,
+                "Show Breadcrumbs",
+            )
+            .changed()
+        {
+            self.persist_settings();
+        }
+        if ui
+            .checkbox(&mut self.sticky_scroll_enabled, "Sticky Scroll")
+            .changed()
+        {
+            self.persist_settings();
+        }
     }
 
     fn render_go_menu_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_min_width(245.0);
         let can_back = self.nav_index > 0;
         let can_fwd = self.nav_index + 1 < self.nav_history.len();
-        if ui.add_enabled(can_back, egui::Button::new("Back")).clicked() {
+        if ui
+            .add_enabled(can_back, egui::Button::new("Back"))
+            .clicked()
+        {
             ui.close_menu();
             self.nav_index -= 1;
             if let Some(p) = self.nav_history.get(self.nav_index).cloned() {
@@ -7735,10 +14322,7 @@ impl Workbench {
             let mru = self.mru_files.clone();
             self.overlays.open_quick_open_with_mru(&root, &mru);
         }
-        if ui
-            .button("Go to Symbol in Workspace...   Ctrl+T")
-            .clicked()
-        {
+        if ui.button("Go to Symbol in Workspace...   Ctrl+T").clicked() {
             ui.close_menu();
             let root = self.root.clone();
             self.overlays.open(OverlayMode::GoToSymbol, &root);
@@ -7839,48 +14423,31 @@ impl Workbench {
 
     fn render_run_menu_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_min_width(245.0);
-        if ui.button("Start Debugging   F5").clicked() {
-            ui.close_menu();
-            self.sidebar = true;
-            self.panel = Panel::Debug;
-            self.run_shell_preset(ctx, "Cargo Run", "cargo", &["run"]);
-        }
-        if ui.button("Run Without Debugging   Ctrl+F5").clicked() {
-            ui.close_menu();
-            self.run_shell_preset(ctx, "Cargo Run", "cargo", &["run"]);
-        }
-        if ui
-            .add_enabled(
-                self.task_job.is_some(),
-                egui::Button::new("Stop Debugging   Shift+F5"),
-            )
-            .clicked()
-        {
-            ui.close_menu();
-            self.task_cancel.store(true, Ordering::Relaxed);
-            self.push_notification(NotificationLevel::Warning, "Stopping running task...");
-        }
-        if ui.button("Restart Debugging   Ctrl+Shift+F5").clicked() {
-            ui.close_menu();
-            self.task_cancel.store(true, Ordering::Relaxed);
-            self.run_shell_preset(ctx, "Cargo Run", "cargo", &["run"]);
-        }
-        ui.separator();
-        if ui.button("Continue   F5").clicked() {
-            ui.close_menu();
-            self.execute_overlay_parity_command(ctx, OverlayParityCommand::DebugContinue);
-        }
-        if ui.button("Step Over   F10").clicked() {
-            ui.close_menu();
-            self.execute_overlay_parity_command(ctx, OverlayParityCommand::DebugStepOver);
-        }
-        if ui.button("Step Into   F11").clicked() {
-            ui.close_menu();
-            self.execute_overlay_parity_command(ctx, OverlayParityCommand::DebugStepInto);
-        }
-        if ui.button("Step Out   Shift+F11").clicked() {
-            ui.close_menu();
-            self.execute_overlay_parity_command(ctx, OverlayParityCommand::DebugStepOut);
+        let active = self.debug_session.is_some();
+        let paused = self.debug_panel_state.debug_paused;
+        for (label, cmd, enabled) in [
+            ("Start Debugging   F5", DebugParityAction::Start, !active),
+            (
+                "Run Without Debugging   Ctrl+F5",
+                DebugParityAction::Run,
+                !active,
+            ),
+            ("Stop Debugging   Shift+F5", DebugParityAction::Stop, active),
+            (
+                "Restart Debugging   Ctrl+Shift+F5",
+                DebugParityAction::Restart,
+                active,
+            ),
+            ("Continue   F5", DebugParityAction::Continue, paused),
+            ("Pause   F6", DebugParityAction::Pause, active && !paused),
+            ("Step Over   F10", DebugParityAction::StepOver, paused),
+            ("Step Into   F11", DebugParityAction::StepInto, paused),
+            ("Step Out   Shift+F11", DebugParityAction::StepOut, paused),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                ui.close_menu();
+                self.debug_action(cmd);
+            }
         }
         ui.separator();
         if ui.button("Cargo Check Workspace   Ctrl+Shift+B").clicked() {
@@ -7898,7 +14465,14 @@ impl Workbench {
                 ctx,
                 "Cargo Clippy",
                 "cargo",
-                &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+                &[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
             );
         }
         ui.separator();
@@ -7977,7 +14551,10 @@ impl Workbench {
         ui.menu_button("New Terminal With Profile", |ui| {
             ui.set_min_width(210.0);
             for prof in available_profiles() {
-                if ui.button(format!("{} (Bottom Panel)", prof.label())).clicked() {
+                if ui
+                    .button(format!("{} (Bottom Panel)", prof.label()))
+                    .clicked()
+                {
                     ui.close_menu();
                     self.show_bottom = true;
                     self.bottom_tab = BottomTab::Terminal;
@@ -7987,7 +14564,10 @@ impl Workbench {
             }
             ui.separator();
             for prof in available_profiles() {
-                if ui.button(format!("{} (Editor Area)", prof.label())).clicked() {
+                if ui
+                    .button(format!("{} (Editor Area)", prof.label()))
+                    .clicked()
+                {
                     ui.close_menu();
                     let root = self.root.clone();
                     self.open_editor_terminal_with_profile(&root, prof, ctx);
@@ -8013,8 +14593,7 @@ impl Workbench {
         ui.separator();
         if ui.button("Run Task...").clicked() {
             ui.close_menu();
-            let root = self.root.clone();
-            self.overlays.open(OverlayMode::CommandPalette, &root);
+            self.tasks_picker_open = true;
         }
         if ui.button("Run Build Task...   Ctrl+Shift+B").clicked() {
             ui.close_menu();
@@ -8127,9 +14706,24 @@ impl Workbench {
                 "Dardcor Code v1.0.1 is up to date.",
             );
         }
-        if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
+        if ui
+            .button("Open Model (Dardcor Router)   Ctrl+Shift+R")
+            .clicked()
+        {
             ui.close_menu();
             self.open_router_tab();
+        }
+        if ui.button("Open Process Explorer").clicked() {
+            ui.close_menu();
+            self.process_explorer_open = true;
+        }
+        if ui.button("Startup Performance...").clicked() {
+            ui.close_menu();
+            self.startup_perf_open = true;
+        }
+        if ui.button("Report Issue...").clicked() {
+            ui.close_menu();
+            self.issue_reporter_open = true;
         }
         if ui.button("View License").clicked() {
             ui.close_menu();
@@ -8160,14 +14754,19 @@ impl Workbench {
             .frame(
                 egui::Frame::none()
                     .fill(self.palette.titlebar)
-                    .inner_margin(egui::Margin::symmetric(8.0, 0.0)),
+                    .inner_margin(egui::Margin {
+                        left: 8.0,
+                        right: 0.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    }),
             )
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
                 ui.painter().line_segment(
                     [
                         Pos2::new(bar_rect.left() - 8.0, bar_rect.bottom()),
-                        Pos2::new(bar_rect.right() + 8.0, bar_rect.bottom()),
+                        Pos2::new(bar_rect.right(), bar_rect.bottom()),
                     ],
                     Stroke::new(1.0_f32, self.palette.border),
                 );
@@ -8202,10 +14801,13 @@ impl Workbench {
                     menu_labels
                         .iter()
                         .map(|lbl| {
-                            f.layout_no_wrap((*lbl).into(), egui::FontId::proportional(12.5), menu_fg)
-                                .size()
-                                .x
-                                + 16.0
+                            f.layout_no_wrap(
+                                (*lbl).into(),
+                                egui::FontId::proportional(12.5),
+                                menu_fg,
+                            )
+                            .size()
+                            .x + 16.0
                         })
                         .collect()
                 });
@@ -8224,7 +14826,9 @@ impl Workbench {
                     };
                 let left_guard = (logo_w + used_menus_w + 16.0).max(64.0);
                 let max_center_w = (avail_w - left_guard - right_guard).max(160.0);
-                let cmd_w = (avail_w * 0.34).clamp(160.0, (max_center_w - 54.0).max(160.0)).min(560.0);
+                let cmd_w = (avail_w * 0.34)
+                    .clamp(160.0, (max_center_w - 54.0).max(160.0))
+                    .min(560.0);
                 let center_group_w = cmd_w + 54.0;
                 let ideal_cx = bar_rect.center().x;
                 let min_cx = bar_rect.left() + left_guard + center_group_w * 0.5;
@@ -8281,11 +14885,13 @@ impl Workbench {
                             },
                         );
                     } else {
-                        for (idx, label) in menu_labels.iter().take(visible_menu_count).enumerate() {
-                            ui.menu_button(
-                                RichText::new(*label).size(12.5).color(menu_fg),
-                                |ui| match idx {
-                                    0 => self.render_file_menu_contents(ui, ctx, &mut open_recent_ws),
+                        for (idx, label) in menu_labels.iter().take(visible_menu_count).enumerate()
+                        {
+                            ui.menu_button(RichText::new(*label).size(12.5).color(menu_fg), |ui| {
+                                match idx {
+                                    0 => {
+                                        self.render_file_menu_contents(ui, ctx, &mut open_recent_ws)
+                                    }
                                     1 => self.render_edit_menu_contents(ui, ctx),
                                     2 => self.render_selection_menu_contents(ui, ctx),
                                     3 => self.render_view_menu_contents(ui, ctx),
@@ -8293,8 +14899,8 @@ impl Workbench {
                                     5 => self.render_run_menu_contents(ui, ctx),
                                     6 => self.render_terminal_menu_contents(ui, ctx),
                                     _ => self.render_help_menu_contents(ui),
-                                },
-                            );
+                                }
+                            });
                         }
                         if visible_menu_count < menu_labels.len() {
                             ui.menu_button(
@@ -8326,7 +14932,7 @@ impl Workbench {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         if draw_title_icon(
                             ui,
@@ -8368,6 +14974,7 @@ impl Workbench {
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
+                        ui.spacing_mut().item_spacing.x = 2.0;
 
                         ui.add_space(6.0);
                         let active_col = if self.palette.dark {
@@ -8446,14 +15053,20 @@ impl Workbench {
                                     .checkbox(&mut self.sidebar, "Primary Side Bar (Ctrl+B)")
                                     .changed();
                                 layout_dirty |= ui
-                                    .checkbox(&mut self.chat_visible, "AI Chat Side Bar (Ctrl+Alt+I)")
+                                    .checkbox(
+                                        &mut self.chat_visible,
+                                        "AI Chat Side Bar (Ctrl+Alt+I)",
+                                    )
                                     .changed();
                                 layout_dirty |= ui
                                     .checkbox(&mut self.show_bottom, "Bottom Panel (Ctrl+`)")
                                     .changed();
                                 ui.separator();
                                 layout_dirty |= ui
-                                    .checkbox(&mut self.editor_settings.show_minimap, "Editor Minimap")
+                                    .checkbox(
+                                        &mut self.editor_settings.show_minimap,
+                                        "Editor Minimap",
+                                    )
                                     .changed();
                                 layout_dirty |= ui
                                     .checkbox(
@@ -8564,11 +15177,8 @@ impl Workbench {
                             egui::Id::new("cmd_center_search"),
                             Sense::click(),
                         );
-                        let c_resp = ui.interact(
-                            chat_hit,
-                            egui::Id::new("cmd_center_chat"),
-                            Sense::click(),
-                        );
+                        let c_resp =
+                            ui.interact(chat_hit, egui::Id::new("cmd_center_chat"), Sense::click());
                         let ch_resp = ui.interact(
                             chev_hit,
                             egui::Id::new("cmd_center_chat_chev"),
@@ -8578,18 +15188,27 @@ impl Workbench {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
 
-                        let border_col = if s_resp.hovered() || c_resp.hovered() || ch_resp.hovered() {
-                            self.palette.accent_bright
-                        } else {
-                            self.palette.border
-                        };
+                        let border_col =
+                            if s_resp.hovered() || c_resp.hovered() || ch_resp.hovered() {
+                                self.palette.accent_bright
+                            } else {
+                                self.palette.border
+                            };
                         let painter = ui.painter();
                         painter.rect_filled(box_rect, Rounding::same(5.0), self.palette.editor);
                         if c_resp.hovered() {
-                            painter.rect_filled(chat_hit, Rounding::same(3.0), self.palette.list_hover);
+                            painter.rect_filled(
+                                chat_hit,
+                                Rounding::same(3.0),
+                                self.palette.list_hover,
+                            );
                         }
                         if ch_resp.hovered() {
-                            painter.rect_filled(chev_hit, Rounding::same(3.0), self.palette.list_hover);
+                            painter.rect_filled(
+                                chev_hit,
+                                Rounding::same(3.0),
+                                self.palette.list_hover,
+                            );
                         }
                         painter.rect_stroke(
                             box_rect,
@@ -8638,14 +15257,19 @@ impl Workbench {
                         );
 
                         if s_resp
-                            .on_hover_text("Search files by name (Ctrl+P) or Commands (Ctrl+Shift+P)")
+                            .on_hover_text(
+                                "Search files by name (Ctrl+P) or Commands (Ctrl+Shift+P)",
+                            )
                             .clicked()
                         {
                             let root = self.root.clone();
                             let mru = self.mru_files.clone();
                             self.overlays.open_quick_open_with_mru(&root, &mru);
                         }
-                        if c_resp.on_hover_text("Toggle AI Chat (Ctrl+Alt+I)").clicked() {
+                        if c_resp
+                            .on_hover_text("Toggle AI Chat (Ctrl+Alt+I)")
+                            .clicked()
+                        {
                             self.chat_visible = !self.chat_visible;
                             self.persist_settings();
                         }
@@ -8676,7 +15300,10 @@ impl Workbench {
                                     self.chat.show_history = true;
                                 }
                                 ui.separator();
-                                if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
+                                if ui
+                                    .button("Open Model (Dardcor Router)   Ctrl+Shift+R")
+                                    .clicked()
+                                {
                                     self.open_router_tab();
                                 }
                                 if ui.button("Manage Providers (148)").clicked() {
@@ -8693,20 +15320,25 @@ impl Workbench {
             });
     }
 
+    fn activity_metrics(&self) -> crate::icons::ActivityMetrics {
+        crate::icons::ActivityMetrics::new(self.modern_ui_enabled, self.activity_bar_compact)
+    }
     fn render_activity_bar(&mut self, ctx: &egui::Context) {
+        let metrics = self.activity_metrics();
         if !self.activity_bar_visible {
             return;
         }
-        let bar_w = activity_bar_width(self.activity_bar_compact);
+        let bar_w = self.activity_metrics().width();
         egui::SidePanel::left("activity_bar")
             .exact_width(bar_w)
             .resizable(false)
             .frame(
                 egui::Frame::none()
                     .fill(self.palette.activitybar)
-                    .inner_margin(egui::Margin::symmetric(0.0, 4.0)),
+                    .inner_margin(egui::Margin::same(metrics.margin)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let ab_rect = ui.max_rect();
                 ui.painter().line_segment(
                     [
@@ -8716,7 +15348,7 @@ impl Workbench {
                     Stroke::new(1.0_f32, self.palette.border),
                 );
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space(6.0);
                     let scm_count = self.git_merge_changes.len()
                         + self.git_staged.len()
                         + self.git_unstaged.len();
@@ -8751,14 +15383,22 @@ impl Workbench {
                             None,
                             "Extensions (Ctrl+Shift+X)",
                         ),
+                        (ActivityIcon::Testing, Panel::Testing, None, "Testing"),
                     ];
                     for (icon, target_panel, badge, tip) in top_items {
                         if self.hidden_activity_panels.contains(&target_panel) {
                             continue;
                         }
                         let is_active = self.sidebar && self.panel == target_panel;
-                        let resp =
-                            draw_activity_icon(ui, icon, is_active, &self.palette, badge, tip);
+                        let resp = draw_activity_icon(
+                            ui,
+                            metrics,
+                            icon,
+                            is_active,
+                            &self.palette,
+                            badge,
+                            tip,
+                        );
                         if resp.clicked() {
                             if self.sidebar && self.panel == target_panel {
                                 self.sidebar = false;
@@ -8772,16 +15412,19 @@ impl Workbench {
                         }
                         resp.context_menu(|ui| {
                             ui.set_min_width(210.0);
-                            ui.checkbox(
-                                &mut self.activity_bar_compact,
-                                "Compact Activity Bar (36px)",
-                            );
+                            if ui
+                                .checkbox(&mut self.activity_bar_compact, "Compact Activity Bar")
+                                .changed()
+                            {
+                                self.persist_settings();
+                            }
                             ui.separator();
                             for (p, label) in [
                                 (Panel::Search, "Search"),
                                 (Panel::Git, "Source Control"),
                                 (Panel::Debug, "Run and Debug"),
                                 (Panel::Extensions, "Extensions"),
+                                (Panel::Testing, "Testing"),
                             ] {
                                 let mut visible = !self.hidden_activity_panels.contains(&p);
                                 if ui.checkbox(&mut visible, label).changed() {
@@ -8800,6 +15443,7 @@ impl Workbench {
                         let manage_popup_id = ui.make_persistent_id("activity_manage_popup");
                         let gear_resp = draw_activity_icon(
                             ui,
+                            metrics,
                             ActivityIcon::Settings,
                             self.active_tab == Some(CenterTab::Settings),
                             &self.palette,
@@ -8834,12 +15478,38 @@ impl Workbench {
                                     self.overlays.open_theme_picker(&root, self.palette.name);
                                 }
                                 ui.separator();
-                                if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
+                                if ui
+                                    .button("Open Model (Dardcor Router)   Ctrl+Shift+R")
+                                    .clicked()
+                                {
                                     self.open_router_tab();
                                 }
                                 if ui.button("Toggle Dark / Light Theme").clicked() {
                                     self.toggle_theme_mode(ctx);
                                 }
+                                ui.separator();
+                                ui.menu_button("Layout Density", |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            self.modern_ui_density == ModernUiDensity::Default,
+                                            "Default (Floating 4px)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.modern_ui_density = ModernUiDensity::Default;
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            self.modern_ui_density == ModernUiDensity::Compact,
+                                            "Compact (0px)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.modern_ui_density = ModernUiDensity::Compact;
+                                        ui.close_menu();
+                                    }
+                                });
                             },
                         );
                     });
@@ -9041,7 +15711,8 @@ impl Workbench {
                     if !self.status.is_empty() && !self.status.contains("http://") {
                         ui.add_space(8.0);
                         let max_chars = ((sb_rect.width() - 420.0).max(80.0) / 6.8) as usize;
-                        let clipped: String = self.status.chars().take(max_chars.clamp(12, 52)).collect();
+                        let clipped: String =
+                            self.status.chars().take(max_chars.clamp(12, 52)).collect();
                         ui.label(
                             RichText::new(clipped)
                                 .size(11.0)
@@ -9086,6 +15757,30 @@ impl Workbench {
                         .clicked()
                         {
                             self.open_router_tab();
+                        }
+
+                        if sb_rect.width() >= 760.0 {
+                            let req_count = self
+                                .router_state
+                                .store
+                                .get_usage_stats()
+                                .get("total_requests")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let quota_txt = format_limit_indicator(req_count, 0);
+                            if status_item(
+                                ui,
+                                Some(UiIcon::PieQuota),
+                                &quota_txt,
+                                bar_fg,
+                                &self.palette,
+                                "Open Quota & Usage (Dardcor Router)",
+                            )
+                            .clicked()
+                            {
+                                self.router_view.section = RouterSection::Quota;
+                                self.open_router_tab();
+                            }
                         }
 
                         if let Some(idx) = self.active_doc_index() {
@@ -9159,17 +15854,25 @@ impl Workbench {
                             }
                             if vis.show_encoding {
                                 ui.add_space(2.0);
-                                let enc_lbl = self.active_encoding.clone();
+                                let enc_lbl = self.docs[idx].encoding().label();
                                 ui.menu_button(
                                     RichText::new(enc_lbl).size(12.0).color(bar_fg),
                                     |ui| {
-                                        for enc in ["UTF-8", "UTF-8 with BOM", "UTF-16 LE", "ISO 8859-1"] {
-                                            if ui.button(enc).clicked() {
-                                                self.active_encoding = enc.to_string();
-                                                self.push_notification(
-                                                    NotificationLevel::Info,
-                                                    format!("Encoding set to {enc}"),
-                                                );
+                                        use dardcor_buffer::encoding::Encoding;
+                                        for enc in [
+                                            Encoding::Utf8,
+                                            Encoding::Utf8Bom,
+                                            Encoding::Utf16Le,
+                                            Encoding::Utf16Be,
+                                        ] {
+                                            if ui
+                                                .selectable_label(
+                                                    self.docs[idx].encoding() == enc,
+                                                    enc.label(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.docs[idx].set_encoding(enc);
                                                 ui.close_menu();
                                             }
                                         }
@@ -9233,22 +15936,35 @@ impl Workbench {
         }
         let mut jump_diag: Option<(PathBuf, usize, usize)> = None;
         let mut fix_with_ai_prompt: Option<String> = None;
+        let mut quick_fix_req: Option<(PathBuf, usize, String)> = None;
+        let screen_h = ctx.screen_rect().height().max(320.0);
+        let panel_max = (screen_h - 150.0).max(96.0);
         let panel_h = if self.bottom_maximized {
-            (ctx.screen_rect().height() * 0.62).clamp(280.0, 620.0)
+            panel_max.min((screen_h * 0.62).clamp(220.0, 620.0))
         } else {
-            236.0
+            self.bottom_panel_height.clamp(96.0, panel_max)
         };
         egui::TopBottomPanel::bottom("bottom_panel")
             .resizable(!self.bottom_maximized)
             .default_height(panel_h)
-            .min_height(if self.bottom_maximized { panel_h } else { 120.0 })
+            .min_height(if self.bottom_maximized { panel_h } else { 96.0 })
+            .max_height(if self.bottom_maximized { panel_h } else { (screen_h - 120.0).max(96.0) })
             .frame(egui::Frame::none().fill(self.palette.panel))
             .show(ctx, |ui| {
+                self.bottom_panel_height = ui.max_rect().height();
                 let bp_rect = ui.max_rect();
                 ui.painter().line_segment(
                     [bp_rect.left_top(), bp_rect.right_top()],
                     Stroke::new(1.0_f32, self.palette.border),
                 );
+                if self.modern_ui_enabled && self.modern_ui_density == ModernUiDensity::Default {
+                    paint_modern_sash_grip(
+                        ui.painter(),
+                        Pos2::new(bp_rect.center().x, bp_rect.top()),
+                        false,
+                        self.palette.muted,
+                    );
+                }
                 let (hdr_rect, _) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), 35.0),
                     Sense::hover(),
@@ -9258,18 +15974,24 @@ impl Workbench {
                         ui.add_space(12.0);
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let prob_count = self.diagnostics.len();
-                        for (tab, lbl) in [
+                        let open_comments = self.unresolved_comment_count();
+                        for (tab, raw_lbl) in [
                             (BottomTab::Problems, "PROBLEMS"),
                             (BottomTab::Output, "OUTPUT"),
                             (BottomTab::DebugConsole, "DEBUG CONSOLE"),
                             (BottomTab::Ports, "PORTS"),
+                            (BottomTab::Comments, "COMMENTS"),
                             (BottomTab::Terminal, "TERMINAL"),
                         ] {
+                            let lbl = self.format_view_header(raw_lbl);
                             let active = self.bottom_tab == tab;
                             let show_badge = (tab == BottomTab::Problems && prob_count > 0)
+                                || (tab == BottomTab::Comments && open_comments > 0)
                                 || tab == BottomTab::Ports;
                             let badge_txt = if tab == BottomTab::Ports {
                                 (1 + self.forwarded_ports.len()).to_string()
+                            } else if tab == BottomTab::Comments {
+                                open_comments.to_string()
                             } else {
                                 prob_count.to_string()
                             };
@@ -9449,6 +16171,20 @@ impl Workbench {
                                 .clicked()
                             {
                                 self.debug_console_log.clear();
+                            }
+                            if self.bottom_tab == BottomTab::Comments {
+                                if icon_button(
+                                    ui,
+                                    UiIcon::ClearAll,
+                                    self.palette.muted,
+                                    self.palette.list_hover,
+                                    "Clear Resolved Comments",
+                                )
+                                .clicked()
+                                {
+                                    self.review_comments.retain(|c| !c.resolved);
+                                }
+                                ui.toggle_value(&mut self.comments_only_unresolved, "Unresolved");
                             }
                             if self.bottom_tab == BottomTab::Terminal {
                                 let total_terms = self.total_terminal_count();
@@ -9738,6 +16474,21 @@ impl Workbench {
                                                             diag.col,
                                                         ));
                                                     }
+                                                    for action in
+                                                        suggest_code_actions_for_diagnostic(&diag.message)
+                                                    {
+                                                        if ui
+                                                            .small_button(action.title)
+                                                            .on_hover_text(action.kind)
+                                                            .clicked()
+                                                        {
+                                                            quick_fix_req = Some((
+                                                                diag.file.clone(),
+                                                                diag.line,
+                                                                action.title.to_string(),
+                                                            ));
+                                                        }
+                                                    }
                                                     if ui
                                                         .small_button("Fix with AI")
                                                         .on_hover_text("Send this diagnostic to Dardcor AI Chat")
@@ -9944,6 +16695,126 @@ impl Workbench {
                                 });
                             });
                     }
+                    BottomTab::Comments => {
+                        let active_loc = match self.active_tab {
+                            Some(CenterTab::Doc(idx)) => self.docs.get(idx).map(|d| {
+                                let rel = d
+                                    .path
+                                    .strip_prefix(&self.root)
+                                    .unwrap_or(&d.path)
+                                    .to_string_lossy()
+                                    .replace('\\', "/");
+                                let (line, _) = cursor_line_col(&d.text, self.cursor);
+                                (rel, line)
+                            }),
+                            _ => None,
+                        };
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let resp = ui.add(
+                                        TextEdit::singleline(&mut self.comment_draft_input)
+                                            .hint_text("Add review comment on current file/line...")
+                                            .desired_width((ui.available_width() - 120.0).max(140.0)),
+                                    );
+                                    let enter = resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter));
+                                    if (enter || ui.button("Add Comment").clicked())
+                                        && !self.comment_draft_input.trim().is_empty()
+                                    {
+                                        let body = std::mem::take(&mut self.comment_draft_input);
+                                        let (file, line) = active_loc
+                                            .clone()
+                                            .unwrap_or_else(|| ("workspace".to_string(), 1));
+                                        self.add_review_comment(&file, line, &body);
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ScrollArea::vertical().id_salt("comments_scroll").show(ui, |ui| {
+                                    let visible: Vec<(usize, String, usize, String, bool)> = self
+                                        .review_comments
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, c)| !self.comments_only_unresolved || !c.resolved)
+                                        .map(|(i, c)| {
+                                            (i, c.file.clone(), c.line, c.body.clone(), c.resolved)
+                                        })
+                                        .collect();
+                                    if visible.is_empty() {
+                                        ui.label(
+                                            RichText::new("No review comments yet.")
+                                                .size(12.0)
+                                                .color(self.palette.muted),
+                                        );
+                                    } else {
+                                        let mut toggle_idx = None;
+                                        let mut delete_idx = None;
+                                        for (i, file, line, body, resolved) in visible {
+                                            ui.horizontal(|ui| {
+                                                let tag = if resolved { "[Resolved]" } else { "[Open]" };
+                                                let tag_col = if resolved {
+                                                    self.palette.muted
+                                                } else {
+                                                    self.palette.accent_bright
+                                                };
+                                                ui.label(
+                                                    RichText::new(tag)
+                                                        .size(11.0)
+                                                        .color(tag_col)
+                                                        .strong(),
+                                                );
+                                                if ui
+                                                    .selectable_label(
+                                                        false,
+                                                        RichText::new(format!("{file}:{line}"))
+                                                            .monospace()
+                                                            .size(11.5)
+                                                            .color(self.palette.accent_bright),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    let p = self.root.join(&file);
+                                                    if p.is_file() {
+                                                        jump_diag = Some((p, line.max(1), 1));
+                                                    }
+                                                }
+                                                ui.label(
+                                                    RichText::new(body)
+                                                        .size(12.0)
+                                                        .color(self.palette.text),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui.small_button("Delete").clicked() {
+                                                            delete_idx = Some(i);
+                                                        }
+                                                        if ui
+                                                            .small_button(if resolved {
+                                                                "Reopen"
+                                                            } else {
+                                                                "Resolve"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            toggle_idx = Some(i);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.separator();
+                                        }
+                                        if let Some(i) = toggle_idx {
+                                            let _ = self.toggle_review_comment_resolved(i);
+                                        }
+                                        if let Some(i) = delete_idx {
+                                            let _ = self.remove_review_comment(i);
+                                        }
+                                    }
+                                });
+                            });
+                    }
                     BottomTab::Terminal => {
                         self.render_terminal_body(ui, ctx, &mut jump_diag);
                     }
@@ -9951,6 +16822,21 @@ impl Workbench {
             });
         if let Some((path, line, col)) = jump_diag {
             self.jump_to_location(&path, line, col);
+        }
+        if let Some((path, line, title)) = quick_fix_req {
+            if self.open_file(&path).is_ok() {
+                if let Some(idx) = self.active_doc_index() {
+                    if let Some(updated) =
+                        apply_quick_fix_to_text(&self.docs[idx].text, line, &title)
+                    {
+                        self.docs[idx].set_text_with_undo(updated);
+                        self.push_notification(
+                            NotificationLevel::Info,
+                            format!("Applied quick fix: {title}"),
+                        );
+                    }
+                }
+            }
         }
         if let Some(prompt) = fix_with_ai_prompt {
             self.chat_visible = true;
@@ -9967,13 +16853,15 @@ impl Workbench {
         let total_terms = self.total_terminal_count();
         let show_tabs_sidebar = total_terms > 1;
         let full_rect = ui.available_rect_before_wrap();
-        let sidebar_w = if show_tabs_sidebar {
+        let requested_sidebar_w = if show_tabs_sidebar {
             self.term_sidebar_width.clamp(92.0, 260.0)
         } else {
             0.0
         };
-        let canvas_w = (full_rect.width() - sidebar_w).max(100.0);
-        let canvas_rect = Rect::from_min_size(full_rect.min, Vec2::new(canvas_w, full_rect.height()));
+        let sidebar_w = requested_sidebar_w.min((full_rect.width() - 180.0).max(0.0));
+        let canvas_w = (full_rect.width() - sidebar_w).max(0.0);
+        let canvas_rect =
+            Rect::from_min_size(full_rect.min, Vec2::new(canvas_w, full_rect.height()));
 
         let mut pending_new = false;
         let mut pending_split: Option<usize> = None;
@@ -9996,6 +16884,8 @@ impl Workbench {
             let find_idx = self.term_find_match_idx;
             let mut new_active_pane = active_pane;
             let mut copy_out: Option<String> = None;
+            let mut run_cmd: Option<String> = None;
+            let mut free_port_req: Option<u16> = None;
             let mut open_url: Option<String> = None;
             let mut open_file_req: Option<(String, usize, usize)> = None;
             let mut open_find_req = false;
@@ -10041,6 +16931,8 @@ impl Workbench {
                         }
                         TerminalViewportAction::CopyText(s) => copy_out = Some(s),
                         TerminalViewportAction::Paste(s) => pending_paste = Some(s),
+                        TerminalViewportAction::RunCommand(cmd) => run_cmd = Some(cmd),
+                        TerminalViewportAction::FreePort(port) => free_port_req = Some(port),
                         TerminalViewportAction::Rename => pending_rename = Some((active_g, pi)),
                         TerminalViewportAction::OpenUrl(u) => open_url = Some(u),
                         TerminalViewportAction::OpenFile { path, line, col } => {
@@ -10065,6 +16957,12 @@ impl Workbench {
                     t.send_paste(&txt);
                 }
             }
+            if let Some(cmd) = run_cmd {
+                if let Some((_, t)) = group.panes.get_mut(group.active_pane) {
+                    let line = format!("{cmd}\r");
+                    let _ = t.send(line.as_bytes());
+                }
+            }
             if let Some((gi, pi)) = pending_rename {
                 if let Some((lbl, _)) = group.panes.get(pi) {
                     self.term_rename_buf = lbl.clone();
@@ -10075,6 +16973,20 @@ impl Workbench {
                 if let Some((_, t)) = group.panes.get_mut(group.active_pane) {
                     t.clear_buffer();
                 }
+            }
+            if let Some(port) = free_port_req {
+                let killed = free_listening_port(port);
+                let message = if killed > 0 {
+                    format!("Freed port {port} ({killed} process stopped)")
+                } else {
+                    format!("No listening process found on port {port}")
+                };
+                let level = if killed > 0 {
+                    NotificationLevel::Info
+                } else {
+                    NotificationLevel::Warning
+                };
+                self.push_notification(level, message);
             }
             if let Some(txt) = copy_out {
                 ctx.copy_text(txt);
@@ -10110,100 +17022,110 @@ impl Workbench {
             } else {
                 self.palette.elevated
             };
-            ui.painter().rect_filled(find_rect, Rounding::same(4.0), find_bg);
+            ui.painter()
+                .rect_filled(find_rect, Rounding::same(4.0), find_bg);
             ui.painter().rect_stroke(
                 find_rect,
                 Rounding::same(4.0),
                 Stroke::new(1.0_f32, self.palette.accent),
             );
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(find_rect.shrink2(Vec2::new(6.0, 3.0))), |ui| {
-                ui.horizontal_centered(|ui| {
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.term_find_query)
-                            .hint_text("Find in terminal...")
-                            .frame(false)
-                            .desired_width((find_w - 154.0).max(70.0)),
-                    );
-                    if self.term_find_focus {
-                        resp.request_focus();
-                        self.term_find_focus = false;
-                    }
-                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.term_find_open = false;
-                        self.term_canvas_focused = true;
-                    }
-                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        if ui.input(|i| i.modifiers.shift) {
-                            self.term_find_match_idx = self.term_find_match_idx.saturating_sub(1);
+            ui.allocate_new_ui(
+                egui::UiBuilder::new().max_rect(find_rect.shrink2(Vec2::new(6.0, 3.0))),
+                |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.term_find_query)
+                                .hint_text("Find in terminal...")
+                                .frame(false)
+                                .desired_width((find_w - 154.0).max(70.0)),
+                        );
+                        if self.term_find_focus {
+                            resp.request_focus();
+                            self.term_find_focus = false;
+                        }
+                        if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.term_find_open = false;
+                            self.term_canvas_focused = true;
+                        }
+                        if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            if ui.input(|i| i.modifiers.shift) {
+                                self.term_find_match_idx =
+                                    self.term_find_match_idx.saturating_sub(1);
+                            } else {
+                                self.term_find_match_idx =
+                                    self.term_find_match_idx.saturating_add(1);
+                            }
+                        }
+                        let count_lbl = if self.term_find_query.is_empty() {
+                            String::new()
+                        } else if find_total_matches == 0 {
+                            "No results".to_string()
                         } else {
+                            format!(
+                                "{} of {}",
+                                (self.term_find_match_idx % find_total_matches) + 1,
+                                find_total_matches
+                            )
+                        };
+                        if !count_lbl.is_empty() {
+                            ui.label(
+                                RichText::new(count_lbl)
+                                    .size(10.5)
+                                    .color(self.palette.muted),
+                            );
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::CaseSensitive,
+                            if self.term_find_case {
+                                self.palette.accent_bright
+                            } else {
+                                self.palette.muted
+                            },
+                            self.palette.list_hover,
+                            "Match Case",
+                        )
+                        .clicked()
+                        {
+                            self.term_find_case = !self.term_find_case;
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::ArrowUp,
+                            self.palette.muted,
+                            self.palette.list_hover,
+                            "Previous Match",
+                        )
+                        .clicked()
+                        {
+                            self.term_find_match_idx = self.term_find_match_idx.saturating_sub(1);
+                        }
+                        if icon_button(
+                            ui,
+                            UiIcon::ArrowDown,
+                            self.palette.muted,
+                            self.palette.list_hover,
+                            "Next Match",
+                        )
+                        .clicked()
+                        {
                             self.term_find_match_idx = self.term_find_match_idx.saturating_add(1);
                         }
-                    }
-                    let count_lbl = if self.term_find_query.is_empty() {
-                        String::new()
-                    } else if find_total_matches == 0 {
-                        "No results".to_string()
-                    } else {
-                        format!(
-                            "{} of {}",
-                            (self.term_find_match_idx % find_total_matches) + 1,
-                            find_total_matches
+                        if icon_button(
+                            ui,
+                            UiIcon::Close,
+                            self.palette.muted,
+                            self.palette.list_hover,
+                            "Close (Esc)",
                         )
-                    };
-                    if !count_lbl.is_empty() {
-                        ui.label(RichText::new(count_lbl).size(10.5).color(self.palette.muted));
-                    }
-                    if icon_button(
-                        ui,
-                        UiIcon::CaseSensitive,
-                        if self.term_find_case {
-                            self.palette.accent_bright
-                        } else {
-                            self.palette.muted
-                        },
-                        self.palette.list_hover,
-                        "Match Case",
-                    )
-                    .clicked()
-                    {
-                        self.term_find_case = !self.term_find_case;
-                    }
-                    if icon_button(
-                        ui,
-                        UiIcon::ArrowUp,
-                        self.palette.muted,
-                        self.palette.list_hover,
-                        "Previous Match",
-                    )
-                    .clicked()
-                    {
-                        self.term_find_match_idx = self.term_find_match_idx.saturating_sub(1);
-                    }
-                    if icon_button(
-                        ui,
-                        UiIcon::ArrowDown,
-                        self.palette.muted,
-                        self.palette.list_hover,
-                        "Next Match",
-                    )
-                    .clicked()
-                    {
-                        self.term_find_match_idx = self.term_find_match_idx.saturating_add(1);
-                    }
-                    if icon_button(
-                        ui,
-                        UiIcon::Close,
-                        self.palette.muted,
-                        self.palette.list_hover,
-                        "Close (Esc)",
-                    )
-                    .clicked()
-                    {
-                        self.term_find_open = false;
-                        self.term_canvas_focused = true;
-                    }
-                });
-            });
+                        .clicked()
+                        {
+                            self.term_find_open = false;
+                            self.term_canvas_focused = true;
+                        }
+                    });
+                },
+            );
         }
 
         if show_tabs_sidebar {
@@ -10237,10 +17159,7 @@ impl Workbench {
                                     Sense::click(),
                                 );
                                 let hov = rresp.hovered()
-                                    || ui
-                                        .ctx()
-                                        .pointer_hover_pos()
-                                        .is_some_and(|p| rr.contains(p));
+                                    || ui.ctx().pointer_hover_pos().is_some_and(|p| rr.contains(p));
                                 if hov {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
@@ -10269,7 +17188,10 @@ impl Workbench {
                                         Stroke::new(1.0_f32, self.palette.muted),
                                     );
                                     p.line_segment(
-                                        [Pos2::new(cx, rr.center().y), Pos2::new(cx + 5.0, rr.center().y)],
+                                        [
+                                            Pos2::new(cx, rr.center().y),
+                                            Pos2::new(cx + 5.0, rr.center().y),
+                                        ],
                                         Stroke::new(1.0_f32, self.palette.muted),
                                     );
                                 }
@@ -10309,12 +17231,26 @@ impl Workbench {
                                         )
                                         .on_hover_text("Split Terminal");
                                     if kr.hovered() {
-                                        p.rect_filled(kill_r, Rounding::same(3.0), self.palette.list_active);
+                                        p.rect_filled(
+                                            kill_r,
+                                            Rounding::same(3.0),
+                                            self.palette.list_active,
+                                        );
                                     }
                                     if sr.hovered() {
-                                        p.rect_filled(split_r, Rounding::same(3.0), self.palette.list_active);
+                                        p.rect_filled(
+                                            split_r,
+                                            Rounding::same(3.0),
+                                            self.palette.list_active,
+                                        );
                                     }
-                                    paint_ui_icon(&p, kill_r.center(), UiIcon::Trash, icon_fg, 0.78);
+                                    paint_ui_icon(
+                                        &p,
+                                        kill_r.center(),
+                                        UiIcon::Trash,
+                                        icon_fg,
+                                        0.78,
+                                    );
                                     paint_ui_icon(
                                         &p,
                                         split_r.center(),
@@ -10518,17 +17454,27 @@ fn render_tab(
     custom_icon: Option<UiIcon>,
     dirty: bool,
     active: bool,
+    tab_style: ModernUiTabStyle,
     palette: &ThemePalette,
 ) -> (egui::Response, bool) {
     let est_w = (title.chars().count() as f32 * 7.2 + 54.0).clamp(100.0, 250.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(est_w, 34.0), Sense::hover());
-    let close_rect =
-        Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(16.0));
+    let close_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
     let main_rect = Rect::from_min_max(rect.min, Pos2::new(close_rect.left() - 2.0, rect.max.y));
 
-    let main_resp = ui.interact(main_rect, ui.make_persistent_id(("tab_m", id_key)), Sense::click());
-    let close_resp =
-        ui.interact(close_rect, ui.make_persistent_id(("tab_c", id_key)), Sense::click());
+    let main_resp = ui.interact(
+        main_rect,
+        ui.make_persistent_id(("tab_m", id_key)),
+        Sense::click_and_drag(),
+    );
+    let close_resp = ui.interact(
+        close_rect,
+        ui.make_persistent_id(("tab_c", id_key)),
+        Sense::click(),
+    );
     if main_resp.hovered() || close_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -10540,16 +17486,45 @@ fn render_tab(
     } else {
         palette.tab_inactive
     };
-    ui.painter().rect_filled(rect, 0.0, bg);
-    ui.painter().line_segment(
-        [rect.right_top(), rect.right_bottom()],
-        Stroke::new(1.0_f32, palette.border),
-    );
-    if active {
+    if tab_style == ModernUiTabStyle::Pill {
+        let pill_rect = rect.shrink2(Vec2::new(3.0, 5.0));
+        if active || main_resp.hovered() {
+            ui.painter().rect_filled(
+                pill_rect,
+                Rounding::same(5.0),
+                if active {
+                    palette.elevated
+                } else {
+                    palette.list_hover
+                },
+            );
+        }
+        if active {
+            ui.painter().rect_stroke(
+                pill_rect,
+                Rounding::same(5.0),
+                Stroke::new(1.0_f32, palette.border),
+            );
+        }
+    } else {
+        ui.painter().rect_filled(rect, 0.0, bg);
         ui.painter().line_segment(
-            [rect.left_top(), rect.right_top()],
-            Stroke::new(1.0_f32, palette.accent),
+            [rect.right_top(), rect.right_bottom()],
+            Stroke::new(1.0_f32, palette.border),
         );
+        if active {
+            ui.painter().line_segment(
+                [rect.left_top(), rect.right_top()],
+                Stroke::new(1.5_f32, palette.accent),
+            );
+            ui.painter().line_segment(
+                [
+                    Pos2::new(rect.left(), rect.bottom()),
+                    Pos2::new(rect.right() - 1.0, rect.bottom()),
+                ],
+                Stroke::new(1.0_f32, palette.editor),
+            );
+        }
     }
 
     let painter = ui.painter_at(rect);
@@ -10560,7 +17535,11 @@ fn render_tab(
         paint_file_icon(&painter, ic_pos, icon_name);
     }
 
-    painter.text(
+    let label_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 26.0, rect.top()),
+        Pos2::new(close_rect.left() - 2.0, rect.bottom()),
+    );
+    ui.painter_at(label_clip).text(
         Pos2::new(rect.left() + 26.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
@@ -10582,7 +17561,13 @@ fn render_tab(
         if close_resp.hovered() {
             painter.rect_filled(close_rect, Rounding::same(3.0), palette.list_hover);
         }
-        paint_ui_icon(&painter, close_rect.center(), UiIcon::Close, palette.muted, 0.68);
+        paint_ui_icon(
+            &painter,
+            close_rect.center(),
+            UiIcon::Close,
+            palette.muted,
+            0.68,
+        );
     }
 
     (main_resp, close_resp.clicked())
@@ -10590,12 +17575,19 @@ fn render_tab(
 
 impl eframe::App for Workbench {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.update_ui(ctx);
+    }
+}
+
+impl Workbench {
+    pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
         if !self.theme_applied {
             self.init_context(ctx);
             ctx.request_repaint();
             return;
         }
 
+        self.poll_debug(ctx);
         handle_window_edges(ctx);
         let now = ctx.input(|i| i.time);
         self.last_frame_time = now;
@@ -10795,169 +17787,300 @@ impl eframe::App for Workbench {
         if self.sidebar {
             let screen_w = ctx.screen_rect().width().max(480.0);
             let max_left = (screen_w * 0.36).clamp(180.0, 520.0);
-            egui::SidePanel::left("primary_sidebar")
-                .default_width(250.0_f32.min(max_left))
-                .width_range(170.0..=max_left)
+            let activity_w = if self.activity_bar_visible {
+                self.activity_metrics().width()
+            } else {
+                0.0
+            };
+            let left_panel_w = if self.sidebar {
+                150.0_f32.min(
+                    (screen_w - activity_w - if self.chat_visible { 120.0 } else { 0.0 } - 180.0)
+                        .max(0.0),
+                )
+            } else {
+                0.0
+            };
+            let right_reserved = if self.chat_visible {
+                if screen_w < 760.0 {
+                    120.0
+                } else if screen_w < 900.0 {
+                    150.0
+                } else {
+                    200.0
+                }
+            } else {
+                0.0
+            };
+            let center_min = 320.0_f32.min((screen_w - activity_w - right_reserved).max(180.0));
+            let effective_max_left = if screen_w < 900.0 {
+                (screen_w - activity_w - left_panel_w - right_reserved - center_min).max(0.0)
+            } else {
+                (screen_w - activity_w - left_panel_w - right_reserved - center_min)
+                    .clamp(150.0, max_left)
+            };
+            // Discard the old cached width, which could include overflowing widgets.
+            egui::SidePanel::left("primary_sidebar_v2")
+                .default_width((screen_w / 4.0).min(300.0).min(effective_max_left))
+                .width_range(effective_max_left.min(150.0)..=effective_max_left)
                 .frame(egui::Frame::none().fill(self.palette.sidebar))
                 .show(ctx, |ui| {
                     let sb_rect = ui.max_rect();
+                    // SidePanel remembers the frame's measured width. Reserve exactly
+                    // the resized bounds and keep child minimum sizes out of the frame.
+                    ui.set_min_size(sb_rect.size());
+                    let mut content = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("primary_sidebar_content")
+                            .max_rect(sb_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    content.set_clip_rect(sb_rect.intersect(ui.clip_rect()));
+                    let ui = &mut content;
                     ui.painter().line_segment(
                         [sb_rect.right_top(), sb_rect.right_bottom()],
                         Stroke::new(1.0_f32, self.palette.border),
                     );
+                    if self.modern_ui_enabled && self.modern_ui_density == ModernUiDensity::Default {
+                        paint_modern_sash_grip(
+                            ui.painter(),
+                            Pos2::new(sb_rect.right(), sb_rect.center().y),
+                            true,
+                            self.palette.muted,
+                        );
+                    }
                     match self.panel {
-                    Panel::Files => {
-                        let active_file =
-                            self.active_doc_index().map(|i| self.docs[i].path.clone());
-                        if self.explorer.timeline_open
-                            && self.timeline_job.is_none()
-                        {
-                            if let Some(ref f) = active_file {
-                                if self.timeline_loaded_path.as_ref() != Some(f) {
-                                    self.timeline_loaded_path = Some(f.clone());
-                                    let root = self.root.clone();
-                                    let rel = f.strip_prefix(&root).unwrap_or(f).display().to_string();
-                                    self.timeline_job = Some(background(ctx, move || {
-                                        let out = git_output(
-                                            root,
-                                            &["log", "-n", "12", "--oneline", "--", &rel],
-                                        )?;
-                                        Ok(out.lines().map(ToOwned::to_owned).collect())
-                                    }));
+                        Panel::Files => {
+                            let active_file =
+                                self.active_doc_index().map(|i| self.docs[i].path.clone());
+                            if self.explorer.timeline_open && self.timeline_job.is_none() {
+                                if let Some(ref f) = active_file {
+                                    if self.timeline_loaded_path.as_ref() != Some(f) {
+                                        self.timeline_loaded_path = Some(f.clone());
+                                        let root = self.root.clone();
+                                        let file_for_hist = f.clone();
+                                        let rel = f
+                                            .strip_prefix(&root)
+                                            .unwrap_or(f)
+                                            .display()
+                                            .to_string();
+                                        let hroot = user_settings_path()
+                                            .and_then(|p| p.parent().map(|d| d.join("History")));
+                                        self.timeline_job = Some(background(ctx, move || {
+                                            let mut items: Vec<String> = git_output(
+                                                root,
+                                                &["log", "-n", "12", "--oneline", "--", &rel],
+                                            )
+                                            .unwrap_or_default()
+                                            .lines()
+                                            .map(ToOwned::to_owned)
+                                            .collect();
+                                            if let Some(ref hr) = hroot {
+                                                for entry in
+                                                    list_local_history_entries(hr, &file_for_hist)
+                                                {
+                                                    items.push(format!(
+                                                        "local:{} | {} ({}ms)",
+                                                        entry.id, entry.source, entry.timestamp_ms
+                                                    ));
+                                                }
+                                            }
+                                            Ok(items)
+                                        }));
+                                    }
                                 }
                             }
-                        }
-                        let view = ExplorerView {
-                            active_file: active_file.as_deref(),
-                            git_statuses: &self.git_status_map,
-                            outline: &self.outline,
-                            timeline: &self.timeline,
-                        };
-                        let active_doc_i = self.active_doc_index();
-                        let open_names: Vec<String> = self
-                            .docs
-                            .iter()
-                            .map(|d| {
-                                d.path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned()
-                            })
-                            .collect();
-                        let open_entries: Vec<OpenEditorEntry<'_>> = self
-                            .docs
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, d)| OpenEditorEntry {
-                                index: idx,
-                                name: open_names[idx].as_str(),
-                                dirty: d.dirty,
-                                active: active_doc_i == Some(idx),
-                            })
-                            .collect();
-                        let (events, jump) = self.explorer.render_with_open_editors(
-                            ui,
-                            &self.root,
-                            &view,
-                            &open_entries,
-                            &self.palette,
-                        );
-                        for ev in events {
-                            match ev {
-                                ExplorerEvent::OpenFile(p) => {
-                                    if let Err(e) = self.open_file(&p) {
+                            let view = ExplorerView {
+                                active_file: active_file.as_deref(),
+                                git_statuses: &self.git_status_map,
+                                outline: &self.outline,
+                                timeline: &self.timeline,
+                            };
+                            let active_doc_i = self.active_doc_index();
+                            let open_names: Vec<String> = self
+                                .docs
+                                .iter()
+                                .map(|d| {
+                                    d.path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned()
+                                })
+                                .collect();
+                            let open_entries: Vec<OpenEditorEntry<'_>> = self
+                                .docs
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, d)| OpenEditorEntry {
+                                    index: idx,
+                                    name: open_names[idx].as_str(),
+                                    dirty: d.dirty,
+                                    active: active_doc_i == Some(idx),
+                                })
+                                .collect();
+                            let was_visible = self.explorer.show_open_editors;
+                            let (events, jump) = self.explorer.render_with_open_editors(
+                                ui,
+                                &self.root,
+                                &view,
+                                &open_entries,
+                                &self.palette,
+                            );
+                            if was_visible != self.explorer.show_open_editors {
+                                self.persist_settings();
+                            }
+                            for ev in events {
+                                match ev {
+                                    ExplorerEvent::OpenFile(p) => {
+                                        if let Err(e) = self.open_file(&p) {
+                                            self.push_notification(
+                                                NotificationLevel::Error,
+                                                e.to_string(),
+                                            );
+                                        }
+                                    }
+                                    ExplorerEvent::RevealInTerminal(dir) => {
+                                        self.show_bottom = true;
+                                        self.bottom_tab = BottomTab::Terminal;
+                                        self.open_new_terminal(&dir, ctx);
+                                    }
+                                    ExplorerEvent::CopyText(s) => {
+                                        ctx.copy_text(s);
                                         self.push_notification(
-                                            NotificationLevel::Error,
-                                            e.to_string(),
+                                            NotificationLevel::Info,
+                                            "Copied to clipboard",
                                         );
                                     }
-                                }
-                                ExplorerEvent::RevealInTerminal(dir) => {
-                                    self.show_bottom = true;
-                                    self.bottom_tab = BottomTab::Terminal;
-                                    self.open_new_terminal(&dir, ctx);
-                                }
-                                ExplorerEvent::CopyText(s) => {
-                                    ctx.copy_text(s);
-                                    self.push_notification(
-                                        NotificationLevel::Info,
-                                        "Copied to clipboard",
-                                    );
-                                }
-                                ExplorerEvent::Status(msg) => {
-                                    self.push_notification(NotificationLevel::Info, msg);
+                                    ExplorerEvent::Status(msg) => {
+                                        self.push_notification(NotificationLevel::Info, msg);
+                                    }
                                 }
                             }
-                        }
-                        for extra in self.explorer.take_extra_events() {
-                            match extra {
-                                ExplorerExtraEvent::PathDeleted(deleted) => {
-                                    let mut idx = self.docs.len();
-                                    while idx > 0 {
-                                        idx -= 1;
-                                        if self.docs[idx].path == deleted
-                                            || self.docs[idx].path.starts_with(&deleted)
-                                        {
-                                            self.docs[idx].dirty = false;
-                                            self.close_doc(idx);
+                            for extra in self.explorer.take_extra_events() {
+                                match extra {
+                                    ExplorerExtraEvent::PathDeleted(deleted) => {
+                                        let mut idx = self.docs.len();
+                                        while idx > 0 {
+                                            idx -= 1;
+                                            if self.docs[idx].path == deleted
+                                                || self.docs[idx].path.starts_with(&deleted)
+                                            {
+                                                self.docs[idx].dirty = false;
+                                                self.close_doc(idx);
+                                            }
+                                        }
+                                        self.refresh_git(ctx);
+                                    }
+                                    ExplorerExtraEvent::PathRenamed { old, new } => {
+                                        for doc in &mut self.docs {
+                                            if doc.path == old {
+                                                doc.path = new.clone();
+                                            } else if let Ok(rel) = doc.path.strip_prefix(&old) {
+                                                doc.path = new.join(rel);
+                                            }
+                                        }
+                                        self.refresh_git(ctx);
+                                    }
+                                    ExplorerExtraEvent::FindInFolder(glob) => {
+                                        self.sidebar = true;
+                                        self.panel = Panel::Search;
+                                        self.search_panel_state.focus_requested = true;
+                                        self.search_panel_state.details_open = true;
+                                        self.search_panel_state.options.include_filter = glob;
+                                    }
+                                    ExplorerExtraEvent::OpenCommitDiff(hash) => {
+                                        let root = self.root.clone();
+                                        self.git_diff_job = Some(background(ctx, move || {
+                                            let body = git_output(
+                                                root,
+                                                &["show", "--stat", "--patch", "--no-color", &hash],
+                                            )?;
+                                            Ok((format!("Commit {hash}"), body))
+                                        }));
+                                    }
+                                    ExplorerExtraEvent::RestoreLocalHistory(snap_id) => {
+                                        let target_path = self
+                                            .explorer
+                                            .selected
+                                            .clone()
+                                            .filter(|p| !p.is_dir())
+                                            .or_else(|| {
+                                                self.active_doc_index()
+                                                    .map(|idx| self.docs[idx].path.clone())
+                                            });
+                                        if let Some(fpath) = target_path {
+                                            if let Some(hroot) = user_settings_path()
+                                                .and_then(|p| p.parent().map(|d| d.join("History")))
+                                            {
+                                                match restore_local_history_entry(
+                                                    &hroot,
+                                                    &fpath,
+                                                    &snap_id,
+                                                ) {
+                                                    Ok(restored) => {
+                                                        if !fpath.exists() {
+                                                            let _ = fs::write(&fpath, &restored);
+                                                        }
+                                                        let _ = self.open_file(&fpath);
+                                                        if let Some(idx) = self.active_doc_index() {
+                                                            if self.docs[idx].path == fpath {
+                                                                self.docs[idx]
+                                                                    .set_text_with_undo(restored);
+                                                                self.docs[idx].dirty = true;
+                                                            }
+                                                        }
+                                                        self.status =
+                                                            format!("Restored snapshot {snap_id}");
+                                                        self.push_notification(
+                                                            NotificationLevel::Info,
+                                                            format!(
+                                                                "Restored local history snapshot {snap_id}"
+                                                            ),
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        self.push_notification(
+                                                            NotificationLevel::Error,
+                                                            e.to_string(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            self.push_notification(
+                                                NotificationLevel::Warning,
+                                                "Select a file in Explorer before restoring Local History",
+                                            );
                                         }
                                     }
-                                    self.refresh_git(ctx);
-                                }
-                                ExplorerExtraEvent::PathRenamed { old, new } => {
-                                    for doc in &mut self.docs {
-                                        if doc.path == old {
-                                            doc.path = new.clone();
-                                        } else if let Ok(rel) = doc.path.strip_prefix(&old) {
-                                            doc.path = new.join(rel);
+                                    ExplorerExtraEvent::ActivateOpenEditor(i) => {
+                                        if i < self.docs.len() {
+                                            self.activate_doc(i);
                                         }
                                     }
-                                    self.refresh_git(ctx);
-                                }
-                                ExplorerExtraEvent::FindInFolder(glob) => {
-                                    self.sidebar = true;
-                                    self.panel = Panel::Search;
-                                    self.search_panel_state.details_open = true;
-                                    self.search_panel_state.options.include_filter = glob;
-                                }
-                                ExplorerExtraEvent::OpenCommitDiff(hash) => {
-                                    let root = self.root.clone();
-                                    self.git_diff_job = Some(background(ctx, move || {
-                                        let body = git_output(
-                                            root,
-                                            &["show", "--stat", "--patch", "--no-color", &hash],
-                                        )?;
-                                        Ok((format!("Commit {hash}"), body))
-                                    }));
-                                }
-                                ExplorerExtraEvent::ActivateOpenEditor(i) => {
-                                    if i < self.docs.len() {
-                                        self.activate_doc(i);
+                                    ExplorerExtraEvent::CloseOpenEditor(i) => {
+                                        self.close_doc(i);
                                     }
                                 }
-                                ExplorerExtraEvent::CloseOpenEditor(i) => {
-                                    self.close_doc(i);
+                            }
+                            if let Some(line) = jump {
+                                if let Some(idx) = self.active_doc_index() {
+                                    let pos: usize = self.docs[idx]
+                                        .text
+                                        .split_inclusive('\n')
+                                        .take(line.saturating_sub(1))
+                                        .map(|s| s.chars().count())
+                                        .sum();
+                                    self.selection = Some((pos, pos));
                                 }
                             }
                         }
-                        if let Some(line) = jump {
-                            if let Some(idx) = self.active_doc_index() {
-                                let pos: usize = self.docs[idx]
-                                    .text
-                                    .split_inclusive('\n')
-                                    .take(line.saturating_sub(1))
-                                    .map(|s| s.chars().count())
-                                    .sum();
-                                self.selection = Some((pos, pos));
-                            }
-                        }
+                        Panel::Search => self.search_panel(ui),
+                        Panel::Git => self.git_panel(ui),
+                        Panel::Debug => self.debug_panel(ui),
+                        Panel::Extensions => self.extensions_panel(ui),
+                        Panel::Testing => self.testing_panel(ui),
                     }
-                    Panel::Search => self.search_panel(ui),
-                    Panel::Git => self.git_panel(ui),
-                    Panel::Debug => self.debug_panel(ui),
-                    Panel::Extensions => self.extensions_panel(ui),
-                }
                 });
         }
 
@@ -11013,20 +18136,40 @@ impl eframe::App for Workbench {
             } else {
                 "chat_sidebar"
             };
-            let mut chat_panel = egui::SidePanel::right(chat_panel_id).frame(
-                egui::Frame::none().fill(self.palette.sidebar),
-            );
+            let mut chat_panel = egui::SidePanel::right(chat_panel_id)
+                .frame(egui::Frame::none().fill(self.palette.sidebar));
             let screen_w = ctx.screen_rect().width().max(480.0);
-            let max_right = (screen_w * 0.50).clamp(240.0, 640.0);
+            let activity_w = if self.activity_bar_visible {
+                self.activity_metrics().width()
+            } else {
+                0.0
+            };
+            let left_panel_w = if self.sidebar {
+                150.0_f32.min((screen_w - activity_w - 180.0).max(0.0))
+            } else {
+                0.0
+            };
+            let left_reserved = activity_w + left_panel_w;
+            let min_chat_width = if screen_w < 760.0 {
+                120.0
+            } else if screen_w < 900.0 {
+                150.0
+            } else {
+                200.0
+            };
+            let min_center = 320.0_f32.min((screen_w - left_reserved).max(180.0));
+            let max_right = (screen_w - left_reserved - min_center)
+                .max(min_chat_width)
+                .min(640.0);
             chat_panel = if self.chat.maximized {
                 let wide = (screen_w * 0.48)
-                    .clamp(320.0, 760.0)
-                    .min((screen_w - 140.0).max(240.0));
+                    .clamp(min_chat_width, 760.0)
+                    .min((screen_w - left_reserved - 120.0).max(180.0));
                 chat_panel.exact_width(wide).resizable(false)
             } else {
                 chat_panel
-                    .default_width(340.0_f32.min(max_right))
-                    .width_range(240.0..=max_right)
+                    .default_width((screen_w / 4.0).min(300.0).min(max_right))
+                    .width_range(min_chat_width..=max_right.max(min_chat_width))
             };
             chat_panel.show(ctx, |ui| {
                 let cs_rect = ui.max_rect();
@@ -11034,6 +18177,14 @@ impl eframe::App for Workbench {
                     [cs_rect.left_top(), cs_rect.left_bottom()],
                     Stroke::new(1.0_f32, self.palette.border),
                 );
+                if self.modern_ui_enabled && self.modern_ui_density == ModernUiDensity::Default {
+                    paint_modern_sash_grip(
+                        ui.painter(),
+                        Pos2::new(cs_rect.left(), cs_rect.center().y),
+                        true,
+                        self.palette.muted,
+                    );
+                }
                 let events = self.chat.render(
                     ui,
                     ChatRenderCtx {
@@ -11146,8 +18297,17 @@ impl eframe::App for Workbench {
 
         self.render_bottom_panel(ctx);
 
+        let sb_w = self.modern_scrollbar_width();
+        ctx.style_mut(|s| {
+            s.spacing.scroll.bar_width = sb_w;
+        });
+        let float_margin = self.modern_floating_margin();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(self.palette.editor))
+            .frame(
+                egui::Frame::none()
+                    .fill(self.palette.editor)
+                    .inner_margin(egui::Margin::same(float_margin)),
+            )
             .show(ctx, |ui| self.editor(ui));
 
         if let Some((left, right)) = &self.comparison {
@@ -11171,11 +18331,8 @@ impl eframe::App for Workbench {
         }
 
         let overlay_open = self.overlays.mode != OverlayMode::None;
-        let overlay_fade = ctx.animate_bool_with_time(
-            egui::Id::new("overlay_modal_fade"),
-            overlay_open,
-            0.15,
-        );
+        let overlay_fade =
+            ctx.animate_bool_with_time(egui::Id::new("overlay_modal_fade"), overlay_open, 0.15);
         if overlay_fade > 0.0 {
             let screen_r = ctx.screen_rect();
             egui::Area::new(egui::Id::new("overlay_scrim_layer"))
@@ -11309,34 +18466,58 @@ impl eframe::App for Workbench {
                         self.refresh_git(ctx);
                     }
                 }
+                ScmParityAction::OpenMultiDiff { staged } => {
+                    let root = self.root.clone();
+                    let label = if staged {
+                        "Staged Changes (Multi-Diff)"
+                    } else {
+                        "Working Tree Changes (Multi-Diff)"
+                    };
+                    self.git_busy_label = format!("Loading {label}...");
+                    self.git_diff_job = Some(background(ctx, move || {
+                        let numstat_args: Vec<&str> = if staged {
+                            vec!["diff", "--cached", "--numstat"]
+                        } else {
+                            vec!["diff", "--numstat"]
+                        };
+                        let stat_raw = git_output(root.clone(), &numstat_args).unwrap_or_default();
+                        let entries: Vec<MultiDiffEntry> = stat_raw
+                            .lines()
+                            .filter_map(|line| {
+                                let mut cols = line.split('\t');
+                                let a = cols.next()?.parse::<usize>().unwrap_or(0);
+                                let r = cols.next()?.parse::<usize>().unwrap_or(0);
+                                let p = cols.next()?.to_string();
+                                Some(MultiDiffEntry {
+                                    path: p,
+                                    added_lines: a,
+                                    removed_lines: r,
+                                })
+                            })
+                            .collect();
+                        let (files_n, add_n, rem_n) = summarize_multi_diff(&entries);
+                        let patch_args: Vec<&str> = if staged {
+                            vec!["diff", "--cached", "--no-color"]
+                        } else {
+                            vec!["diff", "--no-color"]
+                        };
+                        let patch = git_output(root, &patch_args).unwrap_or_default();
+                        let header =
+                            format!("# {label}\n# {files_n} files changed (+{add_n} -{rem_n})\n\n");
+                        Ok((label.to_string(), format!("{header}{patch}")))
+                    }));
+                }
             }
         }
         for dact in self.debug_panel_state.take_parity_actions() {
-            match dact {
-                DebugParityAction::RunLaunchConfig(cfg) => {
-                    let program = cfg.program.clone();
-                    let args_vec: Vec<&str> = cfg.args.iter().map(|s| s.as_str()).collect();
-                    self.run_shell_preset(ctx, &cfg.name, &program, &args_vec);
-                }
-                DebugParityAction::Continue => self.status = "Debug: Continue".into(),
-                DebugParityAction::Pause => self.status = "Debug: Paused".into(),
-                DebugParityAction::StepOver => self.status = "Debug: Step Over".into(),
-                DebugParityAction::StepInto => self.status = "Debug: Step Into".into(),
-                DebugParityAction::StepOut => self.status = "Debug: Step Out".into(),
-                DebugParityAction::Restart => {
-                    self.run_shell_preset(ctx, "Restart Run", "cargo", &["run"]);
-                }
-                DebugParityAction::Stop => {
-                    self.task_cancel.store(true, Ordering::Relaxed);
-                    self.status = "Debug: Stopped".into();
-                }
-            }
+            self.debug_action(dact);
         }
-
         if self.branch_switcher_open {
             let mut open = self.branch_switcher_open;
             let mut switch_to: Option<String> = None;
             let mut create_branch: Option<String> = None;
+            let mut merge_branch: Option<String> = None;
+            let mut delete_branch: Option<String> = None;
             egui::Window::new("Git Branch Switcher")
                 .open(&mut open)
                 .collapsible(false)
@@ -11365,19 +18546,33 @@ impl eframe::App for Workbench {
                             } else {
                                 format!("  {br}")
                             };
-                            if ui
-                                .selectable_label(
-                                    active,
-                                    RichText::new(lbl).size(12.0).color(if active {
-                                        self.palette.accent_bright
-                                    } else {
-                                        self.palette.text
-                                    }),
-                                )
-                                .clicked()
-                                && !active
-                            {
+                            let resp = ui.selectable_label(
+                                active,
+                                RichText::new(lbl).size(12.0).color(if active {
+                                    self.palette.accent_bright
+                                } else {
+                                    self.palette.text
+                                }),
+                            );
+                            if resp.clicked() && !active {
                                 switch_to = Some(br.clone());
+                            }
+                            if !active {
+                                resp.context_menu(|ui| {
+                                    ui.set_min_width(180.0);
+                                    if ui.button("Switch to Branch").clicked() {
+                                        switch_to = Some(br.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Merge into Current Branch").clicked() {
+                                        merge_branch = Some(br.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Delete Branch").clicked() {
+                                        delete_branch = Some(br.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                         }
                     });
@@ -11396,6 +18591,19 @@ impl eframe::App for Workbench {
                 self.git_busy_label = format!("Creating branch {br}...");
                 self.git_action_job = Some(background(ctx, move || {
                     git_output(root, &["checkout", "-b", &br])
+                }));
+            } else if let Some(br) = merge_branch {
+                self.branch_switcher_open = false;
+                let root = self.root.clone();
+                self.git_busy_label = format!("Merging {br} into {}...", self.git_branch);
+                self.git_action_job = Some(background(ctx, move || {
+                    git_output(root, &["merge", "--no-edit", &br])
+                }));
+            } else if let Some(br) = delete_branch {
+                let root = self.root.clone();
+                self.git_busy_label = format!("Deleting branch {br}...");
+                self.git_action_job = Some(background(ctx, move || {
+                    git_output(root, &["branch", "-d", &br])
                 }));
             }
         }
@@ -11427,9 +18635,11 @@ impl eframe::App for Workbench {
                                     }),
                             );
                             ui.label(
-                                RichText::new("Pure Rust Native IDE + Embedded 148-Provider AI Router")
-                                    .size(11.5)
-                                    .color(self.palette.muted),
+                                RichText::new(
+                                    "Pure Rust Native IDE + Embedded 148-Provider AI Router",
+                                )
+                                .size(11.5)
+                                .color(self.palette.muted),
                             );
                             ui.label(
                                 RichText::new("Copyright (c) Dardcor Corporation. MIT License.")
@@ -11469,6 +18679,444 @@ impl eframe::App for Workbench {
             self.license_dialog_open = open;
         }
 
+        if self.process_explorer_open {
+            let mut open = self.process_explorer_open;
+            let entries = collect_process_entries(self.router_port, self.total_terminal_count());
+            egui::Window::new("Process Explorer")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(460.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Grid::new("process_explorer_grid")
+                        .num_columns(4)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("PID")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(self.palette.muted),
+                            );
+                            ui.label(
+                                RichText::new("Process")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(self.palette.muted),
+                            );
+                            ui.label(
+                                RichText::new("CPU %")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(self.palette.muted),
+                            );
+                            ui.label(
+                                RichText::new("Memory")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(self.palette.muted),
+                            );
+                            ui.end_row();
+                            for entry in entries {
+                                ui.label(
+                                    RichText::new(entry.pid.to_string())
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(self.palette.text),
+                                );
+                                ui.label(
+                                    RichText::new(entry.name)
+                                        .size(11.5)
+                                        .color(self.palette.text),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{}%", entry.cpu_percent))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(self.palette.muted),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{} MB", entry.memory_mb))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(self.palette.muted),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+            self.process_explorer_open = open;
+        }
+
+        if self.call_hierarchy_open {
+            let mut open = self.call_hierarchy_open;
+            let mut jump_target: Option<(PathBuf, usize)> = None;
+            let sym_title = if self.call_hierarchy_symbol.is_empty() {
+                "Call Hierarchy".to_string()
+            } else {
+                format!("Call Hierarchy: {}", self.call_hierarchy_symbol)
+            };
+            egui::Window::new(sym_title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(460.0)
+                .default_height(260.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    if self.call_hierarchy_results.is_empty() {
+                        ui.label(
+                            RichText::new("No callers found in open documents.")
+                                .size(12.0)
+                                .color(self.palette.muted),
+                        );
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("call_hierarchy_scroll")
+                            .show(ui, |ui| {
+                                for (rel, line) in &self.call_hierarchy_results {
+                                    if ui
+                                        .selectable_label(
+                                            false,
+                                            RichText::new(format!("{rel}:{line}"))
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(self.palette.accent_bright),
+                                        )
+                                        .clicked()
+                                    {
+                                        jump_target = Some((self.root.join(rel), *line));
+                                    }
+                                }
+                            });
+                    }
+                });
+            self.call_hierarchy_open = open;
+            if let Some((path, line)) = jump_target {
+                if path.is_file() {
+                    self.jump_to_location(&path, line, 1);
+                }
+            }
+        }
+
+        if self.type_hierarchy_open {
+            let mut open = self.type_hierarchy_open;
+            let mut jump_target: Option<(PathBuf, usize)> = None;
+            let sym_title = if self.type_hierarchy_symbol.is_empty() {
+                "Type Hierarchy".to_string()
+            } else {
+                format!("Type Hierarchy: {}", self.type_hierarchy_symbol)
+            };
+            egui::Window::new(sym_title)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(480.0)
+                .default_height(280.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    if self.type_hierarchy_supertypes.is_empty()
+                        && self.type_hierarchy_subtypes.is_empty()
+                    {
+                        ui.label(
+                            RichText::new(
+                                "No supertypes or implementations found in open documents.",
+                            )
+                            .size(12.0)
+                            .color(self.palette.muted),
+                        );
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("type_hierarchy_scroll")
+                            .show(ui, |ui| {
+                                if !self.type_hierarchy_supertypes.is_empty() {
+                                    ui.label(
+                                        RichText::new("SUPERTYPES / TRAITS")
+                                            .size(10.5)
+                                            .color(self.palette.accent_bright)
+                                            .strong(),
+                                    );
+                                    for (rel, line, desc) in &self.type_hierarchy_supertypes {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                RichText::new(format!("{rel}:{line}  {desc}"))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(self.palette.text),
+                                            )
+                                            .clicked()
+                                        {
+                                            jump_target = Some((self.root.join(rel), *line));
+                                        }
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                                if !self.type_hierarchy_subtypes.is_empty() {
+                                    ui.label(
+                                        RichText::new("IMPLEMENTATIONS / SUBTYPES")
+                                            .size(10.5)
+                                            .color(self.palette.accent_bright)
+                                            .strong(),
+                                    );
+                                    for (rel, line, desc) in &self.type_hierarchy_subtypes {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                RichText::new(format!("{rel}:{line}  {desc}"))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(self.palette.accent_bright),
+                                            )
+                                            .clicked()
+                                        {
+                                            jump_target = Some((self.root.join(rel), *line));
+                                        }
+                                    }
+                                }
+                            });
+                    }
+                });
+            self.type_hierarchy_open = open;
+            if let Some((path, line)) = jump_target {
+                if path.is_file() {
+                    self.jump_to_location(&path, line, 1);
+                }
+            }
+        }
+
+        if self.startup_perf_open {
+            let mut open = self.startup_perf_open;
+            let measured = measure_perf_marks(&self.perf_marks);
+            let total_ms: u64 = measured.last().map_or(0, |(_, ms)| *ms);
+            egui::Window::new("Startup Performance")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(360.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!("Workbench cold open: {total_ms} ms"))
+                            .size(12.5)
+                            .color(self.palette.accent_bright)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    for (name, ms) in measured {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(name)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(self.palette.text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{ms} ms"))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(self.palette.muted),
+                                    );
+                                },
+                            );
+                        });
+                    }
+                });
+            self.startup_perf_open = open;
+        }
+
+        if self.issue_reporter_open {
+            let mut open = self.issue_reporter_open;
+            let payload = IssueReportPayload {
+                title: self.issue_title_buf.clone(),
+                os_name: std::env::consts::OS.to_string(),
+                app_version: "1.0.1".to_string(),
+                steps: self.issue_steps_buf.clone(),
+            };
+            let preview_md = format_issue_report_markdown(&payload);
+            egui::Window::new("Report Issue")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(480.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("Title").size(11.0).color(self.palette.muted));
+                    ui.add(
+                        TextEdit::singleline(&mut self.issue_title_buf)
+                            .hint_text("Concise issue summary...")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Steps to Reproduce")
+                            .size(11.0)
+                            .color(self.palette.muted),
+                    );
+                    ui.add(
+                        TextEdit::multiline(&mut self.issue_steps_buf)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy Markdown").clicked() {
+                            ctx.copy_text(preview_md.clone());
+                            self.push_notification(
+                                NotificationLevel::Info,
+                                "Copied issue report Markdown",
+                            );
+                        }
+                        if ui.button("Open GitHub Issues").clicked() {
+                            let _ = open_external_url(
+                                "https://github.com/Dardcor/Dardcor-Code/issues/new",
+                            );
+                        }
+                    });
+                });
+            self.issue_reporter_open = open;
+        }
+
+        if self.tasks_picker_open {
+            let mut open = self.tasks_picker_open;
+            let mut run_cmd: Option<(String, String)> = None;
+            let tasks_json = fs::read_to_string(self.root.join(".vscode").join("tasks.json"))
+                .unwrap_or_default();
+            let parsed_tasks = parse_tasks_json(&tasks_json);
+            egui::Window::new("Run Workspace Task")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(420.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    if parsed_tasks.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "No .vscode/tasks.json tasks found. Workspace Cargo presets:",
+                            )
+                            .size(11.5)
+                            .color(self.palette.muted),
+                        );
+                        for (lbl, cmd) in [
+                            ("Cargo Check Workspace", "cargo check --workspace"),
+                            ("Cargo Test Workspace", "cargo test --workspace"),
+                            (
+                                "Cargo Clippy (-D warnings)",
+                                "cargo clippy --workspace --all-targets -- -D warnings",
+                            ),
+                        ] {
+                            if ui.button(format!("{lbl}   ({cmd})")).clicked() {
+                                run_cmd = Some((lbl.to_string(), cmd.to_string()));
+                            }
+                        }
+                    } else {
+                        for task in &parsed_tasks {
+                            let tag = task.group.as_deref().unwrap_or("task");
+                            if ui
+                                .button(format!("[{tag}] {}   ({})", task.label, task.command))
+                                .clicked()
+                            {
+                                run_cmd = Some((task.label.clone(), task.command.clone()));
+                            }
+                        }
+                    }
+                });
+            if let Some((title, cmd_line)) = run_cmd {
+                open = false;
+                let mut parts = cmd_line.split_whitespace();
+                if let Some(prog) = parts.next() {
+                    let args: Vec<&str> = parts.collect();
+                    self.run_shell_preset(ctx, &title, prog, &args);
+                }
+            }
+            self.tasks_picker_open = open;
+        }
+
+        if self.snippet_picker_open {
+            let mut open = self.snippet_picker_open;
+            let mut insert_text: Option<String> = None;
+            let lang_id = self
+                .active_doc_index()
+                .and_then(|i| dardcor_extensions::language(&self.docs[i].path).map(|l| l.id))
+                .unwrap_or("rust");
+            let mut items = load_workspace_snippets(&self.root);
+            for prefix in [
+                "fn", "impl", "struct", "test", "match", "clg", "afn", "iface", "def", "cls",
+                "ifmain", "!",
+            ] {
+                if let Some(body) = expand_builtin_snippet(lang_id, prefix) {
+                    items.push(UserSnippet {
+                        name: format!("Built-in ({lang_id})"),
+                        prefix: prefix.to_string(),
+                        body: body.to_string(),
+                        description: format!("Insert `{prefix}` snippet"),
+                    });
+                }
+            }
+            let q = self.snippet_query.trim().to_ascii_lowercase();
+            egui::Window::new("Insert Snippet")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(420.0)
+                .default_height(260.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.snippet_query)
+                            .hint_text("Filter snippets by prefix or name...")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                    ScrollArea::vertical()
+                        .id_salt("snippet_picker_scroll")
+                        .show(ui, |ui| {
+                            for snip in &items {
+                                if !q.is_empty()
+                                    && !snip.prefix.to_ascii_lowercase().contains(&q)
+                                    && !snip.name.to_ascii_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                let lbl = if snip.description.is_empty() {
+                                    format!("{}  -  {}", snip.prefix, snip.name)
+                                } else {
+                                    format!("{}  -  {}", snip.prefix, snip.description)
+                                };
+                                if ui.button(lbl).clicked() {
+                                    insert_text = Some(expand_snippet_placeholders(&snip.body));
+                                }
+                            }
+                        });
+                });
+            self.snippet_picker_open = open;
+            if let Some(body) = insert_text {
+                self.snippet_picker_open = false;
+                if let Some(idx) = self.active_doc_index() {
+                    let max_chars = self.docs[idx].text.chars().count();
+                    let pos = self.cursor.min(max_chars);
+                    let byte_pos = self.docs[idx]
+                        .text
+                        .char_indices()
+                        .nth(pos)
+                        .map_or(self.docs[idx].text.len(), |(b, _)| b);
+                    let mut next = self.docs[idx].text.clone();
+                    next.insert_str(byte_pos, &body);
+                    self.docs[idx].set_text_with_undo(next);
+                    let new_pos = pos + body.chars().count();
+                    self.cursor = new_pos;
+                    self.selection = Some((new_pos, new_pos));
+                    self.docs[idx].dirty = true;
+                    self.status = "Inserted snippet".into();
+                }
+            }
+        }
+
         if let Some(target) = self.term_rename_target {
             let mut open = true;
             let mut commit = false;
@@ -11484,10 +19132,8 @@ impl eframe::App for Workbench {
                             .size(11.5)
                             .color(self.palette.muted),
                     );
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.term_rename_buf)
-                            .desired_width(276.0),
-                    );
+                    let resp = ui
+                        .add(TextEdit::singleline(&mut self.term_rename_buf).desired_width(276.0));
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         commit = true;
                     }
@@ -11667,6 +19313,7 @@ impl Workbench {
         };
         match server.poll() {
             Ok(events) => {
+                let rename_edits = server.take_workspace_edits();
                 for event in events {
                     match event {
                         Reply::Status(message) => {
@@ -11732,8 +19379,14 @@ impl Workbench {
                         }
                     }
                 }
+                if !rename_edits.is_empty() {
+                    if let Err(error) = self.apply_rename(rename_edits) {
+                        self.push_notification(NotificationLevel::Warning, error);
+                    }
+                }
             }
             Err(e) => {
+                self.pending_rename = None;
                 self.language_server = None;
                 self.push_notification(
                     NotificationLevel::Warning,
@@ -11755,14 +19408,30 @@ fn handle_window_edges(ctx: &egui::Context) {
     let top = pos.y - screen.top() < edge;
     let bottom = screen.bottom() - pos.y < edge;
     let dir = match (left, right, top, bottom) {
-        (true, false, true, false) => Some((ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe)),
-        (false, true, true, false) => Some((ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw)),
-        (true, false, false, true) => Some((ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw)),
-        (false, true, false, true) => Some((ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe)),
-        (true, false, false, false) => Some((ResizeDirection::West, egui::CursorIcon::ResizeHorizontal)),
-        (false, true, false, false) => Some((ResizeDirection::East, egui::CursorIcon::ResizeHorizontal)),
-        (false, false, true, false) => Some((ResizeDirection::North, egui::CursorIcon::ResizeVertical)),
-        (false, false, false, true) => Some((ResizeDirection::South, egui::CursorIcon::ResizeVertical)),
+        (true, false, true, false) => {
+            Some((ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe))
+        }
+        (false, true, true, false) => {
+            Some((ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw))
+        }
+        (true, false, false, true) => {
+            Some((ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw))
+        }
+        (false, true, false, true) => {
+            Some((ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe))
+        }
+        (true, false, false, false) => {
+            Some((ResizeDirection::West, egui::CursorIcon::ResizeHorizontal))
+        }
+        (false, true, false, false) => {
+            Some((ResizeDirection::East, egui::CursorIcon::ResizeHorizontal))
+        }
+        (false, false, true, false) => {
+            Some((ResizeDirection::North, egui::CursorIcon::ResizeVertical))
+        }
+        (false, false, false, true) => {
+            Some((ResizeDirection::South, egui::CursorIcon::ResizeVertical))
+        }
         _ => None,
     };
     if let Some((d, cursor)) = dir {
@@ -11770,6 +19439,555 @@ fn handle_window_edges(ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.primary_pressed()) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
         }
+    }
+}
+
+struct ImagePreviewTab {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    byte_size: u64,
+    color_image: Option<egui::ColorImage>,
+    texture: Option<egui::TextureHandle>,
+    zoom: f32,
+}
+
+impl ImagePreviewTab {
+    fn open(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        let byte_size = bytes.len() as u64;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Image exceeds 32 MB preview limit",
+            ));
+        }
+        let pic = image::load_from_memory(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let width = pic.width();
+        let height = pic.height();
+        let clamped = if width > 4096 || height > 4096 {
+            pic.thumbnail(4096, 4096)
+        } else {
+            pic
+        };
+        let rgba = clamped.to_rgba8();
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        );
+        Ok(Self {
+            path: path.to_path_buf(),
+            width,
+            height,
+            byte_size,
+            color_image: Some(color_image),
+            texture: None,
+            zoom: 0.0,
+        })
+    }
+}
+
+pub(crate) fn is_supported_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico"
+            )
+        })
+}
+
+impl Workbench {
+    fn render_image_preview_tab(&mut self, ui: &mut egui::Ui, ii: usize) {
+        let palette = self.palette;
+        let current_path = self.image_tabs[ii].path.clone();
+        let siblings = sibling_image_files(&current_path);
+        let cur_pos = siblings.iter().position(|p| *p == current_path);
+        let mut switch_to: Option<PathBuf> = None;
+
+        let tab = &mut self.image_tabs[ii];
+        if tab.texture.is_none() {
+            if let Some(img) = tab.color_image.take() {
+                tab.texture = Some(ui.ctx().load_texture(
+                    format!("img_preview_{}", tab.path.display()),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        let name = tab
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let size_kb = tab.byte_size as f64 / 1024.0;
+        let zoom_label = if tab.zoom <= 0.0 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (tab.zoom * 100.0).round() as u32)
+        };
+        egui::Frame::none()
+            .fill(palette.sidebar)
+            .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&name).size(12.0).color(palette.text).strong());
+                    ui.label(
+                        RichText::new(format!(
+                            "{}x{} · {:.1} KB · {}",
+                            tab.width, tab.height, size_kb, zoom_label
+                        ))
+                        .size(11.0)
+                        .color(palette.muted),
+                    );
+                    if siblings.len() > 1 {
+                        if let Some(idx) = cur_pos {
+                            ui.add_space(6.0);
+                            if ui.small_button("< Prev").clicked() {
+                                let prev = if idx == 0 {
+                                    siblings.len() - 1
+                                } else {
+                                    idx - 1
+                                };
+                                switch_to = Some(siblings[prev].clone());
+                            }
+                            ui.label(
+                                RichText::new(format!("{} / {}", idx + 1, siblings.len()))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                            if ui.small_button("Next >").clicked() {
+                                let next = (idx + 1) % siblings.len();
+                                switch_to = Some(siblings[next].clone());
+                            }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("+").clicked() {
+                            let base = if tab.zoom <= 0.0 { 1.0 } else { tab.zoom };
+                            tab.zoom = (base * 1.25).min(8.0);
+                        }
+                        if ui
+                            .small_button(if tab.zoom <= 0.0 { "Fit" } else { "100%" })
+                            .clicked()
+                        {
+                            tab.zoom = if tab.zoom <= 0.0 { 1.0 } else { 0.0 };
+                        }
+                        if ui.small_button("-").clicked() {
+                            let base = if tab.zoom <= 0.0 { 1.0 } else { tab.zoom };
+                            tab.zoom = (base / 1.25).max(0.1);
+                        }
+                    });
+                });
+            });
+        ui.separator();
+        let avail = ui.available_size();
+        egui::ScrollArea::both()
+            .id_salt(("img_preview_scroll", ii))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(tex) = &tab.texture {
+                    let nat = Vec2::new(tab.width.max(1) as f32, tab.height.max(1) as f32);
+                    let display_size = if tab.zoom <= 0.0 {
+                        let pad = 32.0;
+                        let max_w = (avail.x - pad).max(48.0);
+                        let max_h = (avail.y - pad).max(48.0);
+                        let scale = (max_w / nat.x).min(max_h / nat.y).min(1.0);
+                        nat * scale
+                    } else {
+                        nat * tab.zoom
+                    };
+                    let top_pad = ((avail.y - display_size.y) * 0.5).max(16.0);
+                    ui.add_space(top_pad);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(display_size));
+                    });
+                }
+            });
+        if let Some(target_path) = switch_to {
+            let _ = self.open_file(&target_path);
+        }
+    }
+}
+
+fn sibling_image_files(path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && is_supported_image_path(p))
+        .map(|p| canonical_clean(&p).unwrap_or(p))
+        .collect();
+    files.sort();
+    files
+}
+
+struct BinaryFileTab {
+    path: PathBuf,
+    byte_size: u64,
+    hex_preview: String,
+}
+
+impl BinaryFileTab {
+    fn open(path: &Path) -> io::Result<Self> {
+        use std::io::Read;
+        let mut f = fs::File::open(path)?;
+        let byte_size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut buf = vec![0u8; 512];
+        let n = f.read(&mut buf)?;
+        buf.truncate(n);
+        Ok(Self {
+            path: path.to_path_buf(),
+            byte_size,
+            hex_preview: format_hex_dump(&buf),
+        })
+    }
+}
+
+pub(crate) fn format_hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row, chunk) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+        let ascii: String = chunk
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        out.push_str(&format!(
+            "{:08X}  {:<47}  |{ascii}|\n",
+            row * 16,
+            hex.join(" ")
+        ));
+    }
+    out
+}
+
+pub(crate) fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
+}
+
+pub(crate) fn is_ipynb_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeConflictChoice {
+    Current,
+    Incoming,
+    Both,
+}
+
+pub(crate) fn resolve_merge_conflict(
+    content: &str,
+    conflict_idx: usize,
+    choice: MergeConflictChoice,
+) -> Option<String> {
+    let conflicts = parse_merge_conflicts(content);
+    let target = conflicts.get(conflict_idx)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let start0 = target.start_line.saturating_sub(1);
+    let end0 = target.end_line.min(lines.len());
+    for line in &lines[..start0] {
+        out.push((*line).to_string());
+    }
+    match choice {
+        MergeConflictChoice::Current => {
+            if !target.ours.is_empty() {
+                out.push(target.ours.clone());
+            }
+        }
+        MergeConflictChoice::Incoming => {
+            if !target.theirs.is_empty() {
+                out.push(target.theirs.clone());
+            }
+        }
+        MergeConflictChoice::Both => {
+            if !target.ours.is_empty() {
+                out.push(target.ours.clone());
+            }
+            if !target.theirs.is_empty() {
+                out.push(target.theirs.clone());
+            }
+        }
+    }
+    for line in &lines[end0..] {
+        out.push((*line).to_string());
+    }
+    let mut joined = out.join("\n");
+    if content.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    Some(joined)
+}
+
+pub(crate) fn apply_quick_fix_to_text(
+    text: &str,
+    line_1based: usize,
+    action_title: &str,
+) -> Option<String> {
+    if line_1based == 0 {
+        return None;
+    }
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+    let idx = line_1based - 1;
+    if idx >= lines.len() {
+        return None;
+    }
+    match action_title {
+        "Remove unused import" => {
+            lines.remove(idx);
+        }
+        "Insert missing semicolon" => {
+            if !lines[idx].trim_end().ends_with(';') {
+                lines[idx] = format!("{};", lines[idx].trim_end());
+            }
+        }
+        "Replace unwrap() with ?" => {
+            lines[idx] = lines[idx].replace(".unwrap()", "?");
+        }
+        _ => return None,
+    }
+    let mut joined = lines.join("\n");
+    if text.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    Some(joined)
+}
+
+impl Workbench {
+    fn render_binary_preview_tab(&mut self, ui: &mut egui::Ui, bi: usize) {
+        let palette = self.palette;
+        let tab = &self.binary_tabs[bi];
+        let name = tab
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let size_kb = tab.byte_size as f64 / 1024.0;
+        egui::Frame::none()
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{name} ({} bytes · {:.1} KB)", tab.byte_size, size_kb))
+                        .size(13.0)
+                        .color(palette.text)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.")
+                        .size(12.0)
+                        .color(palette.muted),
+                );
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                egui::ScrollArea::both()
+                    .id_salt(("bin_preview_scroll", bi))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&tab.hex_preview)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(palette.text),
+                            )
+                            .selectable(true),
+                        );
+                    });
+            });
+    }
+
+    fn render_markdown_preview(&self, ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
+        let blocks = parse_markdown_blocks(text);
+        egui::ScrollArea::vertical()
+            .id_salt("md_preview_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(18.0, 12.0))
+                    .show(ui, |ui| {
+                        for block in blocks {
+                            match block {
+                                MarkdownBlock::Heading(lvl, heading) => {
+                                    let sz = match lvl {
+                                        1 => 20.0,
+                                        2 => 16.5,
+                                        3 => 14.5,
+                                        _ => 13.0,
+                                    };
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(heading)
+                                            .size(sz)
+                                            .color(self.palette.text)
+                                            .strong(),
+                                    );
+                                    if lvl <= 2 {
+                                        ui.separator();
+                                    }
+                                }
+                                MarkdownBlock::Paragraph(p) => {
+                                    ui.label(RichText::new(p).size(12.5).color(self.palette.text));
+                                    ui.add_space(4.0);
+                                }
+                                MarkdownBlock::CodeFence(lang, code) => {
+                                    egui::Frame::none()
+                                        .fill(self.palette.elevated)
+                                        .stroke(Stroke::new(1.0_f32, self.palette.border))
+                                        .rounding(Rounding::same(6.0))
+                                        .inner_margin(egui::Margin::same(10.0))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let lbl = if lang.is_empty() {
+                                                    "code"
+                                                } else {
+                                                    lang.as_str()
+                                                };
+                                                ui.label(
+                                                    RichText::new(lbl)
+                                                        .size(10.5)
+                                                        .color(self.palette.accent_bright),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.small_button("Copy").clicked() {
+                                                            ctx.copy_text(code.clone());
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&code)
+                                                        .monospace()
+                                                        .size(12.0)
+                                                        .color(self.palette.text),
+                                                )
+                                                .selectable(true),
+                                            );
+                                        });
+                                    ui.add_space(6.0);
+                                }
+                                MarkdownBlock::Table(rows) => {
+                                    egui::Frame::none()
+                                        .fill(self.palette.elevated)
+                                        .stroke(Stroke::new(1.0_f32, self.palette.border))
+                                        .rounding(Rounding::same(4.0))
+                                        .inner_margin(egui::Margin::same(8.0))
+                                        .show(ui, |ui| {
+                                            egui::Grid::new(ui.next_auto_id())
+                                                .striped(true)
+                                                .spacing([14.0, 4.0])
+                                                .show(ui, |ui| {
+                                                    for (ri, row) in rows.iter().enumerate() {
+                                                        for cell in row {
+                                                            let rt = RichText::new(cell).size(11.5);
+                                                            ui.label(if ri == 0 {
+                                                                rt.strong().color(self.palette.text)
+                                                            } else {
+                                                                rt.color(self.palette.muted)
+                                                            });
+                                                        }
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                        });
+                                    ui.add_space(6.0);
+                                }
+                            }
+                        }
+                    });
+            });
+    }
+
+    fn render_ipynb_preview(&self, ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
+        let cells = parse_ipynb_cells(text);
+        egui::ScrollArea::vertical()
+            .id_salt("ipynb_preview_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0))
+                    .show(ui, |ui| {
+                        if cells.is_empty() {
+                            ui.label(
+                                RichText::new("No notebook cells found.")
+                                    .size(12.0)
+                                    .color(self.palette.muted),
+                            );
+                            return;
+                        }
+                        for (ci, cell) in cells.iter().enumerate() {
+                            let badge = if cell.cell_type == "markdown" {
+                                format!("Markdown #{ci}")
+                            } else {
+                                let ec = cell
+                                    .execution_count
+                                    .map_or_else(|| " ".into(), |n| n.to_string());
+                                format!("In [{ec}]:")
+                            };
+                            egui::Frame::none()
+                                .fill(self.palette.elevated)
+                                .stroke(Stroke::new(1.0_f32, self.palette.border))
+                                .rounding(Rounding::same(6.0))
+                                .inner_margin(egui::Margin::same(10.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(badge)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(self.palette.accent_bright)
+                                                .strong(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("Copy Cell").clicked() {
+                                                    ctx.copy_text(cell.source.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&cell.source)
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(self.palette.text),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                        }
+                    });
+            });
     }
 }
 
@@ -11991,12 +20209,9 @@ fn compute_visible_menu_count(
     count
 }
 
+#[cfg(test)]
 fn activity_bar_width(compact: bool) -> f32 {
-    if compact {
-        36.0
-    } else {
-        48.0
-    }
+    crate::icons::ActivityMetrics::new(false, compact).width()
 }
 
 struct StatusBarRightVisibility {
@@ -12062,9 +20277,71 @@ impl Workbench {
         if let Some(ref ov) = self.language_override {
             return ov.clone();
         }
-        dardcor_extensions::language(path)
-            .map_or("Plain Text", |l| l.name)
-            .to_string()
+        if let Some(lang) = dardcor_extensions::language(path) {
+            return lang.name.to_string();
+        }
+        if let Some(doc) = self.docs.iter().find(|d| d.path == path) {
+            let detected = match detect_language_from_content(&doc.text) {
+                "python" => "Python",
+                "shellscript" => "Shell Script",
+                "javascript" => "JavaScript",
+                "html" => "HTML",
+                "php" => "PHP",
+                "rust" => "Rust",
+                "json" => "JSON",
+                _ => "Plain Text",
+            };
+            return detected.to_string();
+        }
+        "Plain Text".to_string()
+    }
+
+    fn vim_status_badge(&self) -> &'static str {
+        match self.vim_mode {
+            VimMode::Normal => "-- NORMAL --",
+            VimMode::Insert => "-- INSERT --",
+            VimMode::Visual => "-- VISUAL --",
+            VimMode::Command => ":",
+        }
+    }
+
+    fn format_view_header(&self, raw: &str) -> String {
+        if !self.modern_ui_enabled || self.modern_ui_uppercase_headers {
+            return raw.to_ascii_uppercase();
+        }
+        let mut out = String::new();
+        for (i, w) in raw.split_whitespace().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            let low = w.to_ascii_lowercase();
+            if i > 0 && matches!(low.as_str(), "and" | "or" | "of" | "in" | "for" | "to") {
+                out.push_str(&low);
+            } else {
+                let mut chars = low.chars();
+                if let Some(first) = chars.next() {
+                    out.extend(first.to_uppercase());
+                    out.push_str(chars.as_str());
+                }
+            }
+        }
+        out
+    }
+
+    fn modern_floating_margin(&self) -> f32 {
+        if self.modern_ui_enabled && self.modern_ui_density == ModernUiDensity::Default {
+            4.0
+        } else {
+            0.0
+        }
+    }
+
+    fn modern_scrollbar_width(&self) -> f32 {
+        if self.modern_ui_enabled {
+            8.0
+        } else {
+            10.0
+        }
     }
 
     fn reopen_closed_editor(&mut self) {
@@ -12086,24 +20363,14 @@ impl Workbench {
                 self.persist_settings();
             }
             OverlayParityCommand::ZoomReset => {
-                self.editor_settings.font_size = 13.0;
+                self.editor_settings.font_size = EditorSettings::default().font_size;
                 self.persist_settings();
             }
             OverlayParityCommand::ToggleStickyScroll => {
                 self.sticky_scroll_enabled = !self.sticky_scroll_enabled;
             }
-            OverlayParityCommand::AddNextOccurrence => {
-                if let Some(idx) = self.active_doc_index() {
-                    let c = self.cursor;
-                    self.docs[idx].add_cursor_next_occurrence(c, c);
-                }
-            }
-            OverlayParityCommand::SelectAllOccurrences => {
-                if let Some(idx) = self.active_doc_index() {
-                    let c = self.cursor;
-                    self.docs[idx].select_all_occurrences(c, c);
-                }
-            }
+            OverlayParityCommand::AddNextOccurrence => self.select_occurrences(false),
+            OverlayParityCommand::SelectAllOccurrences => self.select_occurrences(true),
             OverlayParityCommand::FoldAll => {
                 if let Some(idx) = self.active_doc_index() {
                     self.docs[idx].fold_all();
@@ -12116,19 +20383,27 @@ impl Workbench {
             }
             OverlayParityCommand::GitStageAll => {
                 let root = self.root.clone();
-                self.git_action_job = Some(background(ctx, move || git_output(root, &["add", "-A"])));
+                self.git_action_job =
+                    Some(background(ctx, move || git_output(root, &["add", "-A"])));
             }
             OverlayParityCommand::GitStash => {
                 let root = self.root.clone();
-                self.git_action_job = Some(background(ctx, move || git_output(root, &["stash", "push"])));
+                self.git_action_job = Some(background(ctx, move || {
+                    git_output(root, &["stash", "push"])
+                }));
             }
             OverlayParityCommand::GitCreateBranch => {
                 self.branch_switcher_open = true;
             }
-            OverlayParityCommand::DebugContinue => self.status = "Debug: Continue".into(),
-            OverlayParityCommand::DebugStepOver => self.status = "Debug: Step Over".into(),
-            OverlayParityCommand::DebugStepInto => self.status = "Debug: Step Into".into(),
-            OverlayParityCommand::DebugStepOut => self.status = "Debug: Step Out".into(),
+            OverlayParityCommand::DebugStart => self.debug_action(DebugParityAction::Start),
+            OverlayParityCommand::DebugRun => self.debug_action(DebugParityAction::Run),
+            OverlayParityCommand::DebugStop => self.debug_action(DebugParityAction::Stop),
+            OverlayParityCommand::DebugRestart => self.debug_action(DebugParityAction::Restart),
+            OverlayParityCommand::DebugPause => self.debug_action(DebugParityAction::Pause),
+            OverlayParityCommand::DebugContinue => self.debug_action(DebugParityAction::Continue),
+            OverlayParityCommand::DebugStepOver => self.debug_action(DebugParityAction::StepOver),
+            OverlayParityCommand::DebugStepInto => self.debug_action(DebugParityAction::StepInto),
+            OverlayParityCommand::DebugStepOut => self.debug_action(DebugParityAction::StepOut),
             OverlayParityCommand::ReopenClosedEditor => self.reopen_closed_editor(),
             OverlayParityCommand::OpenView(view) => match view.to_ascii_lowercase().as_str() {
                 "explorer" => {
@@ -12138,6 +20413,7 @@ impl Workbench {
                 "search" => {
                     self.sidebar = true;
                     self.panel = Panel::Search;
+                    self.search_panel_state.focus_requested = true;
                 }
                 "scm" | "git" => {
                     self.sidebar = true;
@@ -12150,6 +20426,10 @@ impl Workbench {
                 "extensions" => {
                     self.sidebar = true;
                     self.panel = Panel::Extensions;
+                }
+                "testing" => {
+                    self.sidebar = true;
+                    self.panel = Panel::Testing;
                 }
                 "chat" => {
                     self.chat_visible = true;
@@ -12170,8 +20450,261 @@ impl Workbench {
                     self.show_bottom = true;
                     self.bottom_tab = BottomTab::Ports;
                 }
+                "comments" => {
+                    self.show_bottom = true;
+                    self.bottom_tab = BottomTab::Comments;
+                }
                 _ => {}
             },
+            OverlayParityCommand::ViewComments => {
+                self.show_bottom = true;
+                self.bottom_tab = BottomTab::Comments;
+            }
+            OverlayParityCommand::OpenProcessExplorer => {
+                self.process_explorer_open = true;
+            }
+            OverlayParityCommand::ShowCallHierarchy => {
+                let sym = match self.active_tab {
+                    Some(CenterTab::Doc(idx)) => self
+                        .docs
+                        .get(idx)
+                        .and_then(|d| word_at_char_offset(&d.text, self.cursor)),
+                    _ => None,
+                };
+                if let Some(sym) = sym {
+                    self.open_call_hierarchy_for_symbol(&sym);
+                } else {
+                    self.call_hierarchy_open = true;
+                }
+            }
+            OverlayParityCommand::ReportIssue => {
+                self.issue_reporter_open = true;
+            }
+            OverlayParityCommand::StoreEditSession => {
+                let json = self.export_edit_session_json();
+                let dir = self.root.join(".dardcor");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("edit-session.json"), &json);
+                ctx.copy_text(json);
+                self.push_notification(
+                    NotificationLevel::Info,
+                    "Stored working edit session (.dardcor/edit-session.json)",
+                );
+            }
+            OverlayParityCommand::ResumeEditSession => {
+                let path = self.root.join(".dardcor").join("edit-session.json");
+                let count = std::fs::read_to_string(&path)
+                    .ok()
+                    .map(|raw| self.import_edit_session_json(&raw))
+                    .unwrap_or(0);
+                self.push_notification(
+                    if count > 0 {
+                        NotificationLevel::Info
+                    } else {
+                        NotificationLevel::Warning
+                    },
+                    if count > 0 {
+                        format!("Resumed {count} files from edit session")
+                    } else {
+                        "No stored edit session found in .dardcor/edit-session.json".to_string()
+                    },
+                );
+            }
+            OverlayParityCommand::ChatNewThread => {
+                self.chat_visible = true;
+                self.chat.new_thread();
+            }
+            OverlayParityCommand::ChatFind => {
+                self.chat_visible = true;
+                self.chat.open_find_bar();
+            }
+            OverlayParityCommand::ChatNextPrompt => {
+                self.chat_visible = true;
+                self.chat.navigate_user_prompt(false);
+            }
+            OverlayParityCommand::ChatPrevPrompt => {
+                self.chat_visible = true;
+                self.chat.navigate_user_prompt(true);
+            }
+            OverlayParityCommand::ChatCompact => {
+                self.chat_visible = true;
+                let _ = self.chat.compact_conversation();
+            }
+            OverlayParityCommand::ChatHistory => {
+                self.chat_visible = true;
+                self.chat.show_history = !self.chat.show_history;
+            }
+        }
+    }
+
+    pub(crate) fn open_search_editor_tab(&mut self, title: &str, body: &str) {
+        self.diff_tab = Some((title.to_string(), body.to_string()));
+        self.active_tab = Some(CenterTab::Diff(title.to_string(), body.to_string()));
+    }
+
+    pub(crate) fn add_breakpoint_entry(&mut self, entry: BreakpointEntry) -> bool {
+        if self
+            .breakpoints
+            .iter()
+            .any(|b| b.file == entry.file && b.line == entry.line)
+        {
+            return false;
+        }
+        self.breakpoints.push(entry);
+        true
+    }
+
+    pub(crate) fn export_keybindings_json(&self) -> String {
+        save_keybindings_to_str(&self.keybindings)
+    }
+
+    pub(crate) fn complete_walkthrough_step(&mut self, id: &str) {
+        self.walkthrough_completed.insert(id.to_string());
+    }
+
+    pub(crate) fn export_edit_session_json(&self) -> String {
+        let workspace_name = self
+            .root
+            .file_name()
+            .unwrap_or(self.root.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let open_files: Vec<String> = self
+            .docs
+            .iter()
+            .map(|d| {
+                d.path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&d.path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let active_file = match self.active_tab {
+            Some(CenterTab::Doc(idx)) => self.docs.get(idx).map(|d| {
+                d.path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&d.path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            }),
+            _ => None,
+        };
+        serialize_edit_session(&EditSessionSnapshot {
+            workspace_name,
+            open_files,
+            active_file,
+        })
+    }
+
+    pub(crate) fn import_edit_session_json(&mut self, json_str: &str) -> usize {
+        let Some(snap) = restore_edit_session(json_str) else {
+            return 0;
+        };
+        let mut opened = 0usize;
+        for rel in &snap.open_files {
+            let candidate = self.root.join(rel);
+            if candidate.is_file() && self.open_file(&candidate).is_ok() {
+                opened += 1;
+            }
+        }
+        if let Some(ref act) = snap.active_file {
+            let act_path = self.root.join(act);
+            if let Some(idx) = self.docs.iter().position(|d| d.path == act_path) {
+                self.active_tab = Some(CenterTab::Doc(idx));
+            }
+        }
+        opened
+    }
+
+    pub(crate) fn open_call_hierarchy_for_symbol(&mut self, symbol: &str) {
+        let trimmed = symbol.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let owned: Vec<(String, String)> = self
+            .docs
+            .iter()
+            .map(|d| {
+                let rel = d
+                    .path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&d.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, d.text.clone())
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        self.call_hierarchy_symbol = trimmed.to_string();
+        self.call_hierarchy_results = find_call_hierarchy_callers(&refs, trimmed);
+        self.call_hierarchy_open = true;
+    }
+
+    pub(crate) fn open_type_hierarchy_for_symbol(&mut self, symbol: &str) {
+        let trimmed = symbol.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let owned: Vec<(String, String)> = self
+            .docs
+            .iter()
+            .map(|d| {
+                let rel = d
+                    .path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&d.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, d.text.clone())
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let (supertypes, subtypes) = find_type_hierarchy(&refs, trimmed);
+        self.type_hierarchy_symbol = trimmed.to_string();
+        self.type_hierarchy_supertypes = supertypes;
+        self.type_hierarchy_subtypes = subtypes;
+        self.type_hierarchy_open = true;
+    }
+
+    pub(crate) fn add_review_comment(&mut self, file: &str, line: usize, body: &str) {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.review_comments.push(ReviewComment {
+            file: file.to_string(),
+            line: line.max(1),
+            body: trimmed.to_string(),
+            resolved: false,
+        });
+    }
+
+    pub(crate) fn unresolved_comment_count(&self) -> usize {
+        filter_unresolved_comments(&self.review_comments).len()
+    }
+
+    pub(crate) fn toggle_review_comment_resolved(&mut self, idx: usize) -> bool {
+        if let Some(comment) = self.review_comments.get_mut(idx) {
+            comment.resolved = !comment.resolved;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn remove_review_comment(&mut self, idx: usize) -> bool {
+        if idx < self.review_comments.len() {
+            self.review_comments.remove(idx);
+            true
+        } else {
+            false
         }
     }
 
@@ -12299,10 +20832,7 @@ fn rename_whole_word(text: &str, old_ident: &str, new_ident: &str) -> (String, u
             .chars()
             .next_back()
             .is_none_or(|c| !is_ident_char(c));
-        let next_ok = text[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !is_ident_char(c));
+        let next_ok = text[end..].chars().next().is_none_or(|c| !is_ident_char(c));
         if prev_ok && next_ok {
             out.push_str(&text[cursor..start]);
             out.push_str(new_ident);
@@ -12535,8 +21065,7 @@ impl<'a> ExprParser<'a> {
             return Some(EvalVal::Num(v as f64));
         }
         let start = self.i;
-        while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || self.s[self.i] == b'.')
-        {
+        while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || self.s[self.i] == b'.') {
             self.i += 1;
         }
         if self.i > start {
@@ -12572,43 +21101,104 @@ fn eval_math_or_bool(expr: &str) -> Option<String> {
 
 fn default_keybindings() -> Vec<KeybindingEntry> {
     let pairs = [
-        ("Show All Commands", "Ctrl+Shift+P"),
-        ("Quick Open File", "Ctrl+P"),
-        ("Go to Symbol in Editor", "Ctrl+Shift+O"),
-        ("Go to Line", "Ctrl+G"),
-        ("Go to Definition (LSP)", "F12"),
-        ("Rename Symbol", "F2"),
-        ("Toggle AI Chat", "Ctrl+Alt+I"),
-        ("Open Dardcor Router (Model)", "Ctrl+Shift+R"),
-        ("Split Editor Right", "Ctrl+\\"),
-        ("Find in File", "Ctrl+F"),
-        ("Find and Replace", "Ctrl+H"),
-        ("Search Across Workspace", "Ctrl+Shift+F"),
-        ("Toggle Line Comment", "Ctrl+/"),
-        ("Move Line Up", "Alt+Up"),
-        ("Move Line Down", "Alt+Down"),
-        ("Duplicate Line Down", "Shift+Alt+Down"),
-        ("Delete Line", "Ctrl+Shift+K"),
-        ("Indent Line", "Tab"),
-        ("Outdent Line", "Shift+Tab"),
-        ("Save", "Ctrl+S"),
-        ("Save All", "Ctrl+Shift+S"),
-        ("Undo", "Ctrl+Z"),
-        ("Redo", "Ctrl+Y"),
-        ("Toggle Primary Side Bar", "Ctrl+B"),
-        ("Toggle Integrated Terminal", "Ctrl+`"),
-        ("Focus Explorer", "Ctrl+Shift+E"),
-        ("Focus Source Control", "Ctrl+Shift+G"),
-        ("Focus Run & Debug", "Ctrl+Shift+D"),
-        ("Focus Extensions", "Ctrl+Shift+X"),
-        ("Open Settings", "Ctrl+,"),
-        ("Close Active Editor Tab", "Ctrl+W"),
-        ("Next Diff Change", "F7"),
-        ("Previous Diff Change", "Shift+F7"),
+        (
+            "workbench.action.showCommands",
+            "Show All Commands",
+            "Ctrl+Shift+P",
+        ),
+        ("workbench.action.quickOpen", "Quick Open File", "Ctrl+P"),
+        (
+            "workbench.action.gotoSymbol",
+            "Go to Symbol in Editor",
+            "Ctrl+Shift+O",
+        ),
+        ("workbench.action.gotoLine", "Go to Line", "Ctrl+G"),
+        (
+            "editor.action.revealDefinition",
+            "Go to Definition (LSP)",
+            "F12",
+        ),
+        ("editor.action.rename", "Rename Symbol", "F2"),
+        ("chat.toggle", "Toggle AI Chat", "Ctrl+Alt+I"),
+        (
+            "router.openDashboard",
+            "Open Dardcor Router (Model)",
+            "Ctrl+Shift+R",
+        ),
+        (
+            "workbench.action.splitEditorRight",
+            "Split Editor Right",
+            "Ctrl+\\",
+        ),
+        ("actions.find", "Find in File", "Ctrl+F"),
+        (
+            "editor.action.startFindReplaceAction",
+            "Find and Replace",
+            "Ctrl+H",
+        ),
+        (
+            "workbench.action.findInFiles",
+            "Search Across Workspace",
+            "Ctrl+Shift+F",
+        ),
+        ("editor.action.commentLine", "Toggle Line Comment", "Ctrl+/"),
+        ("editor.action.moveLinesUpAction", "Move Line Up", "Alt+Up"),
+        (
+            "editor.action.moveLinesDownAction",
+            "Move Line Down",
+            "Alt+Down",
+        ),
+        (
+            "editor.action.copyLinesDownAction",
+            "Duplicate Line Down",
+            "Shift+Alt+Down",
+        ),
+        ("editor.action.deleteLines", "Delete Line", "Ctrl+Shift+K"),
+        ("tab", "Indent Line", "Tab"),
+        ("outdent", "Outdent Line", "Shift+Tab"),
+        ("workbench.action.files.save", "Save", "Ctrl+S"),
+        ("workbench.action.files.saveAll", "Save All", "Ctrl+Shift+S"),
+        ("undo", "Undo", "Ctrl+Z"),
+        ("redo", "Redo", "Ctrl+Y"),
+        (
+            "workbench.action.toggleSidebarVisibility",
+            "Toggle Primary Side Bar",
+            "Ctrl+B",
+        ),
+        (
+            "workbench.action.terminal.toggleTerminal",
+            "Toggle Integrated Terminal",
+            "Ctrl+`",
+        ),
+        ("workbench.view.explorer", "Focus Explorer", "Ctrl+Shift+E"),
+        ("workbench.view.scm", "Focus Source Control", "Ctrl+Shift+G"),
+        ("workbench.view.debug", "Focus Run & Debug", "Ctrl+Shift+D"),
+        (
+            "workbench.view.extensions",
+            "Focus Extensions",
+            "Ctrl+Shift+X",
+        ),
+        ("workbench.action.openSettings", "Open Settings", "Ctrl+,"),
+        (
+            "workbench.action.closeActiveEditor",
+            "Close Active Editor Tab",
+            "Ctrl+W",
+        ),
+        (
+            "workbench.action.compareEditor.nextChange",
+            "Next Diff Change",
+            "F7",
+        ),
+        (
+            "workbench.action.compareEditor.previousChange",
+            "Previous Diff Change",
+            "Shift+F7",
+        ),
     ];
     pairs
         .into_iter()
-        .map(|(command, keys)| KeybindingEntry {
+        .map(|(id, command, keys)| KeybindingEntry {
+            id,
             command: command.to_string(),
             keys: keys.to_string(),
             default_keys: keys.to_string(),
@@ -12622,7 +21212,7 @@ fn keybindings_json_path() -> Option<PathBuf> {
 
 fn load_keybindings_from_str(raw: &str, defaults: &[KeybindingEntry]) -> Vec<KeybindingEntry> {
     let mut out = defaults.to_vec();
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+    let Ok(val) = crate::config::parse(raw) else {
         return out;
     };
     let Some(arr) = val.as_array() else {
@@ -12635,8 +21225,19 @@ fn load_keybindings_from_str(raw: &str, defaults: &[KeybindingEntry]) -> Vec<Key
         let Some(key) = item.get("key").and_then(|v| v.as_str()) else {
             continue;
         };
-        if let Some(entry) = out.iter_mut().find(|e| e.command == cmd) {
-            entry.keys = key.to_string();
+        if item.get("when").is_some() || item.get("args").is_some() {
+            continue;
+        }
+        let remove = cmd.starts_with('-');
+        let id = cmd.strip_prefix('-').unwrap_or(cmd);
+        if let Some(entry) = out.iter_mut().find(|e| e.command == id || e.id == id) {
+            if remove {
+                if entry.keys.eq_ignore_ascii_case(key) {
+                    entry.keys.clear();
+                }
+            } else if key.is_empty() || keys::parse(key).is_some() {
+                entry.keys = key.to_string();
+            }
         }
     }
     out
@@ -12647,7 +21248,7 @@ fn save_keybindings_to_str(entries: &[KeybindingEntry]) -> String {
         .iter()
         .map(|e| {
             serde_json::json!({
-                "command": e.command,
+                "command": e.id,
                 "key": e.keys,
             })
         })
@@ -12660,24 +21261,44 @@ fn load_user_keybindings() -> Vec<KeybindingEntry> {
     if cfg!(test) {
         return defaults;
     }
-    if let Some(path) = keybindings_json_path() {
+    let mut entries = defaults;
+    let legacy = crate::config::legacy_user_dir().map(|p| p.join("keybindings.json"));
+    for path in [legacy, keybindings_json_path()].into_iter().flatten() {
         if let Ok(raw) = fs::read_to_string(path) {
-            return load_keybindings_from_str(&raw, &defaults);
+            entries = load_keybindings_from_str(&raw, &entries);
         }
     }
-    defaults
+    entries
 }
 
-fn persist_user_keybindings(entries: &[KeybindingEntry]) {
+fn persist_user_keybindings(entries: &[KeybindingEntry]) -> io::Result<()> {
     if cfg!(test) {
-        return;
+        return Ok(());
     }
-    if let Some(path) = keybindings_json_path() {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+    let path = keybindings_json_path().ok_or_else(|| io::Error::other("Missing profile path"))?;
+    crate::config::update(&path, serde_json::json!([]), |doc| {
+        let list = doc
+            .as_array_mut()
+            .ok_or_else(|| io::Error::other("Expected an array of keybindings"))?;
+        list.retain(|item| {
+            let Some(id) = item.get("command").and_then(|v| v.as_str()) else {
+                return true;
+            };
+            item.get("when").is_some()
+                || item.get("args").is_some()
+                || item
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|k| !k.is_empty() && keys::parse(k).is_none())
+                || !entries
+                    .iter()
+                    .any(|entry| entry.id == id || entry.command == id)
+        });
+        for entry in entries {
+            list.push(serde_json::json!({"command": entry.id, "key": entry.keys}));
         }
-        let _ = fs::write(path, save_keybindings_to_str(entries));
-    }
+        Ok(())
+    })
 }
 
 fn find_duplicate_keybinding(entries: &[KeybindingEntry], keys: &str) -> usize {
@@ -12900,10 +21521,30 @@ mod tests {
         crate::theme::configure_fonts(&ctx);
         app.logos = LogoTextures::load(&ctx);
         app.theme_applied = true;
-        assert!(app.logos.as_ref().unwrap().provider_icon("antigravity").is_some());
-        assert!(app.logos.as_ref().unwrap().provider_icon("chatgpt-web").is_some());
-        assert!(app.logos.as_ref().unwrap().provider_icon("deepseek-web").is_some());
-        assert!(app.logos.as_ref().unwrap().provider_icon("gemini-web").is_some());
+        assert!(app
+            .logos
+            .as_ref()
+            .unwrap()
+            .provider_icon("antigravity")
+            .is_some());
+        assert!(app
+            .logos
+            .as_ref()
+            .unwrap()
+            .provider_icon("chatgpt-web")
+            .is_some());
+        assert!(app
+            .logos
+            .as_ref()
+            .unwrap()
+            .provider_icon("deepseek-web")
+            .is_some());
+        assert!(app
+            .logos
+            .as_ref()
+            .unwrap()
+            .provider_icon("gemini-web")
+            .is_some());
         assert!(app.logos.as_ref().unwrap().provider_icon("codex").is_some());
 
         let all_router_sections = [
@@ -13008,7 +21649,11 @@ mod tests {
             });
         }
         app.show_bottom = true;
-        for bt in [BottomTab::Problems, BottomTab::Output, BottomTab::DebugConsole] {
+        for bt in [
+            BottomTab::Problems,
+            BottomTab::Output,
+            BottomTab::DebugConsole,
+        ] {
             app.bottom_tab = bt;
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::SidePanel::left("dbg_test_panel")
@@ -13071,9 +21716,18 @@ mod tests {
         };
         let outline = vec![sym_a, sym_b];
         assert!(sticky_scroll_scope(&outline, 5).is_none());
-        assert_eq!(sticky_scroll_scope(&outline, 10).map(|s| s.name.as_str()), None);
-        assert_eq!(sticky_scroll_scope(&outline, 15).map(|s| s.name.as_str()), Some("alpha"));
-        assert_eq!(sticky_scroll_scope(&outline, 35).map(|s| s.name.as_str()), Some("beta"));
+        assert_eq!(
+            sticky_scroll_scope(&outline, 10).map(|s| s.name.as_str()),
+            None
+        );
+        assert_eq!(
+            sticky_scroll_scope(&outline, 15).map(|s| s.name.as_str()),
+            Some("alpha")
+        );
+        assert_eq!(
+            sticky_scroll_scope(&outline, 35).map(|s| s.name.as_str()),
+            Some("beta")
+        );
 
         assert!(!app.inline_chat_open);
         app.inline_chat_open = true;
@@ -13087,9 +21741,10 @@ mod tests {
         app.editor_settings.use_tabs = false;
         assert_eq!(app.indent_label(), "Spaces: 8");
 
-        assert_eq!(app.active_encoding, "UTF-8");
-        app.active_encoding = "UTF-8 with BOM".into();
-        assert_eq!(app.active_encoding, "UTF-8 with BOM");
+        let mut doc = Document::new(&root.path().join("encoding.txt")).unwrap();
+        assert_eq!(doc.encoding().label(), "UTF-8");
+        doc.set_encoding(dardcor_buffer::encoding::Encoding::Utf8Bom);
+        assert_eq!(doc.encoding().label(), "UTF-8 with BOM");
 
         let demo_path = root.path().join("sample.txt");
         std::fs::write(&demo_path, "hello").unwrap();
@@ -13141,9 +21796,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
         assert!(!app.activity_bar_compact);
-        assert_eq!(activity_bar_width(app.activity_bar_compact), 48.0);
+        assert_eq!(app.activity_metrics().width(), 48.0);
         app.activity_bar_compact = true;
-        assert_eq!(activity_bar_width(app.activity_bar_compact), 36.0);
+        assert_eq!(app.activity_metrics().width(), 36.0);
 
         assert!(app.hidden_activity_panels.is_empty());
         app.hidden_activity_panels.insert(Panel::Extensions);
@@ -13156,7 +21811,8 @@ mod tests {
 
     #[test]
     fn rename_symbol_and_word_extraction_and_goto_def_work() {
-        let text = "fn count_items() {\n    let count = 1;\n    let count_items_2 = count_items();\n}\n";
+        let text =
+            "fn count_items() {\n    let count = 1;\n    let count_items_2 = count_items();\n}\n";
         assert_eq!(word_at_char_offset(text, 4).as_deref(), Some("count_items"));
         let (renamed, hits) = rename_whole_word(text, "count_items", "total_items");
         assert_eq!(hits, 2);
@@ -13239,5 +21895,4043 @@ mod tests {
         assert!(!app.editor_settings.render_whitespace);
         app.editor_settings.render_whitespace = true;
         assert!(app.editor_settings.render_whitespace);
+    }
+
+    #[test]
+    fn test_modern_ui_density_tab_style_view_headers_and_floating_margin() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+
+        assert!(!app.modern_ui_enabled);
+        app.modern_ui_enabled = true;
+        assert_eq!(app.modern_ui_density, ModernUiDensity::Default);
+        assert_eq!(app.modern_ui_tab_style, ModernUiTabStyle::Connected);
+        assert!(!app.modern_ui_uppercase_headers);
+
+        assert_eq!(app.format_view_header("EXPLORER"), "Explorer");
+        assert_eq!(app.format_view_header("SOURCE CONTROL"), "Source Control");
+        assert_eq!(app.format_view_header("RUN AND DEBUG"), "Run and Debug");
+        assert_eq!(app.modern_floating_margin(), 4.0);
+        assert_eq!(app.modern_scrollbar_width(), 8.0);
+
+        app.modern_ui_density = ModernUiDensity::Compact;
+        assert_eq!(app.modern_floating_margin(), 0.0);
+
+        app.modern_ui_uppercase_headers = true;
+        assert_eq!(app.format_view_header("EXPLORER"), "EXPLORER");
+
+        app.modern_ui_enabled = false;
+        assert_eq!(app.format_view_header("Explorer"), "EXPLORER");
+        assert_eq!(app.modern_scrollbar_width(), 10.0);
+    }
+
+    #[test]
+    fn test_local_history_snapshot_record_list_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let history_root = dir.path().join("History");
+        let file_path = dir.path().join("main.rs");
+
+        let e1 =
+            record_local_history_snapshot(&history_root, &file_path, "fn v1() {}", "File Saved")
+                .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let e2 =
+            record_local_history_snapshot(&history_root, &file_path, "fn v2() {}", "File Saved")
+                .unwrap();
+        assert_ne!(e1.id, e2.id);
+
+        let entries = list_local_history_entries(&history_root, &file_path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, e2.id);
+        assert_eq!(entries[1].id, e1.id);
+
+        let restored = restore_local_history_entry(&history_root, &file_path, &e1.id).unwrap();
+        assert_eq!(restored, "fn v1() {}");
+    }
+
+    #[test]
+    fn test_onboarding_keymap_presets_and_vim_modal_state() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+
+        assert_eq!(app.keymap_preset, KeymapPreset::DardcorCode);
+        assert_eq!(KeymapPreset::ALL.len(), 6);
+        app.keymap_preset = KeymapPreset::Vim;
+        app.vim_mode = VimMode::Normal;
+        assert_eq!(app.vim_status_badge(), "-- NORMAL --");
+        app.vim_mode = VimMode::Insert;
+        assert_eq!(app.vim_status_badge(), "-- INSERT --");
+        app.vim_mode = VimMode::Visual;
+        assert_eq!(app.vim_status_badge(), "-- VISUAL --");
+        app.vim_mode = VimMode::Command;
+        assert_eq!(app.vim_status_badge(), ":");
+    }
+
+    #[test]
+    fn test_snippets_emmet_and_inlay_hints() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        assert!(app.editor_settings.show_inlay_hints);
+
+        assert_eq!(
+            expand_builtin_snippet("rust", "fn"),
+            Some("fn name() {\n    \n}")
+        );
+        assert_eq!(
+            expand_builtin_snippet("typescript", "clg"),
+            Some("console.log();")
+        );
+        assert_eq!(
+            expand_builtin_snippet("python", "def"),
+            Some("def name():\n    pass")
+        );
+        assert_eq!(expand_builtin_snippet("rust", "unknown_snip"), None);
+
+        assert_eq!(
+            expand_emmet_abbreviation("div.card#main"),
+            Some("<div class=\"card\" id=\"main\"></div>".to_string())
+        );
+        assert_eq!(
+            expand_emmet_abbreviation("ul>li*2"),
+            Some("<ul><li></li><li></li></ul>".to_string())
+        );
+        assert!(expand_emmet_abbreviation("!")
+            .unwrap()
+            .contains("<!DOCTYPE html>"));
+
+        let hints = collect_inlay_hints("let count = 42;\nlet name = \"hi\";", "rust");
+        assert_eq!(
+            hints,
+            vec![(1, ": i32".to_string()), (2, ": &str".to_string()),]
+        );
+    }
+
+    #[test]
+    fn test_testing_discovery_and_tasks_parser() {
+        let rust_src = "#[test]\nfn it_works() {}\n#[tokio::test]\nasync fn it_async() {}";
+        let rust_tests = discover_tests_in_source(rust_src, "rust");
+        assert_eq!(
+            rust_tests,
+            vec![(2, "it_works".to_string()), (4, "it_async".to_string()),]
+        );
+
+        let js_src = "test(\"adds numbers\", () => {});\nit('renders', () => {});";
+        let js_tests = discover_tests_in_source(js_src, "typescript");
+        assert_eq!(
+            js_tests,
+            vec![(1, "adds numbers".to_string()), (2, "renders".to_string()),]
+        );
+
+        let py_src = "def helper():\n    pass\ndef test_login():\n    assert True";
+        let py_tests = discover_tests_in_source(py_src, "python");
+        assert_eq!(py_tests, vec![(3, "test_login".to_string())]);
+
+        let tasks_json = r#"{
+            "version": "2.0.0",
+            "tasks": [
+                { "label": "cargo test", "type": "shell", "command": "cargo test", "group": "test", "problemMatcher": "$rustc" },
+                { "label": "build release", "type": "shell", "command": "cargo build --release" }
+            ]
+        }"#;
+        let tasks = parse_tasks_json(tasks_json);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].label, "cargo test");
+        assert_eq!(tasks[0].command, "cargo test");
+        assert_eq!(tasks[0].group.as_deref(), Some("test"));
+        assert_eq!(tasks[0].problem_matcher.as_deref(), Some("$rustc"));
+        assert_eq!(tasks[1].label, "build release");
+    }
+
+    #[test]
+    fn test_markdown_media_preview_and_notebook() {
+        let md = "# Title\n\nHello world\n\n```rust\nfn main() {}\n```\n\n| A | B |\n| 1 | 2 |";
+        let blocks = parse_markdown_blocks(md);
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0], MarkdownBlock::Heading(1, "Title".to_string()));
+        assert_eq!(
+            blocks[1],
+            MarkdownBlock::Paragraph("Hello world".to_string())
+        );
+        assert_eq!(
+            blocks[2],
+            MarkdownBlock::CodeFence("rust".to_string(), "fn main() {}".to_string())
+        );
+        assert_eq!(
+            blocks[3],
+            MarkdownBlock::Table(vec![
+                vec!["A".to_string(), "B".to_string()],
+                vec!["1".to_string(), "2".to_string()],
+            ])
+        );
+
+        assert!(is_image_preview_extension("png"));
+        assert!(is_image_preview_extension("SVG"));
+        assert!(!is_image_preview_extension("rs"));
+
+        let ipynb = r##"{
+            "cells": [
+                { "cell_type": "markdown", "source": ["# Intro\n", "Details"] },
+                { "cell_type": "code", "execution_count": 3, "source": ["print(1)"] }
+            ]
+        }"##;
+        let cells = parse_ipynb_cells(ipynb);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].cell_type, "markdown");
+        assert_eq!(cells[0].source, "# Intro\nDetails");
+        assert_eq!(cells[1].cell_type, "code");
+        assert_eq!(cells[1].execution_count, Some(3));
+        assert_eq!(cells[1].source, "print(1)");
+    }
+
+    #[test]
+    fn test_process_explorer_limit_indicator_and_walkthrough() {
+        let procs = collect_process_entries(25128, 2);
+        assert!(procs.iter().any(|p| p.name.contains("dardcor-code")));
+        assert!(procs.iter().any(|p| p.name.contains("dardcor-router")));
+        assert!(procs.iter().any(|p| p.name.contains("pty-host (2)")));
+
+        assert_eq!(format_limit_indicator(25, 100), "Quota: 25/100 (25%)");
+        assert_eq!(format_limit_indicator(0, 0), "Quota: Unlimited");
+
+        let steps = builtin_walkthrough_steps();
+        assert!(steps.len() >= 4);
+        assert!(steps.iter().any(|s| s.id == "open-folder"));
+        assert!(steps.iter().any(|s| s.id == "configure-router"));
+    }
+
+    #[test]
+    fn test_call_hierarchy_merge_editor_and_lang_detection() {
+        assert_eq!(
+            detect_language_from_content("#!/usr/bin/env python3\nprint(1)"),
+            "python"
+        );
+        assert_eq!(
+            detect_language_from_content("#!/bin/bash\necho hi"),
+            "shellscript"
+        );
+        assert_eq!(
+            detect_language_from_content("fn main() {\n    println!(\"hi\");\n}"),
+            "rust"
+        );
+        assert_eq!(
+            detect_language_from_content("<!DOCTYPE html><html></html>"),
+            "html"
+        );
+
+        let conflicted = "top\n<<<<<<< HEAD\nlet a = 1;\n=======\nlet a = 2;\n>>>>>>> feat\nbottom";
+        let conflicts = parse_merge_conflicts(conflicted);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].ours, "let a = 1;");
+        assert_eq!(conflicts[0].theirs, "let a = 2;");
+        assert_eq!(conflicts[0].start_line, 2);
+        assert_eq!(conflicts[0].end_line, 6);
+
+        let files = vec![
+            ("src/main.rs", "fn main() {\n    compute_sum(1, 2);\n}"),
+            (
+                "src/lib.rs",
+                "pub fn compute_sum(a: i32, b: i32) -> i32 { a + b }",
+            ),
+        ];
+        let callers = find_call_hierarchy_callers(&files, "compute_sum");
+        assert_eq!(callers, vec![("src/main.rs".to_string(), 2)]);
+    }
+
+    #[test]
+    fn test_multi_diff_comments_and_edit_sessions() {
+        let diffs = vec![
+            MultiDiffEntry {
+                path: "src/a.rs".to_string(),
+                added_lines: 10,
+                removed_lines: 2,
+            },
+            MultiDiffEntry {
+                path: "src/b.rs".to_string(),
+                added_lines: 4,
+                removed_lines: 1,
+            },
+        ];
+        assert_eq!(summarize_multi_diff(&diffs), (2, 14, 3));
+
+        let comments = vec![
+            ReviewComment {
+                file: "src/a.rs".to_string(),
+                line: 12,
+                body: "Fix unwrap".to_string(),
+                resolved: false,
+            },
+            ReviewComment {
+                file: "src/a.rs".to_string(),
+                line: 20,
+                body: "Looks good".to_string(),
+                resolved: true,
+            },
+        ];
+        let open = filter_unresolved_comments(&comments);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].line, 12);
+
+        assert_eq!(
+            accessibility_signal_label(AccessibilitySignal::TaskComplete),
+            "Task completed"
+        );
+        assert_eq!(
+            accessibility_signal_label(AccessibilitySignal::Error),
+            "Error detected"
+        );
+    }
+
+    #[test]
+    fn test_inline_chat_issue_reporter_and_perf_marks() {
+        let prompt = build_inline_chat_prompt("src/main.rs", "let x = 1;", "add type");
+        assert!(prompt.contains("src/main.rs"));
+        assert!(prompt.contains("let x = 1;"));
+        assert!(prompt.contains("add type"));
+        let no_sel = build_inline_chat_prompt("src/main.rs:10", "", "explain");
+        assert!(no_sel.contains("src/main.rs:10"));
+        assert!(!no_sel.contains("Selection:"));
+
+        let report = IssueReportPayload {
+            title: "Crash on save".to_string(),
+            os_name: "Windows".to_string(),
+            app_version: "1.0.1".to_string(),
+            steps: "Press Ctrl+S".to_string(),
+        };
+        let md = format_issue_report_markdown(&report);
+        assert!(md.contains("### Crash on save"));
+        assert!(md.contains("Windows"));
+        assert!(md.contains("1.0.1"));
+
+        let marks = vec![
+            PerformanceMark {
+                name: "startup",
+                duration_ms: 42,
+            },
+            PerformanceMark {
+                name: "router_boot",
+                duration_ms: 15,
+            },
+        ];
+        assert_eq!(
+            measure_perf_marks(&marks),
+            vec![("startup", 42), ("router_boot", 15)]
+        );
+    }
+
+    #[test]
+    fn test_edit_sessions_logs_metered_and_emergency_alert() {
+        let session = EditSessionSnapshot {
+            workspace_name: "Dardcor-Code".to_string(),
+            open_files: vec!["src/main.rs".to_string(), "Cargo.toml".to_string()],
+            active_file: Some("src/main.rs".to_string()),
+        };
+        let json = serialize_edit_session(&session);
+        let restored = restore_edit_session(&json).unwrap();
+        assert_eq!(restored, session);
+
+        assert_eq!(
+            format_log_line(LogLevel::Warn, "router", "slow upstream"),
+            "[WARN] [router] slow upstream"
+        );
+        assert_eq!(
+            format_log_line(LogLevel::Error, "pty", "spawn failed"),
+            "[ERROR] [pty] spawn failed"
+        );
+
+        assert!(!is_metered_auto_download_allowed(true, false));
+        assert!(is_metered_auto_download_allowed(true, true));
+        assert!(is_metered_auto_download_allowed(false, false));
+
+        let alert = EmergencyAlertBanner {
+            message: "Maintenance at 02:00 UTC".to_string(),
+            dismissed: false,
+        };
+        assert!(!alert.dismissed);
+    }
+
+    #[test]
+    fn test_bulk_edit_code_actions_and_interactive() {
+        let src = "line1\nline2\nline3";
+        let edits = vec![
+            BulkTextEdit {
+                line_index: 0,
+                replacement: "first".to_string(),
+            },
+            BulkTextEdit {
+                line_index: 2,
+                replacement: "third".to_string(),
+            },
+        ];
+        assert_eq!(apply_bulk_text_edits(src, &edits), "first\nline2\nthird");
+
+        let actions = suggest_code_actions_for_diagnostic("unused import: std::io");
+        assert!(actions
+            .iter()
+            .any(|a| a.title.contains("Remove unused import")));
+
+        let cell = InteractiveSessionCell {
+            input: "1 + 2".to_string(),
+            output: "3".to_string(),
+        };
+        assert_eq!(format_interactive_output(&cell), ">>> 1 + 2\n3");
+    }
+
+    #[test]
+    fn test_drop_paste_keybindings_and_policy_export() {
+        assert_eq!(
+            format_drop_or_paste_path("src/main.rs", "markdown"),
+            "[main.rs](src/main.rs)"
+        );
+        assert_eq!(
+            format_drop_or_paste_path("src/main.rs", "rust"),
+            "src/main.rs"
+        );
+
+        let kb_json = export_keybindings_json(&[("workbench.action.files.save", "Ctrl+S")]);
+        assert!(kb_json.contains("workbench.action.files.save"));
+        assert!(kb_json.contains("Ctrl+S"));
+
+        let policy_json = export_policy_json(true, false);
+        assert!(policy_json.contains("\"telemetryEnabled\":true"));
+        assert!(policy_json.contains("\"autoUpdate\":false"));
+    }
+
+    #[test]
+    fn test_image_carousel_lang_status_and_uri_opener() {
+        assert_eq!(carousel_step_index(0, 3, -1), 2);
+        assert_eq!(carousel_step_index(2, 3, 1), 0);
+        assert_eq!(carousel_step_index(0, 0, 1), 0);
+
+        let status = format_language_status_summary("UTF-8", "LF", 4, false);
+        assert_eq!(status, "UTF-8 | LF | Spaces: 4");
+        assert_eq!(
+            format_language_status_summary("UTF-8", "CRLF", 2, true),
+            "UTF-8 | CRLF | Tabs: 2"
+        );
+
+        assert!(is_safe_external_uri("https://example.com"));
+        assert!(is_safe_external_uri("http://localhost:25128"));
+        assert!(!is_safe_external_uri("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn test_encryption_localization_and_markers() {
+        assert_eq!(mask_secret_token("sk-1234567890abcdef"), "sk-1...cdef");
+        assert_eq!(mask_secret_token("short"), "****");
+
+        assert_eq!(normalize_locale_tag("id-ID"), "id");
+        assert_eq!(normalize_locale_tag("zh_CN"), "zh-cn");
+        assert_eq!(localized_greeting("id"), "Selamat datang di Dardcor Code");
+        assert_eq!(localized_greeting("en"), "Welcome to Dardcor Code");
+
+        assert_eq!(format_markers_summary(2, 5), "2 Errors, 5 Warnings");
+        assert_eq!(format_markers_summary(0, 0), "No Problems");
+    }
+
+    #[test]
+    fn test_custom_editor_browser_view_and_external_terminal() {
+        assert_eq!(resolve_custom_editor_kind("png"), "image");
+        assert_eq!(resolve_custom_editor_kind("ipynb"), "notebook");
+        assert_eq!(resolve_custom_editor_kind("md"), "markdown");
+        assert_eq!(resolve_custom_editor_kind("rs"), "text");
+
+        assert_eq!(
+            normalize_browser_preview_url("localhost:3000"),
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            normalize_browser_preview_url("example.com"),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_browser_preview_url("https://dardcor.dev"),
+            "https://dardcor.dev"
+        );
+
+        assert!(!default_external_terminal_program().is_empty());
+    }
+
+    #[test]
+    fn test_auth_extensions_and_output_channels() {
+        assert_eq!(
+            format_auth_session_label("GitHub", Some("dardcor")),
+            "GitHub (dardcor)"
+        );
+        assert_eq!(
+            format_auth_session_label("Google", None),
+            "Google (Signed out)"
+        );
+
+        let ext_json = r#"{"name":"rust-analyzer","version":"0.4.0","publisher":"rust-lang"}"#;
+        let ext = parse_extension_manifest(ext_json).unwrap();
+        assert_eq!(ext.name, "rust-analyzer");
+        assert_eq!(ext.version, "0.4.0");
+        assert_eq!(ext.publisher, "rust-lang");
+
+        let mut lines = Vec::new();
+        append_output_line(&mut lines, "a", 2);
+        append_output_line(&mut lines, "b", 2);
+        append_output_line(&mut lines, "c", 2);
+        assert_eq!(lines, vec!["b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn test_accessibility_voice_and_bracket_telemetry() {
+        assert_eq!(aria_live_announcement("status", "Saved"), "[status] Saved");
+        assert_eq!(voice_status_label(VoiceState::Listening), "Listening...");
+        assert_eq!(voice_status_label(VoiceState::Speaking), "Speaking...");
+        assert_eq!(voice_status_label(VoiceState::Idle), "Voice Ready");
+
+        assert_eq!(bracket_pair_depth_color_index(0, 3), 0);
+        assert_eq!(bracket_pair_depth_color_index(4, 3), 1);
+        assert_eq!(bracket_pair_depth_color_index(2, 0), 0);
+    }
+
+    #[test]
+    fn test_edit_telemetry_opener_and_outline_filter() {
+        assert_eq!(acceptance_rate_percent(3, 1), 75);
+        assert_eq!(acceptance_rate_percent(0, 0), 0);
+
+        assert!(should_open_in_workspace("src/main.rs"));
+        assert!(!should_open_in_workspace("https://example.com"));
+
+        let syms = ["Workbench", "EditorSettings", "render_settings_tab"];
+        assert_eq!(
+            filter_outline_symbols(&syms, "settings"),
+            vec!["EditorSettings", "render_settings_tab"]
+        );
+    }
+
+    #[test]
+    fn test_remote_timeline_and_search_editor() {
+        assert_eq!(
+            parse_remote_authority("ssh-remote+prod-box"),
+            Some(("ssh-remote", "prod-box"))
+        );
+        assert_eq!(
+            parse_remote_authority("wsl+Ubuntu"),
+            Some(("wsl", "Ubuntu"))
+        );
+        assert_eq!(parse_remote_authority("local"), None);
+
+        assert_eq!(format_timeline_timestamp_ms(45_000), "45s");
+        assert_eq!(
+            format_search_editor_header("Workbench", 12),
+            "# Search: Workbench (12 results)"
+        );
+    }
+
+    #[test]
+    fn test_debug_scm_and_quickaccess_fuzzy() {
+        assert_eq!(
+            parse_breakpoint_spec("src/main.rs:42"),
+            Some(("src/main.rs", 42))
+        );
+        assert_eq!(parse_breakpoint_spec("invalid"), None);
+
+        assert_eq!(
+            format_scm_commit_summary("v1.0.1", 3, 2),
+            "v1.0.1 (+3 staged, 2 unstaged)"
+        );
+
+        assert!(fuzzy_match_subsequence("Workbench", "wbh"));
+        assert!(!fuzzy_match_subsequence("Workbench", "xyz"));
+    }
+
+    #[test]
+    fn test_folding_format_and_binary_file_detection() {
+        assert_eq!(count_foldable_blocks("fn a() { if x { } }"), 2);
+        assert_eq!(
+            trim_trailing_whitespace_lines("let a = 1;   \nlet b = 2;\t"),
+            "let a = 1;\nlet b = 2;"
+        );
+        assert!(is_binary_file_extension("wasm"));
+        assert!(!is_binary_file_extension("rs"));
+    }
+
+    #[test]
+    fn test_chat_ghost_text_and_mcp_badge() {
+        assert_eq!(format_chat_token_usage(120, 45), "Tokens: 120 in / 45 out");
+        assert_eq!(
+            trim_ghost_text_suggestion("let x = 1;\nlet y = 2;", 6),
+            "let x "
+        );
+        assert_eq!(
+            format_mcp_server_badge("supabase", 12),
+            "MCP: supabase (12 tools)"
+        );
+    }
+
+    #[test]
+    fn test_preferences_commands_and_editor_zoom() {
+        let keys = ["editor.fontSize", "editor.tabSize", "workbench.colorTheme"];
+        assert_eq!(
+            filter_settings_keys(&keys, "editor."),
+            vec!["editor.fontSize", "editor.tabSize"]
+        );
+        assert_eq!(
+            format_command_palette_entry("File", "Save All"),
+            "File: Save All"
+        );
+        assert_eq!(clamp_editor_zoom_percent(10), 50);
+        assert_eq!(clamp_editor_zoom_percent(500), 300);
+        assert_eq!(clamp_editor_zoom_percent(125), 125);
+    }
+
+    #[test]
+    fn test_github_slug_list_wrap_and_onboarding_progress() {
+        assert_eq!(
+            parse_github_repo_slug("https://github.com/dardcor/Dardcor-Code.git"),
+            Some(("dardcor".to_string(), "Dardcor-Code".to_string()))
+        );
+        assert_eq!(
+            parse_github_repo_slug("git@github.com:dardcor/Dardcor-Code"),
+            Some(("dardcor".to_string(), "Dardcor-Code".to_string()))
+        );
+        assert_eq!(parse_github_repo_slug("https://gitlab.com/a/b"), None);
+
+        assert_eq!(list_wrap_selection(0, 4, false), 3);
+        assert_eq!(list_wrap_selection(3, 4, true), 0);
+
+        assert_eq!(onboarding_completion_percent(2, 4), 50);
+        assert_eq!(onboarding_completion_percent(0, 0), 100);
+    }
+
+    #[test]
+    fn test_keybinding_chord_terminal_safety_and_workspace_name() {
+        assert_eq!(
+            normalize_keybinding_chord("ctrl + shift + p"),
+            "Ctrl+Shift+P"
+        );
+        assert!(is_terminal_shell_safe("cargo test --workspace"));
+        assert!(!is_terminal_shell_safe("rm -rf /"));
+        assert_eq!(
+            workspace_folder_display_name("C:\\Users\\Dardcor\\Dardcor-Code\\"),
+            "Dardcor-Code"
+        );
+    }
+
+    #[test]
+    fn test_git_branch_explorer_sort_and_statusbar() {
+        assert!(is_valid_git_branch_name("v1.0.1"));
+        assert!(!is_valid_git_branch_name("bad branch"));
+        assert!(!is_valid_git_branch_name("-flag"));
+
+        assert_eq!(
+            compare_explorer_entries("src", true, "Cargo.toml", false),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            format_statusbar_item("v1.0.1", Some("Git Branch")),
+            "v1.0.1 (Git Branch)"
+        );
+    }
+
+    #[test]
+    fn test_notifications_breadcrumbs_and_tabs() {
+        assert_eq!(
+            format_notification_toast("info", "Build succeeded"),
+            "[INFO] Build succeeded"
+        );
+        assert_eq!(
+            split_breadcrumb_segments("crates/dardcor-editor/src/workbench.rs"),
+            vec!["crates", "dardcor-editor", "src", "workbench.rs"]
+        );
+        assert_eq!(format_dirty_tab_title("main.rs", true), "main.rs •");
+        assert_eq!(format_dirty_tab_title("main.rs", false), "main.rs");
+    }
+
+    #[test]
+    fn test_search_minimap_and_hover() {
+        assert_eq!(count_case_insensitive_matches("Foo bar FOO", "foo"), 2);
+        assert_eq!(count_case_insensitive_matches("abc", ""), 0);
+        assert!((minimap_scroll_ratio(5, 11) - 0.5).abs() < f32::EPSILON);
+        assert_eq!(
+            format_hover_signature("rust", "fn main()"),
+            "```rust\nfn main()\n```"
+        );
+    }
+
+    #[test]
+    fn test_theme_icon_and_zoom_helpers() {
+        assert!(is_dark_theme_name("Dardcor Dark"));
+        assert!(!is_dark_theme_name("Catppuccin Latte"));
+        assert_eq!(file_icon_glyph_for_ext("rs"), "🦀");
+        assert_eq!(file_icon_glyph_for_ext("json"), "{}");
+        let expected = if cfg!(target_os = "macos") {
+            21.0
+        } else {
+            19.0
+        };
+        assert!((compute_line_height_px(14.0) - expected).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_router_url_profile_and_recent_workspaces() {
+        assert_eq!(
+            format_router_endpoint_url(25128, "/v1/chat/completions"),
+            "http://127.0.0.1:25128/v1/chat/completions"
+        );
+        assert_eq!(sanitize_profile_name("Rust Dev!"), "Rust-Dev-");
+        assert_eq!(sanitize_profile_name("   "), "default");
+        assert_eq!(
+            dedup_recent_workspaces(&["a", "b", "a", "c"], 2),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_window_title_panel_clamp_and_menu_label() {
+        assert_eq!(
+            format_window_title(Some("Dardcor-Code"), Some("main.rs")),
+            "main.rs - Dardcor-Code - Dardcor Code"
+        );
+        assert_eq!(format_window_title(None, None), "Dardcor Code");
+        assert!((clamp_panel_height_px(50.0, 400.0) - 96.0).abs() < f32::EPSILON);
+        assert_eq!(
+            format_menu_shortcut_label("Save", Some("Ctrl+S")),
+            "Save (Ctrl+S)"
+        );
+    }
+
+    #[test]
+    fn test_sash_layout_split_and_confirm_dialog() {
+        assert!((clamp_sidebar_width_px(100.0, 500.0) - 160.0).abs() < f32::EPSILON);
+        assert!((compute_layout_split_ratio(250.0, 1000.0) - 0.25).abs() < f32::EPSILON);
+        assert_eq!(
+            format_confirm_dialog_prompt("delete", "temp.txt"),
+            "Are you sure you want to delete 'temp.txt'?"
+        );
+    }
+
+    #[test]
+    fn test_scrollbar_wordwrap_and_indent_helpers() {
+        assert!((compute_scrollbar_thumb_ratio(20, 100) - 0.2).abs() < f32::EPSILON);
+        assert_eq!(
+            wrap_line_at_column("abcdef", 2),
+            vec!["ab".to_string(), "cd".to_string(), "ef".to_string()]
+        );
+        assert_eq!(format_indent_string(4, false), "    ");
+        assert_eq!(format_indent_string(4, true), "\t");
+    }
+
+    #[test]
+    fn test_cursor_selection_and_clipboard_helpers() {
+        assert_eq!(format_cursor_position_badge(10, 4, 0), "Ln 10, Col 4");
+        assert_eq!(
+            format_cursor_position_badge(10, 4, 12),
+            "Ln 10, Col 4 (12 selected)"
+        );
+        assert_eq!(clamp_cursor_line_col(99, 0, 20), (20, 1));
+        assert_eq!(normalize_clipboard_newlines("a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn test_media_router_tts_and_playback_speed() {
+        assert!(is_media_router_endpoint("/v1/audio/speech"));
+        assert!(is_media_router_endpoint("/v1/videos/generations"));
+        assert!(!is_media_router_endpoint("/v1/chat/completions"));
+        assert_eq!(
+            format_tts_voice_label("elevenlabs", "rachel"),
+            "elevenlabs: rachel"
+        );
+        assert!((clamp_playback_speed(10.0) - 4.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_about_update_and_telemetry_helpers() {
+        assert_eq!(
+            format_about_dialog_text("1.0.1", "Windows"),
+            "Dardcor Code v1.0.1 (Windows)"
+        );
+        assert!(is_update_available("1.0.1", "1.0.2"));
+        assert!(!is_update_available("1.0.1", "v1.0.1"));
+        assert_eq!(
+            sanitize_telemetry_event_name("File/Save All"),
+            "file_save_all"
+        );
+    }
+
+    #[test]
+    fn test_screencast_and_zen_mode_helpers() {
+        assert_eq!(
+            format_screencast_key_overlay("P", true, true),
+            "Ctrl+Shift+P"
+        );
+        assert!(is_zen_mode_chrome_hidden(true));
+        assert!(!is_zen_mode_chrome_hidden(false));
+    }
+
+    #[test]
+    fn test_proxy_url_and_storage_size_helpers() {
+        assert!(is_valid_http_proxy_url("http://127.0.0.1:8080"));
+        assert!(is_valid_http_proxy_url("socks5://127.0.0.1:1080"));
+        assert!(!is_valid_http_proxy_url("ftp://example.com"));
+        assert_eq!(format_storage_size_kb(4096), "4 KB");
+    }
+
+    #[test]
+    fn test_eol_and_terminal_tab_title_helpers() {
+        assert_eq!(detect_eol_sequence("a\r\nb"), "CRLF");
+        assert_eq!(detect_eol_sequence("a\nb"), "LF");
+        assert_eq!(convert_eol_sequence("a\nb", "CRLF"), "a\r\nb");
+        assert_eq!(convert_eol_sequence("a\r\nb", "LF"), "a\nb");
+        assert_eq!(
+            format_terminal_tab_title("powershell", Some(1234)),
+            "powershell (1234)"
+        );
+    }
+
+    #[test]
+    fn test_diff_hunk_change_counter() {
+        let diff = "--- a.rs\n+++ b.rs\n-old\n+new1\n+new2\n ctx";
+        assert_eq!(count_diff_hunk_changes(diff), (2, 1));
+    }
+
+    #[test]
+    fn test_workspace_trust_path_check() {
+        assert!(!is_workspace_trusted_path("C:\\Temp\\evil", &["C:/Temp"]));
+        assert!(is_workspace_trusted_path(
+            "C:\\Users\\Dardcor\\Code",
+            &["C:/Temp"]
+        ));
+    }
+
+    #[test]
+    fn test_release_notes_title() {
+        assert_eq!(
+            format_release_notes_title("v1.0.1"),
+            "Dardcor Code v1.0.1 Release Notes"
+        );
+    }
+
+    #[test]
+    fn test_layout_state_summary() {
+        assert_eq!(
+            format_layout_state_summary(true, false, true),
+            "sidebar=true,panel=false,aux=true"
+        );
+    }
+
+    #[test]
+    fn test_extract_file_line_link() {
+        assert_eq!(
+            extract_file_line_link("  --> src/main.rs:42:5"),
+            Some(("src/main.rs", 42))
+        );
+        assert_eq!(extract_file_line_link("no link here"), None);
+    }
+
+    #[test]
+    fn test_replace_case_sensitive() {
+        assert_eq!(
+            replace_case_sensitive("foo bar foo", "foo", "baz"),
+            ("baz bar baz".to_string(), 2)
+        );
+    }
+
+    #[test]
+    fn test_matches_simple_glob() {
+        assert!(matches_simple_glob("src/main.rs", "*.rs"));
+        assert!(!matches_simple_glob("src/main.rs", "*.ts"));
+        assert!(matches_simple_glob("src/main.rs", "*"));
+    }
+
+    #[test]
+    fn test_is_ignored_watch_path() {
+        assert!(is_ignored_watch_path("target/debug/dardcor.exe"));
+        assert!(is_ignored_watch_path("repo/node_modules/pkg/index.js"));
+        assert!(!is_ignored_watch_path("crates/dardcor-editor/src/lib.rs"));
+    }
+
+    #[test]
+    fn test_diagnostic_severity_icon() {
+        assert_eq!(diagnostic_severity_icon("error"), "E");
+        assert_eq!(diagnostic_severity_icon("Warning"), "W");
+        assert_eq!(diagnostic_severity_icon("info"), "I");
+        assert_eq!(diagnostic_severity_icon("hint"), "H");
+    }
+
+    #[test]
+    fn test_has_keybinding_conflict() {
+        let bindings = [("save", "Ctrl+S"), ("open", "Ctrl+O")];
+        assert!(has_keybinding_conflict(&bindings, "ctrl + s"));
+        assert!(!has_keybinding_conflict(&bindings, "Ctrl+K"));
+    }
+
+    #[test]
+    fn test_clamp_editor_split_ratio() {
+        assert!((clamp_editor_split_ratio(0.05) - 0.15).abs() < f32::EPSILON);
+        assert!((clamp_editor_split_ratio(0.95) - 0.85).abs() < f32::EPSILON);
+        assert!((clamp_editor_split_ratio(0.5) - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_dedup_cursor_lines() {
+        assert_eq!(dedup_cursor_lines(&[5, 1, 5, 3]), vec![1, 3, 5]);
+    }
+
+    #[test]
+    fn test_parse_hex_rgb() {
+        assert_eq!(parse_hex_rgb("#7c3aed"), Some((124, 58, 237)));
+        assert_eq!(parse_hex_rgb("invalid"), None);
+    }
+
+    #[test]
+    fn test_truncate_hover_tooltip() {
+        assert_eq!(truncate_hover_tooltip("hello", 10), "hello");
+        assert_eq!(truncate_hover_tooltip("hello world", 8), "hello...");
+    }
+
+    #[test]
+    fn test_rank_completion_prefix() {
+        let cands = ["my_fn", "fn_main", "format"];
+        assert_eq!(
+            rank_completion_prefix(&cands, "fn"),
+            vec!["fn_main".to_string(), "my_fn".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_estimate_prompt_tokens() {
+        assert_eq!(estimate_prompt_tokens(""), 0);
+        assert_eq!(estimate_prompt_tokens("abcd"), 1);
+        assert_eq!(estimate_prompt_tokens("abcde"), 2);
+    }
+
+    #[test]
+    fn test_format_git_blame_annotation() {
+        assert_eq!(
+            format_git_blame_annotation("dardcor", "a1b2c3d"),
+            "dardcor (a1b2c3d)"
+        );
+    }
+
+    #[test]
+    fn test_symbol_kind_badge() {
+        assert_eq!(symbol_kind_badge("function"), "fn");
+        assert_eq!(symbol_kind_badge("Struct"), "S");
+        assert_eq!(symbol_kind_badge("trait"), "T");
+    }
+
+    #[test]
+    fn test_detect_bom_encoding() {
+        assert_eq!(detect_bom_encoding(&[0xEF, 0xBB, 0xBF, b'a']), "UTF-8 BOM");
+        assert_eq!(detect_bom_encoding(&[0xFF, 0xFE, b'a']), "UTF-16 LE");
+        assert_eq!(detect_bom_encoding(b"hello"), "UTF-8");
+    }
+
+    #[test]
+    fn test_count_document_stats() {
+        assert_eq!(count_document_stats("hello world\nrust"), (2, 3, 16));
+        assert_eq!(count_document_stats(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn test_move_tab_index() {
+        assert_eq!(move_tab_index(4, 0, 2), vec![1, 2, 0, 3]);
+        assert_eq!(move_tab_index(3, 2, 0), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn test_count_dirty_flags() {
+        assert_eq!(count_dirty_flags(&[true, false, true, false]), 2);
+        assert_eq!(count_dirty_flags(&[]), 0);
+    }
+
+    #[test]
+    fn test_format_stash_label() {
+        assert_eq!(format_stash_label(0, "WIP"), "stash@{0}: WIP");
+    }
+
+    #[test]
+    fn test_is_valid_commit_subject() {
+        assert!(is_valid_commit_subject("feat: add parity helper"));
+        assert!(!is_valid_commit_subject("   "));
+    }
+
+    #[test]
+    fn test_normalize_git_remote_https() {
+        assert_eq!(
+            normalize_git_remote_https("git@github.com:dardcor/Dardcor-Code.git"),
+            "https://github.com/dardcor/Dardcor-Code"
+        );
+    }
+
+    #[test]
+    fn test_is_valid_json_text() {
+        assert!(is_valid_json_text("{\"a\":1}"));
+        assert!(!is_valid_json_text("{bad"));
+    }
+
+    #[test]
+    fn test_extract_query_param() {
+        assert_eq!(
+            extract_query_param("dardcor://auth?code=abc123&state=xyz", "code"),
+            Some("abc123")
+        );
+        assert_eq!(extract_query_param("dardcor://auth", "code"), None);
+    }
+
+    #[test]
+    fn test_format_latency_ms() {
+        assert_eq!(format_latency_ms(120), "120 ms");
+        assert_eq!(format_latency_ms(1500), "1.5 s");
+    }
+
+    #[test]
+    fn test_format_forwarded_port_url() {
+        assert_eq!(format_forwarded_port_url(3000), "http://127.0.0.1:3000");
+    }
+
+    #[test]
+    fn test_format_memory_mb() {
+        assert_eq!(format_memory_mb(512), "512 MB");
+        assert_eq!(format_memory_mb(1536), "1.5 GB");
+    }
+
+    #[test]
+    fn test_format_cpu_percent() {
+        assert_eq!(format_cpu_percent(12.34), "12.3%");
+        assert_eq!(format_cpu_percent(150.0), "100.0%");
+    }
+
+    #[test]
+    fn test_format_uptime_seconds() {
+        assert_eq!(format_uptime_seconds(45), "45s");
+        assert_eq!(format_uptime_seconds(130), "2m 10s");
+        assert_eq!(format_uptime_seconds(3900), "1h 5m");
+    }
+
+    #[test]
+    fn test_normalize_display_path() {
+        assert_eq!(
+            normalize_display_path("C:\\Users\\Dardcor\\main.rs"),
+            "C:/Users/Dardcor/main.rs"
+        );
+    }
+
+    #[test]
+    fn test_parse_semver_triple() {
+        assert_eq!(parse_semver_triple("v1.0.1"), Some((1, 0, 1)));
+        assert_eq!(parse_semver_triple("invalid"), None);
+    }
+
+    #[test]
+    fn test_truncate_breadcrumb_segments() {
+        let segs = ["a", "b", "c", "d"];
+        assert_eq!(truncate_breadcrumb_segments(&segs, 2), vec!["c", "d"]);
+    }
+
+    #[test]
+    fn test_count_snippet_tabstops() {
+        assert_eq!(count_snippet_tabstops("fn $1(${2:arg}) { $0 }"), 3);
+    }
+
+    #[test]
+    fn test_score_quick_open_match() {
+        assert_eq!(score_quick_open_match("main.rs", "main.rs"), 100);
+        assert_eq!(score_quick_open_match("main.rs", "main"), 80);
+        assert_eq!(score_quick_open_match("src/main.rs", "main"), 50);
+        assert_eq!(score_quick_open_match("lib.rs", "main"), 0);
+    }
+
+    #[test]
+    fn test_format_terminal_cwd_label() {
+        assert_eq!(
+            format_terminal_cwd_label("C:\\Users\\Dardcor\\Dardcor-Code\\"),
+            "Dardcor-Code"
+        );
+        assert_eq!(format_terminal_cwd_label("/home/user/proj"), "proj");
+        assert_eq!(format_terminal_cwd_label(""), "~");
+    }
+
+    #[test]
+    fn test_replace_first_occurrence() {
+        assert_eq!(
+            replace_first_occurrence("foo bar foo", "foo", "baz"),
+            "baz bar foo"
+        );
+        assert_eq!(replace_first_occurrence("hello", "", "x"), "hello");
+    }
+
+    #[test]
+    fn test_count_editor_lines() {
+        assert_eq!(count_editor_lines(""), 1);
+        assert_eq!(count_editor_lines("a\nb\nc"), 3);
+    }
+
+    #[test]
+    fn test_count_editor_words() {
+        assert_eq!(count_editor_words(""), 0);
+        assert_eq!(count_editor_words("hello world  rust"), 3);
+    }
+
+    #[test]
+    fn test_count_editor_chars() {
+        assert_eq!(count_editor_chars("ab\ncd\r\n"), 4);
+    }
+
+    #[test]
+    fn test_detect_line_ending_label() {
+        assert_eq!(detect_line_ending_label("a\r\nb"), "CRLF");
+        assert_eq!(detect_line_ending_label("a\nb"), "LF");
+    }
+
+    #[test]
+    fn test_shorten_git_branch_label() {
+        assert_eq!(shorten_git_branch_label("main", 10), "main");
+        assert_eq!(
+            shorten_git_branch_label("feature/very-long-name", 10),
+            "feature..."
+        );
+    }
+
+    #[test]
+    fn test_format_tab_title_with_dirty() {
+        assert_eq!(format_tab_title_with_dirty("main.rs", true), "main.rs *");
+        assert_eq!(format_tab_title_with_dirty("main.rs", false), "main.rs");
+    }
+
+    #[test]
+    fn test_diagnostic_severity_label() {
+        assert_eq!(diagnostic_severity_label(1), "Error");
+        assert_eq!(diagnostic_severity_label(2), "Warning");
+        assert_eq!(diagnostic_severity_label(3), "Info");
+        assert_eq!(diagnostic_severity_label(4), "Hint");
+    }
+
+    #[test]
+    fn test_format_zoom_percentage_label() {
+        assert_eq!(format_zoom_percentage_label(1.0), "100%");
+        assert_eq!(format_zoom_percentage_label(1.25), "125%");
+    }
+
+    #[test]
+    fn test_normalize_keybinding_label() {
+        assert_eq!(
+            normalize_keybinding_label("ctrl + shift + p"),
+            "CTRL+SHIFT+P"
+        );
+    }
+
+    #[test]
+    fn test_is_valid_extension_id() {
+        assert!(is_valid_extension_id("dardcor.rust-analyzer"));
+        assert!(!is_valid_extension_id("invalid"));
+        assert!(!is_valid_extension_id("a.b.c"));
+    }
+
+    #[test]
+    fn test_is_hidden_dotfile() {
+        assert!(is_hidden_dotfile(".gitignore"));
+        assert!(!is_hidden_dotfile(".."));
+        assert!(!is_hidden_dotfile("main.rs"));
+    }
+
+    #[test]
+    fn test_format_file_size_label() {
+        assert_eq!(format_file_size_label(512), "512 B");
+        assert_eq!(format_file_size_label(2048), "2.0 KB");
+        assert_eq!(format_file_size_label(1_048_576), "1.0 MB");
+    }
+
+    #[test]
+    fn test_language_name_from_extension() {
+        assert_eq!(language_name_from_extension(".rs"), "Rust");
+        assert_eq!(language_name_from_extension("tsx"), "TypeScript");
+        assert_eq!(language_name_from_extension("unknown"), "Plain Text");
+    }
+
+    #[test]
+    fn test_is_markdown_file_extension() {
+        assert!(is_markdown_file_extension(".md"));
+        assert!(is_markdown_file_extension("mdx"));
+        assert!(!is_markdown_file_extension("rs"));
+    }
+
+    #[test]
+    fn test_format_encoding_status_label() {
+        assert_eq!(format_encoding_status_label("utf-8", false), "UTF-8");
+        assert_eq!(
+            format_encoding_status_label("utf-8", true),
+            "UTF-8 with BOM"
+        );
+    }
+
+    #[test]
+    fn test_is_ignored_workspace_dir() {
+        assert!(is_ignored_workspace_dir("node_modules"));
+        assert!(is_ignored_workspace_dir("target"));
+        assert!(!is_ignored_workspace_dir("src"));
+    }
+
+    #[test]
+    fn test_format_terminal_exit_code_label() {
+        assert_eq!(format_terminal_exit_code_label(0), "Exited (0)");
+        assert_eq!(format_terminal_exit_code_label(1), "Failed (1)");
+    }
+
+    #[test]
+    fn test_short_git_commit_hash() {
+        assert_eq!(short_git_commit_hash("abcdef1234567890"), "abcdef1");
+        assert_eq!(short_git_commit_hash("abc"), "abc");
+    }
+
+    #[test]
+    fn test_format_notification_badge_count() {
+        assert_eq!(format_notification_badge_count(0), "");
+        assert_eq!(format_notification_badge_count(5), "5");
+        assert_eq!(format_notification_badge_count(120), "99+");
+    }
+
+    #[test]
+    fn test_clamp_editor_tab_size() {
+        assert_eq!(clamp_editor_tab_size(0), 1);
+        assert_eq!(clamp_editor_tab_size(4), 4);
+        assert_eq!(clamp_editor_tab_size(16), 8);
+    }
+
+    #[test]
+    fn test_count_diff_added_removed() {
+        let diff = "--- a\n+++ b\n+added\n-removed\n context";
+        assert_eq!(count_diff_added_removed(diff), (1, 1));
+    }
+
+    #[test]
+    fn test_is_selection_non_empty() {
+        assert!(!is_selection_non_empty(1, 5, 1, 5));
+        assert!(is_selection_non_empty(1, 5, 1, 10));
+        assert!(is_selection_non_empty(1, 5, 2, 5));
+    }
+
+    #[test]
+    fn test_clamp_aux_sidebar_width_px() {
+        assert_eq!(clamp_aux_sidebar_width_px(50.0, 100.0, 400.0), 100.0);
+        assert_eq!(clamp_aux_sidebar_width_px(250.0, 100.0, 400.0), 250.0);
+        assert_eq!(clamp_aux_sidebar_width_px(500.0, 100.0, 400.0), 400.0);
+    }
+
+    #[test]
+    fn test_bottom_panel_height_stays_within_short_viewport() {
+        let available_height = 520.0;
+        let panel_height = clamp_panel_height_px(600.0, available_height - 150.0);
+        assert!(panel_height <= available_height - 150.0);
+        assert!(available_height - panel_height >= 150.0);
+    }
+
+    #[test]
+    fn test_editor_column_budget_accounts_for_both_sidebars() {
+        let window_width = 1120.0;
+        let activity_width = activity_bar_width(false);
+        let left_width = 150.0;
+        let chat_width = 200.0;
+        let editor_min = 320.0;
+        let max_left = (window_width - activity_width - left_width - chat_width - editor_min)
+            .clamp(150.0, (window_width * 0.36).clamp(180.0, 520.0));
+        assert!(activity_width + max_left + left_width + chat_width + editor_min <= window_width);
+    }
+
+    #[test]
+    fn test_narrow_layout_keeps_editor_column_visible() {
+        for screen_w in [640.0_f32, 768.0, 1024.0] {
+            let activity_w = activity_bar_width(false);
+            let right_w = if screen_w < 760.0 {
+                120.0
+            } else if screen_w < 900.0 {
+                150.0
+            } else {
+                200.0
+            };
+            let center_min = 320.0_f32.min((screen_w - activity_w - right_w).max(180.0));
+            let left_panel_w = if screen_w < 900.0 {
+                150.0_f32.min((screen_w - activity_w - right_w - center_min).max(0.0))
+            } else {
+                150.0
+            };
+            let max_left = (screen_w * 0.36).clamp(180.0, 520.0);
+            let effective_max_left = if screen_w < 760.0 {
+                (screen_w - activity_w - left_panel_w - right_w - center_min).max(0.0)
+            } else if screen_w < 900.0 {
+                (screen_w - activity_w - left_panel_w - right_w - center_min).max(0.0)
+            } else {
+                (screen_w - activity_w - left_panel_w - right_w - center_min).clamp(150.0, max_left)
+            };
+            assert!(
+                activity_w + left_panel_w + effective_max_left + right_w + center_min <= screen_w
+            );
+        }
+    }
+
+    #[test]
+    fn test_format_statusbar_ln_col() {
+        assert_eq!(format_statusbar_ln_col(12, 8), "Ln 12, Col 8");
+    }
+
+    #[test]
+    fn test_is_dark_rgb_background() {
+        assert!(is_dark_rgb_background(30, 30, 30));
+        assert!(!is_dark_rgb_background(245, 245, 245));
+    }
+
+    #[test]
+    fn test_format_rgb_hex() {
+        assert_eq!(format_rgb_hex(0x1e, 0x29, 0x3b), "#1e293b");
+    }
+
+    #[test]
+    fn test_is_http_or_https_url() {
+        assert!(is_http_or_https_url("https://example.com"));
+        assert!(is_http_or_https_url("HTTP://localhost:8080"));
+        assert!(!is_http_or_https_url("file:///tmp/a.rs"));
+    }
+
+    #[test]
+    fn test_is_rust_source_path() {
+        assert!(is_rust_source_path("src/main.rs"));
+        assert!(!is_rust_source_path("src/app.ts"));
+    }
+
+    #[test]
+    fn test_is_json_config_path() {
+        assert!(is_json_config_path("settings.json"));
+        assert!(is_json_config_path("tsconfig.jsonc"));
+        assert!(!is_json_config_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_toml_config_path() {
+        assert!(is_toml_config_path("Cargo.toml"));
+        assert!(!is_toml_config_path("Cargo.lock"));
+    }
+
+    #[test]
+    fn test_is_yaml_config_path() {
+        assert!(is_yaml_config_path("ci.yml"));
+        assert!(is_yaml_config_path("config.yaml"));
+        assert!(!is_yaml_config_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_lockfile_path() {
+        assert!(is_lockfile_path("Cargo.lock"));
+        assert!(is_lockfile_path("web/package-lock.json"));
+        assert!(!is_lockfile_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_git_status_code_label() {
+        assert_eq!(git_status_code_label('M'), "Modified");
+        assert_eq!(git_status_code_label('?'), "Untracked");
+        assert_eq!(git_status_code_label('X'), "Unknown");
+    }
+
+    #[test]
+    fn test_has_git_conflict_markers() {
+        assert!(has_git_conflict_markers(
+            "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main"
+        ));
+        assert!(!has_git_conflict_markers("fn main() {}"));
+    }
+
+    #[test]
+    fn test_ensure_final_newline() {
+        assert_eq!(ensure_final_newline("abc"), "abc\n");
+        assert_eq!(ensure_final_newline("abc\n"), "abc\n");
+        assert_eq!(ensure_final_newline(""), "");
+    }
+
+    #[test]
+    fn test_strip_utf8_bom() {
+        assert_eq!(strip_utf8_bom("\u{feff}hello"), "hello");
+        assert_eq!(strip_utf8_bom("hello"), "hello");
+    }
+
+    #[test]
+    fn test_split_filename_ext() {
+        assert_eq!(split_filename_ext("src/main.rs"), ("main", "rs"));
+        assert_eq!(split_filename_ext(".gitignore"), (".gitignore", ""));
+    }
+
+    #[test]
+    fn test_is_blank_buffer() {
+        assert!(is_blank_buffer("  \n\t "));
+        assert!(!is_blank_buffer("fn main() {}"));
+    }
+
+    #[test]
+    fn test_format_selection_count_badge() {
+        assert_eq!(format_selection_count_badge(0), "");
+        assert_eq!(format_selection_count_badge(12), "(12 selected)");
+    }
+
+    #[test]
+    fn test_is_env_config_file() {
+        assert!(is_env_config_file(".env"));
+        assert!(is_env_config_file("app/.env.local"));
+        assert!(!is_env_config_file("env.rs"));
+    }
+
+    #[test]
+    fn test_leading_indent_columns() {
+        assert_eq!(leading_indent_columns("    fn main()", 4), 4);
+        assert_eq!(leading_indent_columns("\t  let x = 1;", 4), 6);
+    }
+
+    #[test]
+    fn test_is_powershell_executable() {
+        assert!(is_powershell_executable("powershell.exe"));
+        assert!(is_powershell_executable("/usr/bin/pwsh"));
+        assert!(!is_powershell_executable("/bin/bash"));
+    }
+
+    #[test]
+    fn test_is_test_source_path() {
+        assert!(is_test_source_path("src/auth_test.rs"));
+        assert!(is_test_source_path("app.spec.ts"));
+        assert!(!is_test_source_path("src/main.rs"));
+    }
+
+    #[test]
+    fn test_is_loopback_host() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(!is_loopback_host("example.com"));
+    }
+
+    #[test]
+    fn test_mask_api_key_preview() {
+        assert_eq!(mask_api_key_preview("sk-1234567890abcd"), "sk-1...abcd");
+        assert_eq!(mask_api_key_preview("short"), "*****");
+    }
+
+    #[test]
+    fn test_format_token_usage_label() {
+        assert_eq!(format_token_usage_label(1500, 8000), "1500/8000 tok");
+    }
+
+    #[test]
+    fn test_clamp_editor_font_size() {
+        assert_eq!(clamp_editor_font_size(4.0), 8.0);
+        assert_eq!(clamp_editor_font_size(14.0), 14.0);
+        assert_eq!(clamp_editor_font_size(72.0), 48.0);
+    }
+
+    #[test]
+    fn test_is_comment_line() {
+        assert!(is_comment_line("  // hello"));
+        assert!(is_comment_line("# python"));
+        assert!(!is_comment_line("let x = 1;"));
+    }
+
+    #[test]
+    fn test_is_image_file_extension() {
+        assert!(is_image_file_extension(".png"));
+        assert!(is_image_file_extension("svg"));
+        assert!(!is_image_file_extension("rs"));
+    }
+
+    #[test]
+    fn test_is_ssh_git_remote() {
+        assert!(is_ssh_git_remote("git@github.com:user/repo.git"));
+        assert!(is_ssh_git_remote("ssh://git@github.com/user/repo.git"));
+        assert!(!is_ssh_git_remote("https://github.com/user/repo.git"));
+    }
+
+    #[test]
+    fn test_format_pinned_tab_title() {
+        assert_eq!(format_pinned_tab_title("main.rs", true), "[P] main.rs");
+        assert_eq!(format_pinned_tab_title("main.rs", false), "main.rs");
+    }
+
+    #[test]
+    fn test_is_whitespace_only_line() {
+        assert!(is_whitespace_only_line("   \t "));
+        assert!(!is_whitespace_only_line("  x "));
+    }
+
+    #[test]
+    fn test_is_cargo_manifest_path() {
+        assert!(is_cargo_manifest_path("crates/dardcor-editor/Cargo.toml"));
+        assert!(!is_cargo_manifest_path("Cargo.lock"));
+    }
+
+    #[test]
+    fn test_is_package_json_path() {
+        assert!(is_package_json_path("web/package.json"));
+        assert!(!is_package_json_path("package-lock.json"));
+    }
+
+    #[test]
+    fn test_is_readme_path() {
+        assert!(is_readme_path("README.md"));
+        assert!(is_readme_path("docs/readme.txt"));
+        assert!(!is_readme_path("src/main.rs"));
+    }
+
+    #[test]
+    fn test_is_license_path() {
+        assert!(is_license_path("LICENSE"));
+        assert!(is_license_path("LICENSE.md"));
+        assert!(!is_license_path("src/lib.rs"));
+    }
+
+    #[test]
+    fn test_is_dockerfile_path() {
+        assert!(is_dockerfile_path("Dockerfile"));
+        assert!(is_dockerfile_path("docker/Dockerfile.prod"));
+        assert!(!is_dockerfile_path("compose.yml"));
+    }
+
+    #[test]
+    fn test_is_makefile_path() {
+        assert!(is_makefile_path("Makefile"));
+        assert!(is_makefile_path("build/GNUmakefile"));
+        assert!(!is_makefile_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_sql_script_path() {
+        assert!(is_sql_script_path("migrations/001_init.sql"));
+        assert!(!is_sql_script_path("schema.rs"));
+    }
+
+    #[test]
+    fn test_is_shell_script_path() {
+        assert!(is_shell_script_path("scripts/build.sh"));
+        assert!(is_shell_script_path("setup.ps1"));
+        assert!(!is_shell_script_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_stylesheet_path() {
+        assert!(is_stylesheet_path("styles/app.css"));
+        assert!(is_stylesheet_path("theme.scss"));
+        assert!(!is_stylesheet_path("index.html"));
+    }
+
+    #[test]
+    fn test_is_html_template_path() {
+        assert!(is_html_template_path("index.html"));
+        assert!(is_html_template_path("page.htm"));
+        assert!(!is_html_template_path("app.css"));
+    }
+
+    #[test]
+    fn test_is_python_source_path() {
+        assert!(is_python_source_path("app.py"));
+        assert!(is_python_source_path("types.pyi"));
+        assert!(!is_python_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_typescript_source_path() {
+        assert!(is_typescript_source_path("src/app.tsx"));
+        assert!(is_typescript_source_path("mod.mts"));
+        assert!(!is_typescript_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_javascript_source_path() {
+        assert!(is_javascript_source_path("src/app.jsx"));
+        assert!(is_javascript_source_path("mod.mjs"));
+        assert!(!is_javascript_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_go_source_path() {
+        assert!(is_go_source_path("cmd/server/main.go"));
+        assert!(!is_go_source_path("go.mod"));
+    }
+
+    #[test]
+    fn test_is_c_cpp_source_path() {
+        assert!(is_c_cpp_source_path("src/engine.cpp"));
+        assert!(is_c_cpp_source_path("include/api.h"));
+        assert!(!is_c_cpp_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_jvm_source_path() {
+        assert!(is_jvm_source_path("Main.java"));
+        assert!(is_jvm_source_path("build.gradle.kts"));
+        assert!(!is_jvm_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_ruby_source_path() {
+        assert!(is_ruby_source_path("app.rb"));
+        assert!(is_ruby_source_path("Gemfile"));
+        assert!(!is_ruby_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_php_source_path() {
+        assert!(is_php_source_path("index.php"));
+        assert!(is_php_source_path("view.phtml"));
+        assert!(!is_php_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_swift_source_path() {
+        assert!(is_swift_source_path("AppDelegate.swift"));
+        assert!(!is_swift_source_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_dart_source_path() {
+        assert!(is_dart_source_path("lib/main.dart"));
+        assert!(!is_dart_source_path("pubspec.yaml"));
+    }
+
+    #[test]
+    fn test_is_sfc_component_path() {
+        assert!(is_sfc_component_path("App.vue"));
+        assert!(is_sfc_component_path("Counter.svelte"));
+        assert!(!is_sfc_component_path("App.tsx"));
+    }
+
+    #[test]
+    fn test_is_xml_markup_path() {
+        assert!(is_xml_markup_path("pom.xml"));
+        assert!(is_xml_markup_path("Info.plist"));
+        assert!(!is_xml_markup_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_svg_vector_path() {
+        assert!(is_svg_vector_path("logo.svg"));
+        assert!(is_svg_vector_path("icons/Arrow.SVG"));
+        assert!(!is_svg_vector_path("logo.png"));
+    }
+
+    #[test]
+    fn test_is_wasm_binary_path() {
+        assert!(is_wasm_binary_path("pkg/app.wasm"));
+        assert!(is_wasm_binary_path("module.wat"));
+        assert!(!is_wasm_binary_path("app.rs"));
+    }
+
+    #[test]
+    fn test_is_archive_file_path() {
+        assert!(is_archive_file_path("release.zip"));
+        assert!(is_archive_file_path("bundle.tar.gz"));
+        assert!(!is_archive_file_path("main.rs"));
+    }
+
+    #[test]
+    fn test_is_font_asset_path() {
+        assert!(is_font_asset_path("Inter.woff2"));
+        assert!(is_font_asset_path("JetBrainsMono.ttf"));
+        assert!(!is_font_asset_path("style.css"));
+    }
+
+    #[test]
+    fn test_is_audio_asset_path() {
+        assert!(is_audio_asset_path("sound.mp3"));
+        assert!(is_audio_asset_path("alert.wav"));
+        assert!(!is_audio_asset_path("video.mp4"));
+    }
+
+    #[test]
+    fn test_is_video_asset_path() {
+        assert!(is_video_asset_path("demo.mp4"));
+        assert!(is_video_asset_path("clip.webm"));
+        assert!(!is_video_asset_path("sound.mp3"));
+    }
+
+    #[test]
+    fn test_is_pdf_document_path() {
+        assert!(is_pdf_document_path("manual.pdf"));
+        assert!(is_pdf_document_path("docs/Spec.PDF"));
+        assert!(!is_pdf_document_path("manual.md"));
+    }
+
+    #[test]
+    fn test_is_csv_table_path() {
+        assert!(is_csv_table_path("data.csv"));
+        assert!(is_csv_table_path("records.tsv"));
+        assert!(!is_csv_table_path("data.json"));
+    }
+
+    #[test]
+    fn test_is_log_file_path() {
+        assert!(is_log_file_path("server.log"));
+        assert!(is_log_file_path("logs/App.LOG"));
+        assert!(!is_log_file_path("server.txt"));
+    }
+
+    #[test]
+    fn test_is_certificate_or_key_path() {
+        assert!(is_certificate_or_key_path("cert.pem"));
+        assert!(is_certificate_or_key_path("tls/server.key"));
+        assert!(!is_certificate_or_key_path("config.toml"));
+    }
+
+    #[test]
+    fn test_is_graphql_schema_path() {
+        assert!(is_graphql_schema_path("schema.graphql"));
+        assert!(is_graphql_schema_path("queries.gql"));
+        assert!(!is_graphql_schema_path("schema.sql"));
+    }
+
+    #[test]
+    fn test_is_protobuf_schema_path() {
+        assert!(is_protobuf_schema_path("service.proto"));
+        assert!(is_protobuf_schema_path("api/V1.PROTO"));
+        assert!(!is_protobuf_schema_path("service.rs"));
+    }
+
+    #[test]
+    fn test_is_terraform_config_path() {
+        assert!(is_terraform_config_path("main.tf"));
+        assert!(is_terraform_config_path("prod.tfvars"));
+        assert!(!is_terraform_config_path("main.yaml"));
+    }
+
+    #[test]
+    fn test_is_prisma_schema_path() {
+        assert!(is_prisma_schema_path("prisma/schema.prisma"));
+        assert!(is_prisma_schema_path("Models.PRISMA"));
+        assert!(!is_prisma_schema_path("schema.sql"));
+    }
+
+    #[test]
+    fn test_is_sourcemap_path() {
+        assert!(is_sourcemap_path("bundle.js.map"));
+        assert!(is_sourcemap_path("styles.css.map"));
+        assert!(!is_sourcemap_path("bundle.js"));
+    }
+
+    #[test]
+    fn test_is_minified_asset_path() {
+        assert!(is_minified_asset_path("app.min.js"));
+        assert!(is_minified_asset_path("theme.min.css"));
+        assert!(!is_minified_asset_path("app.js"));
+    }
+
+    #[test]
+    fn test_is_typescript_declaration_path() {
+        assert!(is_typescript_declaration_path("types/index.d.ts"));
+        assert!(is_typescript_declaration_path("env.d.mts"));
+        assert!(!is_typescript_declaration_path("index.ts"));
+    }
+
+    #[test]
+    fn test_is_jupyter_notebook_path() {
+        assert!(is_jupyter_notebook_path("analysis.ipynb"));
+        assert!(is_jupyter_notebook_path("notebooks/Train.IPYNB"));
+        assert!(!is_jupyter_notebook_path("analysis.py"));
+    }
+
+    #[test]
+    fn test_is_ini_config_path() {
+        assert!(is_ini_config_path("php.ini"));
+        assert!(is_ini_config_path("setup.cfg"));
+        assert!(is_ini_config_path("nginx.conf"));
+        assert!(!is_ini_config_path("config.toml"));
+    }
+
+    #[test]
+    fn test_is_lua_script_path() {
+        assert!(is_lua_script_path("init.lua"));
+        assert!(is_lua_script_path("scripts/Main.LUA"));
+        assert!(!is_lua_script_path("init.py"));
+    }
+
+    #[test]
+    fn test_is_r_script_path() {
+        assert!(is_r_script_path("analysis.r"));
+        assert!(is_r_script_path("report.Rmd"));
+        assert!(!is_r_script_path("analysis.rs"));
+    }
+
+    #[test]
+    fn test_is_elixir_source_path() {
+        assert!(is_elixir_source_path("lib/app.ex"));
+        assert!(is_elixir_source_path("mix.exs"));
+        assert!(!is_elixir_source_path("app.erl"));
+    }
+
+    #[test]
+    fn test_is_haskell_source_path() {
+        assert!(is_haskell_source_path("Main.hs"));
+        assert!(is_haskell_source_path("Spec.lhs"));
+        assert!(!is_haskell_source_path("Main.rs"));
+    }
+
+    #[test]
+    fn test_is_scala_source_path() {
+        assert!(is_scala_source_path("App.scala"));
+        assert!(is_scala_source_path("build.sc"));
+        assert!(!is_scala_source_path("App.java"));
+    }
+
+    #[test]
+    fn test_is_zig_source_path() {
+        assert!(is_zig_source_path("src/main.zig"));
+        assert!(is_zig_source_path("build.zig.zon"));
+        assert!(!is_zig_source_path("main.c"));
+    }
+
+    #[test]
+    fn test_is_nix_expression_path() {
+        assert!(is_nix_expression_path("flake.nix"));
+        assert!(is_nix_expression_path("shell/Default.NIX"));
+        assert!(!is_nix_expression_path("flake.lock"));
+    }
+
+    #[test]
+    fn test_is_cmake_build_path() {
+        assert!(is_cmake_build_path("CMakeLists.txt"));
+        assert!(is_cmake_build_path("cmake/FindFoo.cmake"));
+        assert!(!is_cmake_build_path("Makefile"));
+    }
+
+    #[test]
+    fn test_is_gradle_build_path() {
+        assert!(is_gradle_build_path("build.gradle"));
+        assert!(is_gradle_build_path("settings.gradle.kts"));
+        assert!(!is_gradle_build_path("pom.xml"));
+    }
+
+    #[test]
+    fn test_is_bazel_build_path() {
+        assert!(is_bazel_build_path("BUILD.bazel"));
+        assert!(is_bazel_build_path("defs.bzl"));
+        assert!(!is_bazel_build_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_powershell_script_path() {
+        assert!(is_powershell_script_path("deploy.ps1"));
+        assert!(is_powershell_script_path("utils.psm1"));
+        assert!(!is_powershell_script_path("deploy.sh"));
+    }
+
+    #[test]
+    fn test_is_windows_batch_path() {
+        assert!(is_windows_batch_path("build.bat"));
+        assert!(is_windows_batch_path("run.cmd"));
+        assert!(!is_windows_batch_path("build.sh"));
+    }
+
+    #[test]
+    fn test_is_cargo_lock_path() {
+        assert!(is_cargo_lock_path("Cargo.lock"));
+        assert!(is_cargo_lock_path("workspace/Cargo.lock"));
+        assert!(!is_cargo_lock_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_git_meta_file_path() {
+        assert!(is_git_meta_file_path(".gitignore"));
+        assert!(is_git_meta_file_path("repo/.gitattributes"));
+        assert!(!is_git_meta_file_path("README.md"));
+    }
+
+    #[test]
+    fn test_is_editorconfig_path() {
+        assert!(is_editorconfig_path(".editorconfig"));
+        assert!(is_editorconfig_path("sub/.editorconfig"));
+        assert!(!is_editorconfig_path("config.json"));
+    }
+
+    #[test]
+    fn test_is_tsconfig_path() {
+        assert!(is_tsconfig_path("tsconfig.json"));
+        assert!(is_tsconfig_path("apps/web/tsconfig.build.json"));
+        assert!(!is_tsconfig_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_eslint_config_path() {
+        assert!(is_eslint_config_path(".eslintrc.json"));
+        assert!(is_eslint_config_path("eslint.config.mjs"));
+        assert!(!is_eslint_config_path("tsconfig.json"));
+    }
+
+    #[test]
+    fn test_is_prettier_config_path() {
+        assert!(is_prettier_config_path(".prettierrc"));
+        assert!(is_prettier_config_path("prettier.config.js"));
+        assert!(!is_prettier_config_path(".eslintrc.json"));
+    }
+
+    #[test]
+    fn test_is_docker_compose_path() {
+        assert!(is_docker_compose_path("docker-compose.yml"));
+        assert!(is_docker_compose_path("infra/docker-compose.prod.yaml"));
+        assert!(!is_docker_compose_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_helm_chart_path() {
+        assert!(is_helm_chart_path("charts/app/Chart.yaml"));
+        assert!(is_helm_chart_path("values.yaml"));
+        assert!(!is_helm_chart_path("deployment.yaml"));
+    }
+
+    #[test]
+    fn test_is_github_workflow_path() {
+        assert!(is_github_workflow_path(".github/workflows/ci.yml"));
+        assert!(is_github_workflow_path(".github\\workflows\\release.yaml"));
+        assert!(!is_github_workflow_path("ci.yml"));
+    }
+
+    #[test]
+    fn test_is_gitlab_ci_path() {
+        assert!(is_gitlab_ci_path(".gitlab-ci.yml"));
+        assert!(is_gitlab_ci_path("repo/.gitlab-ci.yml"));
+        assert!(!is_gitlab_ci_path("gitlab.yml"));
+    }
+
+    #[test]
+    fn test_is_kustomization_path() {
+        assert!(is_kustomization_path("k8s/kustomization.yaml"));
+        assert!(is_kustomization_path("kustomization.yml"));
+        assert!(!is_kustomization_path("values.yaml"));
+    }
+
+    #[test]
+    fn test_is_ansible_inventory_path() {
+        assert!(is_ansible_inventory_path("ansible.cfg"));
+        assert!(is_ansible_inventory_path("prod/inventory.yml"));
+        assert!(!is_ansible_inventory_path("playbook.md"));
+    }
+
+    #[test]
+    fn test_is_procfile_path() {
+        assert!(is_procfile_path("Procfile"));
+        assert!(is_procfile_path("Procfile.dev"));
+        assert!(!is_procfile_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_justfile_path() {
+        assert!(is_justfile_path("justfile"));
+        assert!(is_justfile_path("repo/.justfile"));
+        assert!(!is_justfile_path("Makefile"));
+    }
+
+    #[test]
+    fn test_is_renovate_config_path() {
+        assert!(is_renovate_config_path("renovate.json"));
+        assert!(is_renovate_config_path(".github/renovate.json5"));
+        assert!(!is_renovate_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_dependabot_config_path() {
+        assert!(is_dependabot_config_path(".github/dependabot.yml"));
+        assert!(is_dependabot_config_path(".github\\dependabot.yaml"));
+        assert!(!is_dependabot_config_path("dependabot.yml"));
+    }
+
+    #[test]
+    fn test_is_devcontainer_config_path() {
+        assert!(is_devcontainer_config_path(
+            ".devcontainer/devcontainer.json"
+        ));
+        assert!(is_devcontainer_config_path(".devcontainer.json"));
+        assert!(!is_devcontainer_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_npmrc_config_path() {
+        assert!(is_npmrc_config_path(".npmrc"));
+        assert!(is_npmrc_config_path("app/.npmrc"));
+        assert!(!is_npmrc_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_nvmrc_config_path() {
+        assert!(is_nvmrc_config_path(".nvmrc"));
+        assert!(is_nvmrc_config_path("repo/.nvmrc"));
+        assert!(!is_nvmrc_config_path(".npmrc"));
+    }
+
+    #[test]
+    fn test_is_python_requirements_path() {
+        assert!(is_python_requirements_path("requirements.txt"));
+        assert!(is_python_requirements_path("reqs/requirements-dev.txt"));
+        assert!(!is_python_requirements_path("pyproject.toml"));
+    }
+
+    #[test]
+    fn test_is_pyproject_toml_path() {
+        assert!(is_pyproject_toml_path("pyproject.toml"));
+        assert!(is_pyproject_toml_path("service/pyproject.toml"));
+        assert!(!is_pyproject_toml_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_gemfile_path() {
+        assert!(is_gemfile_path("Gemfile"));
+        assert!(is_gemfile_path("Gemfile.lock"));
+        assert!(!is_gemfile_path("Rakefile"));
+    }
+
+    #[test]
+    fn test_is_composer_json_path() {
+        assert!(is_composer_json_path("composer.json"));
+        assert!(is_composer_json_path("php/composer.lock"));
+        assert!(!is_composer_json_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_pubspec_yaml_path() {
+        assert!(is_pubspec_yaml_path("pubspec.yaml"));
+        assert!(is_pubspec_yaml_path("flutter_app/pubspec.lock"));
+        assert!(!is_pubspec_yaml_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_go_mod_path() {
+        assert!(is_go_mod_path("go.mod"));
+        assert!(is_go_mod_path("services/api/go.sum"));
+        assert!(!is_go_mod_path("main.go"));
+    }
+
+    #[test]
+    fn test_is_maven_pom_path() {
+        assert!(is_maven_pom_path("pom.xml"));
+        assert!(is_maven_pom_path("module/pom.xml"));
+        assert!(!is_maven_pom_path("build.gradle"));
+    }
+
+    #[test]
+    fn test_is_js_lockfile_path() {
+        assert!(is_js_lockfile_path("pnpm-lock.yaml"));
+        assert!(is_js_lockfile_path("web/package-lock.json"));
+        assert!(is_js_lockfile_path("bun.lock"));
+        assert!(!is_js_lockfile_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_cargo_config_path() {
+        assert!(is_cargo_config_path(".cargo/config.toml"));
+        assert!(is_cargo_config_path("repo\\.cargo\\config"));
+        assert!(!is_cargo_config_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_rust_toolchain_path() {
+        assert!(is_rust_toolchain_path("rust-toolchain.toml"));
+        assert!(is_rust_toolchain_path("repo/rust-toolchain"));
+        assert!(!is_rust_toolchain_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_clippy_config_path() {
+        assert!(is_clippy_config_path("clippy.toml"));
+        assert!(is_clippy_config_path("repo/.clippy.toml"));
+        assert!(!is_clippy_config_path("rustfmt.toml"));
+    }
+
+    #[test]
+    fn test_is_rustfmt_config_path() {
+        assert!(is_rustfmt_config_path("rustfmt.toml"));
+        assert!(is_rustfmt_config_path("repo/.rustfmt.toml"));
+        assert!(!is_rustfmt_config_path("clippy.toml"));
+    }
+
+    #[test]
+    fn test_is_cargo_deny_path() {
+        assert!(is_cargo_deny_path("deny.toml"));
+        assert!(is_cargo_deny_path("ci/deny.toml"));
+        assert!(!is_cargo_deny_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_biome_config_path() {
+        assert!(is_biome_config_path("biome.json"));
+        assert!(is_biome_config_path("web/biome.jsonc"));
+        assert!(!is_biome_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_turborepo_config_path() {
+        assert!(is_turborepo_config_path("turbo.json"));
+        assert!(is_turborepo_config_path("monorepo/turbo.jsonc"));
+        assert!(!is_turborepo_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_vite_config_path() {
+        assert!(is_vite_config_path("vite.config.ts"));
+        assert!(is_vite_config_path("web/vite.config.mts"));
+        assert!(!is_vite_config_path("webpack.config.js"));
+    }
+
+    #[test]
+    fn test_is_nextjs_config_path() {
+        assert!(is_nextjs_config_path("next.config.mjs"));
+        assert!(is_nextjs_config_path("apps/site/next.config.ts"));
+        assert!(!is_nextjs_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_tailwind_config_path() {
+        assert!(is_tailwind_config_path("tailwind.config.ts"));
+        assert!(is_tailwind_config_path("web/tailwind.config.cjs"));
+        assert!(!is_tailwind_config_path("postcss.config.js"));
+    }
+
+    #[test]
+    fn test_is_postcss_config_path() {
+        assert!(is_postcss_config_path("postcss.config.mjs"));
+        assert!(is_postcss_config_path(".postcssrc.json"));
+        assert!(!is_postcss_config_path("tailwind.config.js"));
+    }
+
+    #[test]
+    fn test_is_vitest_config_path() {
+        assert!(is_vitest_config_path("vitest.config.ts"));
+        assert!(is_vitest_config_path("packages/ui/vitest.config.mts"));
+        assert!(!is_vitest_config_path("jest.config.js"));
+    }
+
+    #[test]
+    fn test_is_jest_config_path() {
+        assert!(is_jest_config_path("jest.config.ts"));
+        assert!(is_jest_config_path("apps/api/jest.config.cjs"));
+        assert!(!is_jest_config_path("vitest.config.ts"));
+    }
+
+    #[test]
+    fn test_is_playwright_config_path() {
+        assert!(is_playwright_config_path("playwright.config.ts"));
+        assert!(is_playwright_config_path("e2e/playwright.config.mjs"));
+        assert!(!is_playwright_config_path("jest.config.ts"));
+    }
+
+    #[test]
+    fn test_is_cypress_config_path() {
+        assert!(is_cypress_config_path("cypress.config.ts"));
+        assert!(is_cypress_config_path("tests/cypress.config.js"));
+        assert!(!is_cypress_config_path("playwright.config.ts"));
+    }
+
+    #[test]
+    fn test_is_webpack_config_path() {
+        assert!(is_webpack_config_path("webpack.config.js"));
+        assert!(is_webpack_config_path("build/webpack.config.ts"));
+        assert!(!is_webpack_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_rollup_config_path() {
+        assert!(is_rollup_config_path("rollup.config.mjs"));
+        assert!(is_rollup_config_path("pkg/rollup.config.ts"));
+        assert!(!is_rollup_config_path("webpack.config.js"));
+    }
+
+    #[test]
+    fn test_is_babel_config_path() {
+        assert!(is_babel_config_path("babel.config.js"));
+        assert!(is_babel_config_path(".babelrc.json"));
+        assert!(!is_babel_config_path("tsconfig.json"));
+    }
+
+    #[test]
+    fn test_is_ignore_file_path() {
+        assert!(is_ignore_file_path(".dockerignore"));
+        assert!(is_ignore_file_path("web/.prettierignore"));
+        assert!(!is_ignore_file_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_env_example_path() {
+        assert!(is_env_example_path(".env.example"));
+        assert!(is_env_example_path("config/.env.template"));
+        assert!(!is_env_example_path(".env.local"));
+    }
+
+    #[test]
+    fn test_is_env_file_path() {
+        assert!(is_env_file_path(".env"));
+        assert!(is_env_file_path("apps/web/.env.local"));
+        assert!(!is_env_file_path(".env.example"));
+    }
+
+    #[test]
+    fn test_is_docker_file_path() {
+        assert!(is_docker_file_path("Dockerfile"));
+        assert!(is_docker_file_path("deploy/Dockerfile.prod"));
+        assert!(!is_docker_file_path("docker-compose.yml"));
+    }
+
+    #[test]
+    fn test_is_vagrantfile_path() {
+        assert!(is_vagrantfile_path("Vagrantfile"));
+        assert!(is_vagrantfile_path("infra/vagrantfile"));
+        assert!(!is_vagrantfile_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_tiltfile_path() {
+        assert!(is_tiltfile_path("Tiltfile"));
+        assert!(is_tiltfile_path("dev/api.tiltfile"));
+        assert!(!is_tiltfile_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_skaffold_config_path() {
+        assert!(is_skaffold_config_path("skaffold.yaml"));
+        assert!(is_skaffold_config_path("infra/skaffold.yml"));
+        assert!(!is_skaffold_config_path("Tiltfile"));
+    }
+
+    #[test]
+    fn test_is_earthfile_path() {
+        assert!(is_earthfile_path("Earthfile"));
+        assert!(is_earthfile_path("ci/build.earthfile"));
+        assert!(!is_earthfile_path("Dockerfile"));
+    }
+
+    #[test]
+    fn test_is_nix_flake_path() {
+        assert!(is_nix_flake_path("flake.nix"));
+        assert!(is_nix_flake_path("nix/flake.lock"));
+        assert!(!is_nix_flake_path("default.nix"));
+    }
+
+    #[test]
+    fn test_is_cargo_toml_path() {
+        assert!(is_cargo_toml_path("Cargo.toml"));
+        assert!(is_cargo_toml_path("crates/core/Cargo.toml"));
+        assert!(!is_cargo_toml_path("Cargo.lock"));
+    }
+
+    #[test]
+    fn test_is_deno_json_path() {
+        assert!(is_deno_json_path("deno.json"));
+        assert!(is_deno_json_path("services/api/deno.jsonc"));
+        assert!(!is_deno_json_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_bun_config_path() {
+        assert!(is_bun_config_path("bunfig.toml"));
+        assert!(is_bun_config_path("web/bun.lock"));
+        assert!(!is_bun_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_pnpm_workspace_path() {
+        assert!(is_pnpm_workspace_path("pnpm-workspace.yaml"));
+        assert!(is_pnpm_workspace_path("repo/pnpm-workspace.yml"));
+        assert!(!is_pnpm_workspace_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_nx_config_path() {
+        assert!(is_nx_config_path("nx.json"));
+        assert!(is_nx_config_path("apps/api/project.json"));
+        assert!(!is_nx_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_lerna_config_path() {
+        assert!(is_lerna_config_path("lerna.json"));
+        assert!(is_lerna_config_path("monorepo/lerna.json"));
+        assert!(!is_lerna_config_path("nx.json"));
+    }
+
+    #[test]
+    fn test_is_rush_config_path() {
+        assert!(is_rush_config_path("rush.json"));
+        assert!(is_rush_config_path("repo/rush.json"));
+        assert!(!is_rush_config_path("lerna.json"));
+    }
+
+    #[test]
+    fn test_is_moon_config_path() {
+        assert!(is_moon_config_path("moon.yml"));
+        assert!(is_moon_config_path("apps/web/moon.yaml"));
+        assert!(!is_moon_config_path("nx.json"));
+    }
+
+    #[test]
+    fn test_is_changesets_config_path() {
+        assert!(is_changesets_config_path(".changeset/config.json"));
+        assert!(is_changesets_config_path("repo\\.changeset\\config.json"));
+        assert!(!is_changesets_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_semantic_release_config_path() {
+        assert!(is_semantic_release_config_path(".releaserc.json"));
+        assert!(is_semantic_release_config_path("ci/release.config.mjs"));
+        assert!(!is_semantic_release_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_commitlint_config_path() {
+        assert!(is_commitlint_config_path("commitlint.config.js"));
+        assert!(is_commitlint_config_path("repo/.commitlintrc.json"));
+        assert!(!is_commitlint_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_husky_hook_path() {
+        assert!(is_husky_hook_path(".husky/pre-commit"));
+        assert!(is_husky_hook_path("repo\\.husky\\commit-msg"));
+        assert!(!is_husky_hook_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_lint_staged_config_path() {
+        assert!(is_lint_staged_config_path(".lintstagedrc.json"));
+        assert!(is_lint_staged_config_path("web/lint-staged.config.mjs"));
+        assert!(!is_lint_staged_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_stylelint_config_path() {
+        assert!(is_stylelint_config_path(".stylelintrc.json"));
+        assert!(is_stylelint_config_path("styles/stylelint.config.mjs"));
+        assert!(!is_stylelint_config_path("styles.css"));
+    }
+
+    #[test]
+    fn test_is_storybook_config_path() {
+        assert!(is_storybook_config_path(".storybook/main.ts"));
+        assert!(is_storybook_config_path("apps/ui\\.storybook\\preview.tsx"));
+        assert!(!is_storybook_config_path("src/Button.stories.tsx"));
+    }
+
+    #[test]
+    fn test_is_histoire_config_path() {
+        assert!(is_histoire_config_path("histoire.config.ts"));
+        assert!(is_histoire_config_path("apps/ui/histoire.config.js"));
+        assert!(!is_histoire_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_docusaurus_config_path() {
+        assert!(is_docusaurus_config_path("docusaurus.config.js"));
+        assert!(is_docusaurus_config_path("docs/docusaurus.config.ts"));
+        assert!(!is_docusaurus_config_path("sidebars.js"));
+    }
+
+    #[test]
+    fn test_is_astro_config_path() {
+        assert!(is_astro_config_path("astro.config.mjs"));
+        assert!(is_astro_config_path("site/astro.config.ts"));
+        assert!(!is_astro_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_nuxt_config_path() {
+        assert!(is_nuxt_config_path("nuxt.config.ts"));
+        assert!(is_nuxt_config_path("apps/web/nuxt.config.mjs"));
+        assert!(!is_nuxt_config_path("next.config.js"));
+    }
+
+    #[test]
+    fn test_is_svelte_config_path() {
+        assert!(is_svelte_config_path("svelte.config.js"));
+        assert!(is_svelte_config_path("apps/web/svelte.config.ts"));
+        assert!(!is_svelte_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_remix_config_path() {
+        assert!(is_remix_config_path("remix.config.js"));
+        assert!(is_remix_config_path("apps/web/remix.config.ts"));
+        assert!(!is_remix_config_path("vite.config.ts"));
+    }
+
+    #[test]
+    fn test_is_gatsby_config_path() {
+        assert!(is_gatsby_config_path("gatsby-config.js"));
+        assert!(is_gatsby_config_path("site/gatsby-config.ts"));
+        assert!(!is_gatsby_config_path("next.config.js"));
+    }
+
+    #[test]
+    fn test_is_angular_config_path() {
+        assert!(is_angular_config_path("angular.json"));
+        assert!(is_angular_config_path("apps/admin/angular.json"));
+        assert!(!is_angular_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_capacitor_config_path() {
+        assert!(is_capacitor_config_path("capacitor.config.ts"));
+        assert!(is_capacitor_config_path("mobile/capacitor.config.json"));
+        assert!(!is_capacitor_config_path("angular.json"));
+    }
+
+    #[test]
+    fn test_is_tauri_config_path() {
+        assert!(is_tauri_config_path("src-tauri/tauri.conf.json"));
+        assert!(is_tauri_config_path("tauri.conf.json5"));
+        assert!(!is_tauri_config_path("Cargo.toml"));
+    }
+
+    #[test]
+    fn test_is_electron_builder_config_path() {
+        assert!(is_electron_builder_config_path("electron-builder.yml"));
+        assert!(is_electron_builder_config_path(
+            "build/electron-builder.json"
+        ));
+        assert!(!is_electron_builder_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_expo_config_path() {
+        assert!(is_expo_config_path("app.config.ts"));
+        assert!(is_expo_config_path("mobile/eas.json"));
+        assert!(!is_expo_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_vercel_config_path() {
+        assert!(is_vercel_config_path("vercel.json"));
+        assert!(is_vercel_config_path("apps/web/now.json"));
+        assert!(!is_vercel_config_path("package.json"));
+    }
+
+    #[test]
+    fn test_is_netlify_config_path() {
+        assert!(is_netlify_config_path("netlify.toml"));
+        assert!(is_netlify_config_path("site/netlify.toml"));
+        assert!(!is_netlify_config_path("vercel.json"));
+    }
+
+    #[test]
+    fn test_is_wrangler_config_path() {
+        assert!(is_wrangler_config_path("wrangler.toml"));
+        assert!(is_wrangler_config_path("workers/api/wrangler.jsonc"));
+        assert!(!is_wrangler_config_path("vercel.json"));
+    }
+
+    #[test]
+    fn test_is_fly_config_path() {
+        assert!(is_fly_config_path("fly.toml"));
+        assert!(is_fly_config_path("deploy/fly.toml"));
+        assert!(!is_fly_config_path("wrangler.toml"));
+    }
+
+    #[test]
+    fn test_is_railway_config_path() {
+        assert!(is_railway_config_path("railway.json"));
+        assert!(is_railway_config_path("apps/api/railway.toml"));
+        assert!(!is_railway_config_path("fly.toml"));
+    }
+
+    #[test]
+    fn test_is_render_config_path() {
+        assert!(is_render_config_path("render.yaml"));
+        assert!(is_render_config_path("infra/render.yml"));
+        assert!(!is_render_config_path("fly.toml"));
+    }
+
+    #[test]
+    fn test_is_serverless_config_path() {
+        assert!(is_serverless_config_path("serverless.yml"));
+        assert!(is_serverless_config_path("services/auth/serverless.ts"));
+        assert!(!is_serverless_config_path("render.yaml"));
+    }
+
+    #[test]
+    fn test_is_sst_config_path() {
+        assert!(is_sst_config_path("sst.config.ts"));
+        assert!(is_sst_config_path("infra/sst.config.js"));
+        assert!(!is_sst_config_path("serverless.yml"));
+    }
+
+    #[test]
+    fn test_is_pulumi_config_path() {
+        assert!(is_pulumi_config_path("Pulumi.yaml"));
+        assert!(is_pulumi_config_path("infra/pulumi.yml"));
+        assert!(!is_pulumi_config_path("sst.config.ts"));
+    }
+
+    #[test]
+    fn test_is_bicep_file_path() {
+        assert!(is_bicep_file_path("infra/main.bicep"));
+        assert!(is_bicep_file_path("prod.bicepparam"));
+        assert!(!is_bicep_file_path("main.tf"));
+    }
+
+    #[test]
+    fn test_is_terragrunt_file_path() {
+        assert!(is_terragrunt_file_path("terragrunt.hcl"));
+        assert!(is_terragrunt_file_path("envs/prod/terragrunt.hcl"));
+        assert!(!is_terragrunt_file_path("main.tf"));
+    }
+
+    #[test]
+    fn test_is_packer_file_path() {
+        assert!(is_packer_file_path("ubuntu.pkr.hcl"));
+        assert!(is_packer_file_path("vars/prod.pkrvars.hcl"));
+        assert!(!is_packer_file_path("terragrunt.hcl"));
+    }
+
+    #[test]
+    fn test_is_nomad_file_path() {
+        assert!(is_nomad_file_path("jobs/api.nomad"));
+        assert!(is_nomad_file_path("worker.nomad.hcl"));
+        assert!(!is_nomad_file_path("ubuntu.pkr.hcl"));
+    }
+
+    #[test]
+    fn test_is_waypoint_file_path() {
+        assert!(is_waypoint_file_path("waypoint.hcl"));
+        assert!(is_waypoint_file_path("apps/web/waypoint.hcl"));
+        assert!(!is_waypoint_file_path("jobs/api.nomad"));
+    }
+
+    #[test]
+    fn test_is_consul_config_path() {
+        assert!(is_consul_config_path("consul.hcl"));
+        assert!(is_consul_config_path("etc/consul.json"));
+        assert!(!is_consul_config_path("waypoint.hcl"));
+    }
+
+    #[test]
+    fn test_is_vault_config_path() {
+        assert!(is_vault_config_path("vault.hcl"));
+        assert!(is_vault_config_path("etc/vault.json"));
+        assert!(!is_vault_config_path("consul.hcl"));
+    }
+
+    #[test]
+    fn test_is_boundary_config_path() {
+        assert!(is_boundary_config_path("boundary.hcl"));
+        assert!(is_boundary_config_path("etc/boundary.json"));
+        assert!(!is_boundary_config_path("vault.hcl"));
+    }
+
+    #[test]
+    fn test_is_caddyfile_path() {
+        assert!(is_caddyfile_path("Caddyfile"));
+        assert!(is_caddyfile_path("proxy/site.caddy"));
+        assert!(!is_caddyfile_path("nginx.conf"));
+    }
+
+    #[test]
+    fn test_is_nginx_config_path() {
+        assert!(is_nginx_config_path("nginx.conf"));
+        assert!(is_nginx_config_path("etc/nginx/app.nginx.conf"));
+        assert!(!is_nginx_config_path("Caddyfile"));
+    }
+
+    #[test]
+    fn test_is_traefik_config_path() {
+        assert!(is_traefik_config_path("traefik.yml"));
+        assert!(is_traefik_config_path("proxy/traefik.toml"));
+        assert!(!is_traefik_config_path("nginx.conf"));
+    }
+
+    #[test]
+    fn test_is_haproxy_config_path() {
+        assert!(is_haproxy_config_path("haproxy.cfg"));
+        assert!(is_haproxy_config_path("etc/lb.haproxy.cfg"));
+        assert!(!is_haproxy_config_path("nginx.conf"));
+    }
+
+    #[test]
+    fn test_is_envoy_config_path() {
+        assert!(is_envoy_config_path("envoy.yaml"));
+        assert!(is_envoy_config_path("proxy/envoy.yml"));
+        assert!(!is_envoy_config_path("haproxy.cfg"));
+    }
+
+    #[test]
+    fn test_is_prometheus_config_path() {
+        assert!(is_prometheus_config_path("prometheus.yml"));
+        assert!(is_prometheus_config_path("monitoring/prometheus.yaml"));
+        assert!(!is_prometheus_config_path("envoy.yaml"));
+    }
+
+    #[test]
+    fn test_is_grafana_config_path() {
+        assert!(is_grafana_config_path("grafana.ini"));
+        assert!(is_grafana_config_path("etc/grafana/grafana.ini"));
+        assert!(!is_grafana_config_path("prometheus.yml"));
+    }
+
+    #[test]
+    fn test_is_otel_config_path() {
+        assert!(is_otel_config_path("otel-collector-config.yaml"));
+        assert!(is_otel_config_path("telemetry/otel-collector-config.yml"));
+        assert!(!is_otel_config_path("grafana.ini"));
+    }
+
+    #[test]
+    fn test_is_fluentbit_config_path() {
+        assert!(is_fluentbit_config_path("fluent-bit.conf"));
+        assert!(is_fluentbit_config_path("logging/fluent-bit.yaml"));
+        assert!(!is_fluentbit_config_path("grafana.ini"));
+    }
+
+    #[test]
+    fn test_is_vector_config_path() {
+        assert!(is_vector_config_path("vector.toml"));
+        assert!(is_vector_config_path("logging/vector.yaml"));
+        assert!(!is_vector_config_path("fluent-bit.conf"));
+    }
+
+    #[test]
+    fn test_is_loki_config_path() {
+        assert!(is_loki_config_path("loki-config.yaml"));
+        assert!(is_loki_config_path("monitoring/loki-config.yml"));
+        assert!(!is_loki_config_path("vector.toml"));
+    }
+
+    #[test]
+    fn test_is_tempo_config_path() {
+        assert!(is_tempo_config_path("tempo.yaml"));
+        assert!(is_tempo_config_path("tracing/tempo.yml"));
+        assert!(!is_tempo_config_path("loki-config.yaml"));
+    }
+
+    #[test]
+    fn test_is_mimir_config_path() {
+        assert!(is_mimir_config_path("mimir.yaml"));
+        assert!(is_mimir_config_path("metrics/mimir.yml"));
+        assert!(!is_mimir_config_path("tempo.yaml"));
+    }
+
+    #[test]
+    fn test_is_alertmanager_config_path() {
+        assert!(is_alertmanager_config_path("alertmanager.yml"));
+        assert!(is_alertmanager_config_path("monitoring/alertmanager.yaml"));
+        assert!(!is_alertmanager_config_path("prometheus.yml"));
+    }
+
+    #[test]
+    fn test_is_blackbox_config_path() {
+        assert!(is_blackbox_config_path("blackbox.yml"));
+        assert!(is_blackbox_config_path("probes/blackbox.yaml"));
+        assert!(!is_blackbox_config_path("alertmanager.yml"));
+    }
+
+    #[test]
+    fn test_is_jaeger_config_path() {
+        assert!(is_jaeger_config_path("jaeger.yaml"));
+        assert!(is_jaeger_config_path("tracing/jaeger.yml"));
+        assert!(!is_jaeger_config_path("blackbox.yml"));
+    }
+
+    #[test]
+    fn test_is_zipkin_config_path() {
+        assert!(is_zipkin_config_path("zipkin.yaml"));
+        assert!(is_zipkin_config_path("tracing/zipkin.yml"));
+        assert!(!is_zipkin_config_path("jaeger.yaml"));
+    }
+
+    #[test]
+    fn test_is_datadog_config_path() {
+        assert!(is_datadog_config_path("datadog.yaml"));
+        assert!(is_datadog_config_path("etc/datadog.yml"));
+        assert!(!is_datadog_config_path("zipkin.yaml"));
+    }
+
+    #[test]
+    fn test_is_sentry_config_path() {
+        assert!(is_sentry_config_path(".sentryclirc"));
+        assert!(is_sentry_config_path("apps/web/sentry.client.config.ts"));
+        assert!(!is_sentry_config_path("datadog.yaml"));
+    }
+
+    #[test]
+    fn test_is_codecov_config_path() {
+        assert!(is_codecov_config_path("codecov.yml"));
+        assert!(is_codecov_config_path(".github/.codecov.yml"));
+        assert!(!is_codecov_config_path(".sentryclirc"));
+    }
+
+    #[test]
+    fn test_is_coveralls_config_path() {
+        assert!(is_coveralls_config_path(".coveralls.yml"));
+        assert!(is_coveralls_config_path("ci/coveralls.yml"));
+        assert!(!is_coveralls_config_path("codecov.yml"));
+    }
+
+    #[test]
+    fn test_is_sonarqube_config_path() {
+        assert!(is_sonarqube_config_path("sonar-project.properties"));
+        assert!(is_sonarqube_config_path("ci/.sonarcloud.properties"));
+        assert!(!is_sonarqube_config_path(".coveralls.yml"));
+    }
+
+    #[test]
+    fn test_is_codeclimate_config_path() {
+        assert!(is_codeclimate_config_path(".codeclimate.yml"));
+        assert!(is_codeclimate_config_path("repo/.codeclimate.yaml"));
+        assert!(!is_codeclimate_config_path("sonar-project.properties"));
+    }
+
+    #[test]
+    fn test_is_snyk_config_path() {
+        assert!(is_snyk_config_path(".snyk"));
+        assert!(is_snyk_config_path("security/.snyk.yml"));
+        assert!(!is_snyk_config_path(".codeclimate.yml"));
+    }
+
+    #[test]
+    fn test_is_trivy_config_path() {
+        assert!(is_trivy_config_path("trivy.yaml"));
+        assert!(is_trivy_config_path("ci/.trivyignore"));
+        assert!(!is_trivy_config_path(".snyk"));
+    }
+
+    #[test]
+    fn test_is_semgrep_config_path() {
+        assert!(is_semgrep_config_path(".semgrep.yml"));
+        assert!(is_semgrep_config_path("security/.semgrepignore"));
+        assert!(!is_semgrep_config_path("trivy.yaml"));
+    }
+
+    #[test]
+    fn test_is_gitleaks_config_path() {
+        assert!(is_gitleaks_config_path(".gitleaks.toml"));
+        assert!(is_gitleaks_config_path("ci/.gitleaksignore"));
+        assert!(!is_gitleaks_config_path(".semgrep.yml"));
+    }
+
+    #[test]
+    fn test_is_checkov_config_path() {
+        assert!(is_checkov_config_path(".checkov.yaml"));
+        assert!(is_checkov_config_path("infra/checkov.yaml"));
+        assert!(!is_checkov_config_path(".gitleaks.toml"));
+    }
+
+    #[test]
+    fn test_is_tfsec_config_path() {
+        assert!(is_tfsec_config_path(".tfsec.yml"));
+        assert!(is_tfsec_config_path("infra/tfsec.yml"));
+        assert!(!is_tfsec_config_path(".checkov.yaml"));
+    }
+
+    #[test]
+    fn test_is_tflint_config_path() {
+        assert!(is_tflint_config_path(".tflint.hcl"));
+        assert!(is_tflint_config_path("infra/tflint.hcl"));
+        assert!(!is_tflint_config_path(".tfsec.yml"));
+    }
+
+    #[test]
+    fn test_is_hadolint_config_path() {
+        assert!(is_hadolint_config_path(".hadolint.yaml"));
+        assert!(is_hadolint_config_path("docker/.hadolint.yml"));
+        assert!(!is_hadolint_config_path(".tflint.hcl"));
+    }
+
+    #[test]
+    fn test_is_shellcheck_config_path() {
+        assert!(is_shellcheck_config_path(".shellcheckrc"));
+        assert!(is_shellcheck_config_path("scripts/shellcheckrc"));
+        assert!(!is_shellcheck_config_path(".hadolint.yaml"));
+    }
+
+    #[test]
+    fn test_is_yamllint_config_path() {
+        assert!(is_yamllint_config_path(".yamllint"));
+        assert!(is_yamllint_config_path("ci/.yamllint.yml"));
+        assert!(!is_yamllint_config_path(".shellcheckrc"));
+    }
+
+    #[test]
+    fn test_is_markdownlint_config_path() {
+        assert!(is_markdownlint_config_path(".markdownlint.json"));
+        assert!(is_markdownlint_config_path("docs/.markdownlint.yaml"));
+        assert!(!is_markdownlint_config_path(".yamllint"));
+    }
+
+    #[test]
+    fn test_is_cspell_config_path() {
+        assert!(is_cspell_config_path("cspell.json"));
+        assert!(is_cspell_config_path(".vscode/.cspell.json"));
+        assert!(!is_cspell_config_path(".markdownlint.json"));
+    }
+
+    #[test]
+    fn test_is_vale_config_path() {
+        assert!(is_vale_config_path(".vale.ini"));
+        assert!(is_vale_config_path("docs/vale.ini"));
+        assert!(!is_vale_config_path("cspell.json"));
+    }
+
+    #[test]
+    fn test_is_alex_config_path() {
+        assert!(is_alex_config_path(".alexrc"));
+        assert!(is_alex_config_path("docs/.alexignore"));
+        assert!(!is_alex_config_path(".vale.ini"));
+    }
+
+    #[test]
+    fn test_is_lychee_config_path() {
+        assert!(is_lychee_config_path("lychee.toml"));
+        assert!(is_lychee_config_path(".github/.lycheeignore"));
+        assert!(!is_lychee_config_path(".alexrc"));
+    }
+
+    #[test]
+    fn test_is_typos_config_path() {
+        assert!(is_typos_config_path("_typos.toml"));
+        assert!(is_typos_config_path("ci/typos.toml"));
+        assert!(!is_typos_config_path("lychee.toml"));
+    }
+
+    #[test]
+    fn test_is_codespell_config_path() {
+        assert!(is_codespell_config_path(".codespellrc"));
+        assert!(is_codespell_config_path("ci/codespell.txt"));
+        assert!(!is_codespell_config_path("_typos.toml"));
+    }
+
+    #[test]
+    fn test_is_pre_commit_config_path() {
+        assert!(is_pre_commit_config_path(".pre-commit-config.yaml"));
+        assert!(is_pre_commit_config_path("hooks/.pre-commit-hooks.yaml"));
+        assert!(!is_pre_commit_config_path(".codespellrc"));
+    }
+
+    #[test]
+    fn test_is_lefthook_config_path() {
+        assert!(is_lefthook_config_path("lefthook.yml"));
+        assert!(is_lefthook_config_path("repo/.lefthook.yml"));
+        assert!(!is_lefthook_config_path(".pre-commit-config.yaml"));
+    }
+
+    #[test]
+    fn test_is_danger_config_path() {
+        assert!(is_danger_config_path("dangerfile.ts"));
+        assert!(is_danger_config_path("ci/Dangerfile"));
+        assert!(!is_danger_config_path("lefthook.yml"));
+    }
+
+    #[test]
+    fn test_is_mergify_config_path() {
+        assert!(is_mergify_config_path(".mergify.yml"));
+        assert!(is_mergify_config_path(".github/mergify.yml"));
+        assert!(!is_mergify_config_path("dangerfile.ts"));
+    }
+
+    #[test]
+    fn test_is_bors_config_path() {
+        assert!(is_bors_config_path("bors.toml"));
+        assert!(is_bors_config_path("ci/bors.toml"));
+        assert!(!is_bors_config_path(".mergify.yml"));
+    }
+
+    #[test]
+    fn test_is_kodiak_config_path() {
+        assert!(is_kodiak_config_path(".kodiak.toml"));
+        assert!(is_kodiak_config_path("ci/kodiak.toml"));
+        assert!(!is_kodiak_config_path("bors.toml"));
+    }
+
+    #[test]
+    fn test_is_stale_config_path() {
+        assert!(is_stale_config_path(".github/stale.yml"));
+        assert!(is_stale_config_path("repo/.github/stale.yml"));
+        assert!(!is_stale_config_path("stale.yml"));
+    }
+
+    #[test]
+    fn test_is_labeler_config_path() {
+        assert!(is_labeler_config_path(".github/labeler.yml"));
+        assert!(is_labeler_config_path("repo/.github/labeler.yml"));
+        assert!(!is_labeler_config_path("labeler.yml"));
+    }
+
+    #[test]
+    fn test_is_release_drafter_config_path() {
+        assert!(is_release_drafter_config_path(
+            ".github/release-drafter.yml"
+        ));
+        assert!(is_release_drafter_config_path(
+            "repo/.github/release-drafter.yml"
+        ));
+        assert!(!is_release_drafter_config_path("release-drafter.yml"));
+    }
+
+    #[test]
+    fn test_is_funding_config_path() {
+        assert!(is_funding_config_path(".github/FUNDING.yml"));
+        assert!(is_funding_config_path("repo/.github/funding.yml"));
+        assert!(!is_funding_config_path("funding.yml"));
+    }
+
+    #[test]
+    fn test_is_codeowners_path() {
+        assert!(is_codeowners_path("CODEOWNERS"));
+        assert!(is_codeowners_path(".github/CODEOWNERS"));
+        assert!(!is_codeowners_path(".github/funding.yml"));
+    }
+
+    #[test]
+    fn test_is_contributing_path() {
+        assert!(is_contributing_path("CONTRIBUTING.md"));
+        assert!(is_contributing_path(".github/contributing.md"));
+        assert!(!is_contributing_path("CODEOWNERS"));
+    }
+
+    #[test]
+    fn test_is_security_policy_path() {
+        assert!(is_security_policy_path("SECURITY.md"));
+        assert!(is_security_policy_path(".github/security.md"));
+        assert!(!is_security_policy_path("CONTRIBUTING.md"));
+    }
+
+    #[test]
+    fn test_is_code_of_conduct_path() {
+        assert!(is_code_of_conduct_path("CODE_OF_CONDUCT.md"));
+        assert!(is_code_of_conduct_path(".github/code_of_conduct.md"));
+        assert!(!is_code_of_conduct_path("SECURITY.md"));
+    }
+
+    #[test]
+    fn test_is_support_doc_path() {
+        assert!(is_support_doc_path("SUPPORT.md"));
+        assert!(is_support_doc_path(".github/support.txt"));
+        assert!(!is_support_doc_path("CODE_OF_CONDUCT.md"));
+    }
+
+    #[test]
+    fn test_is_changelog_path() {
+        assert!(is_changelog_path("CHANGELOG.md"));
+        assert!(is_changelog_path("docs/CHANGES.md"));
+        assert!(!is_changelog_path("SUPPORT.md"));
+    }
+
+    #[test]
+    fn test_is_notice_path() {
+        assert!(is_notice_path("NOTICE"));
+        assert!(is_notice_path("docs/NOTICE.txt"));
+        assert!(!is_notice_path("CHANGELOG.md"));
+    }
+
+    #[test]
+    fn test_is_authors_path() {
+        assert!(is_authors_path("AUTHORS"));
+        assert!(is_authors_path("docs/AUTHORS.md"));
+        assert!(!is_authors_path("NOTICE"));
+    }
+
+    #[test]
+    fn test_is_contributors_path() {
+        assert!(is_contributors_path("CONTRIBUTORS"));
+        assert!(is_contributors_path("docs/CONTRIBUTORS.md"));
+        assert!(!is_contributors_path("AUTHORS"));
+    }
+
+    #[test]
+    fn test_is_maintainers_path() {
+        assert!(is_maintainers_path("MAINTAINERS"));
+        assert!(is_maintainers_path("docs/MAINTAINERS.md"));
+        assert!(!is_maintainers_path("CONTRIBUTORS"));
+    }
+
+    #[test]
+    fn test_is_governance_path() {
+        assert!(is_governance_path("GOVERNANCE.md"));
+        assert!(is_governance_path(".github/governance.txt"));
+        assert!(!is_governance_path("MAINTAINERS"));
+    }
+
+    #[test]
+    fn test_is_roadmap_path() {
+        assert!(is_roadmap_path("ROADMAP.md"));
+        assert!(is_roadmap_path("docs/roadmap.txt"));
+        assert!(!is_roadmap_path("GOVERNANCE.md"));
+    }
+
+    #[test]
+    fn test_is_architecture_path() {
+        assert!(is_architecture_path("ARCHITECTURE.md"));
+        assert!(is_architecture_path("docs/architecture.txt"));
+        assert!(!is_architecture_path("ROADMAP.md"));
+    }
+
+    #[test]
+    fn test_is_adr_path() {
+        assert!(is_adr_path("docs/adr/0001-record.md"));
+        assert!(is_adr_path("adr/0002-db.md"));
+        assert!(!is_adr_path("ARCHITECTURE.md"));
+    }
+
+    #[test]
+    fn test_is_rfc_path() {
+        assert!(is_rfc_path("docs/rfc/0001-api.md"));
+        assert!(is_rfc_path("rfcs/0002-auth.md"));
+        assert!(!is_rfc_path("docs/adr/0001-record.md"));
+    }
+
+    #[test]
+    fn test_is_runbook_path() {
+        assert!(is_runbook_path("ops/runbooks/outage.md"));
+        assert!(is_runbook_path("runbook/db-failover.md"));
+        assert!(!is_runbook_path("rfcs/0002-auth.md"));
+    }
+
+    #[test]
+    fn test_is_playbook_path() {
+        assert!(is_playbook_path("ops/playbooks/deploy.yml"));
+        assert!(is_playbook_path("playbook/incident.md"));
+        assert!(!is_playbook_path("ops/runbooks/outage.md"));
+    }
+
+    #[test]
+    fn test_is_postmortem_path() {
+        assert!(is_postmortem_path("ops/postmortems/2026-01.md"));
+        assert!(is_postmortem_path("postmortem/api-outage.md"));
+        assert!(!is_postmortem_path("ops/playbooks/deploy.yml"));
+    }
+
+    #[test]
+    fn test_is_incident_report_path() {
+        assert!(is_incident_report_path("ops/incidents/inc-101.md"));
+        assert!(is_incident_report_path("incident/2026-02.md"));
+        assert!(!is_incident_report_path("ops/postmortems/2026-01.md"));
+    }
+
+    #[test]
+    fn test_is_slo_config_path() {
+        assert!(is_slo_config_path("slo.yaml"));
+        assert!(is_slo_config_path("ops/slos.yaml"));
+        assert!(!is_slo_config_path("ops/incidents/inc-101.md"));
+    }
+
+    #[test]
+    fn test_is_sla_config_path() {
+        assert!(is_sla_config_path("sla.yaml"));
+        assert!(is_sla_config_path("ops/slas.yaml"));
+        assert!(!is_sla_config_path("slo.yaml"));
+    }
+
+    #[test]
+    fn test_is_oncall_config_path() {
+        assert!(is_oncall_config_path("oncall.yaml"));
+        assert!(is_oncall_config_path("ops/pagerduty.yaml"));
+        assert!(!is_oncall_config_path("sla.yaml"));
+    }
+
+    #[test]
+    fn test_is_disaster_recovery_path() {
+        assert!(is_disaster_recovery_path("ops/disaster-recovery.md"));
+        assert!(is_disaster_recovery_path("dr-plan.md"));
+        assert!(!is_disaster_recovery_path("oncall.yaml"));
+    }
+
+    #[test]
+    fn test_is_threat_model_path() {
+        assert!(is_threat_model_path("security/threat-model.md"));
+        assert!(is_threat_model_path("threat_model.md"));
+        assert!(!is_threat_model_path("dr-plan.md"));
+    }
+
+    #[test]
+    fn test_is_compliance_doc_path() {
+        assert!(is_compliance_doc_path("docs/COMPLIANCE.md"));
+        assert!(is_compliance_doc_path("security/soc2.md"));
+        assert!(!is_compliance_doc_path("threat-model.md"));
+    }
+
+    #[test]
+    fn test_is_privacy_policy_path() {
+        assert!(is_privacy_policy_path("PRIVACY.md"));
+        assert!(is_privacy_policy_path("legal/privacy-policy.md"));
+        assert!(!is_privacy_policy_path("docs/COMPLIANCE.md"));
+    }
+
+    #[test]
+    fn test_is_terms_of_service_path() {
+        assert!(is_terms_of_service_path("TERMS.md"));
+        assert!(is_terms_of_service_path("legal/terms-of-service.md"));
+        assert!(!is_terms_of_service_path("PRIVACY.md"));
+    }
+
+    #[test]
+    fn test_is_disclaimer_path() {
+        assert!(is_disclaimer_path("DISCLAIMER.md"));
+        assert!(is_disclaimer_path("legal/disclaimer.txt"));
+        assert!(!is_disclaimer_path("TERMS.md"));
+    }
+
+    #[test]
+    fn test_is_trademark_path() {
+        assert!(is_trademark_path("TRADEMARK.md"));
+        assert!(is_trademark_path("legal/trademarks.md"));
+        assert!(!is_trademark_path("DISCLAIMER.md"));
+    }
+
+    #[test]
+    fn test_is_patent_path() {
+        assert!(is_patent_path("PATENTS"));
+        assert!(is_patent_path("legal/patents.md"));
+        assert!(!is_patent_path("TRADEMARK.md"));
+    }
+
+    #[test]
+    fn test_is_copyright_path() {
+        assert!(is_copyright_path("COPYRIGHT"));
+        assert!(is_copyright_path("legal/copyright.txt"));
+        assert!(!is_copyright_path("PATENTS"));
+    }
+
+    #[test]
+    fn test_is_third_party_notices_path() {
+        assert!(is_third_party_notices_path("Third-Party-Notices.txt"));
+        assert!(is_third_party_notices_path("legal/third_party_notices.txt"));
+        assert!(!is_third_party_notices_path("COPYRIGHT"));
+    }
+
+    #[test]
+    fn test_is_sbom_path() {
+        assert!(is_sbom_path("sbom.json"));
+        assert!(is_sbom_path("dist/app.cdx.json"));
+        assert!(!is_sbom_path("Third-Party-Notices.txt"));
+    }
+
+    #[test]
+    fn test_is_provenance_path() {
+        assert!(is_provenance_path("dist/release.intoto.jsonl"));
+        assert!(is_provenance_path("provenance.json"));
+        assert!(!is_provenance_path("sbom.json"));
+    }
+
+    #[test]
+    fn test_is_attestation_path() {
+        assert!(is_attestation_path("dist/app.sigstore.json"));
+        assert!(is_attestation_path("build.attestation.json"));
+        assert!(!is_attestation_path("provenance.json"));
+    }
+
+    #[test]
+    fn test_is_cosign_path() {
+        assert!(is_cosign_path("cosign.pub"));
+        assert!(is_cosign_path("dist/release.sig"));
+        assert!(!is_cosign_path("build.attestation.json"));
+    }
+
+    #[test]
+    fn test_is_gpg_key_path() {
+        assert!(is_gpg_key_path("keys/release.asc"));
+        assert!(is_gpg_key_path("pubring.gpg"));
+        assert!(!is_gpg_key_path("cosign.pub"));
+    }
+
+    #[test]
+    fn test_is_checksum_file_path() {
+        assert!(is_checksum_file_path("SHA256SUMS"));
+        assert!(is_checksum_file_path("dist/app.tar.gz.sha256"));
+        assert!(!is_checksum_file_path("pubring.gpg"));
+    }
+
+    #[test]
+    fn test_is_manifest_file_path() {
+        assert!(is_manifest_file_path("public/manifest.json"));
+        assert!(is_manifest_file_path("site.webmanifest"));
+        assert!(!is_manifest_file_path("SHA256SUMS"));
+    }
+
+    #[test]
+    fn test_is_robots_txt_path() {
+        assert!(is_robots_txt_path("public/robots.txt"));
+        assert!(is_robots_txt_path("robots.txt"));
+        assert!(!is_robots_txt_path("public/manifest.json"));
+    }
+
+    #[test]
+    fn test_is_sitemap_path() {
+        assert!(is_sitemap_path("public/sitemap.xml"));
+        assert!(is_sitemap_path("sitemap-index.xml"));
+        assert!(!is_sitemap_path("robots.txt"));
+    }
+
+    #[test]
+    fn test_is_security_txt_path() {
+        assert!(is_security_txt_path(".well-known/security.txt"));
+        assert!(is_security_txt_path("public/.well-known/security.txt"));
+        assert!(!is_security_txt_path("security.txt"));
+    }
+
+    #[test]
+    fn test_is_humans_txt_path() {
+        assert!(is_humans_txt_path("public/humans.txt"));
+        assert!(is_humans_txt_path("humans.txt"));
+        assert!(!is_humans_txt_path("robots.txt"));
+    }
+
+    #[test]
+    fn test_is_ads_txt_path() {
+        assert!(is_ads_txt_path("public/ads.txt"));
+        assert!(is_ads_txt_path("app-ads.txt"));
+        assert!(!is_ads_txt_path("humans.txt"));
+    }
+
+    #[test]
+    fn test_is_funding_json_path() {
+        assert!(is_funding_json_path("funding.json"));
+        assert!(is_funding_json_path(".well-known/funding.json"));
+        assert!(!is_funding_json_path("ads.txt"));
+    }
+
+    #[test]
+    fn test_is_well_known_file_path() {
+        assert!(is_well_known_file_path(
+            ".well-known/apple-app-site-association"
+        ));
+        assert!(is_well_known_file_path(
+            "public/.well-known/assetlinks.json"
+        ));
+        assert!(!is_well_known_file_path("funding.json"));
+    }
+
+    #[test]
+    fn test_is_openapi_spec_path() {
+        assert!(is_openapi_spec_path("api/openapi.yaml"));
+        assert!(is_openapi_spec_path("swagger.json"));
+        assert!(!is_openapi_spec_path("funding.json"));
+    }
+
+    #[test]
+    fn test_is_asyncapi_spec_path() {
+        assert!(is_asyncapi_spec_path("events/asyncapi.yaml"));
+        assert!(is_asyncapi_spec_path("asyncapi.json"));
+        assert!(!is_asyncapi_spec_path("openapi.yaml"));
+    }
+
+    #[test]
+    fn test_is_json_schema_path() {
+        assert!(is_json_schema_path("schemas/user.schema.json"));
+        assert!(is_json_schema_path("schema.json"));
+        assert!(!is_json_schema_path("asyncapi.json"));
+    }
+
+    #[test]
+    fn test_is_avro_schema_path() {
+        assert!(is_avro_schema_path("events/user.avsc"));
+        assert!(is_avro_schema_path("protocol.avdl"));
+        assert!(is_avro_schema_path("rpc.avpr"));
+        assert!(!is_avro_schema_path("schema.json"));
+    }
+
+    #[test]
+    fn test_is_thrift_schema_path() {
+        assert!(is_thrift_schema_path("idl/service.thrift"));
+        assert!(!is_thrift_schema_path("service.proto"));
+    }
+
+    #[test]
+    fn test_is_capnp_schema_path() {
+        assert!(is_capnp_schema_path("schema/message.capnp"));
+        assert!(!is_capnp_schema_path("message.thrift"));
+    }
+
+    #[test]
+    fn test_is_flatbuffers_schema_path() {
+        assert!(is_flatbuffers_schema_path("schema/monster.fbs"));
+        assert!(!is_flatbuffers_schema_path("monster.capnp"));
+    }
+
+    #[test]
+    fn test_is_smithy_model_path() {
+        assert!(is_smithy_model_path("model/service.smithy"));
+        assert!(is_smithy_model_path("smithy-build.json"));
+        assert!(!is_smithy_model_path("service.fbs"));
+    }
+
+    #[test]
+    fn test_is_cue_schema_path() {
+        assert!(is_cue_schema_path("schema/config.cue"));
+        assert!(is_cue_schema_path("cue.mod"));
+        assert!(!is_cue_schema_path("config.yaml"));
+    }
+
+    #[test]
+    fn test_is_raml_spec_path() {
+        assert!(is_raml_spec_path("api/spec.raml"));
+        assert!(!is_raml_spec_path("api/spec.yaml"));
+    }
+
+    #[test]
+    fn test_is_dhall_config_path() {
+        assert!(is_dhall_config_path("ci/pipeline.dhall"));
+        assert!(!is_dhall_config_path("ci/pipeline.yaml"));
+    }
+
+    #[test]
+    fn test_is_wsdl_spec_path() {
+        assert!(is_wsdl_spec_path("soap/service.wsdl"));
+        assert!(!is_wsdl_spec_path("soap/service.xml"));
+    }
+
+    #[test]
+    fn test_is_rng_schema_path() {
+        assert!(is_rng_schema_path("schemas/doc.rng"));
+        assert!(is_rng_schema_path("schemas/doc.rnc"));
+        assert!(!is_rng_schema_path("schemas/doc.dtd"));
+    }
+
+    #[test]
+    fn test_is_xslt_stylesheet_path() {
+        assert!(is_xslt_stylesheet_path("transforms/render.xsl"));
+        assert!(is_xslt_stylesheet_path("transforms/render.xslt"));
+        assert!(!is_xslt_stylesheet_path("transforms/render.xml"));
+    }
+
+    #[test]
+    fn test_is_schematron_path() {
+        assert!(is_schematron_path("rules/invoice.sch"));
+        assert!(!is_schematron_path("rules/invoice.rng"));
+    }
+
+    #[test]
+    fn test_is_xsd_schema_path() {
+        assert!(is_xsd_schema_path("schemas/order.xsd"));
+        assert!(!is_xsd_schema_path("schemas/order.xml"));
+    }
+
+    #[test]
+    fn test_is_dtd_schema_path() {
+        assert!(is_dtd_schema_path("schemas/doc.dtd"));
+        assert!(!is_dtd_schema_path("schemas/doc.xsd"));
+    }
+
+    #[test]
+    fn test_is_relaxng_schema_path() {
+        assert!(is_relaxng_schema_path("schemas/doc.rng"));
+        assert!(is_relaxng_schema_path("schemas/doc.rnc"));
+        assert!(!is_relaxng_schema_path("schemas/doc.dtd"));
+    }
+
+    #[test]
+    fn test_is_xpath_path() {
+        assert!(is_xpath_path("queries/select.xpath"));
+        assert!(!is_xpath_path("queries/select.sql"));
+    }
+
+    #[test]
+    fn test_is_sparql_query_path() {
+        assert!(is_sparql_query_path("queries/graph.sparql"));
+        assert!(is_sparql_query_path("queries/graph.rq"));
+        assert!(!is_sparql_query_path("queries/graph.sql"));
+    }
+
+    #[test]
+    fn test_is_xslfo_path() {
+        assert!(is_xslfo_path("print/invoice.fo"));
+        assert!(is_xslfo_path("print/invoice.xslfo"));
+        assert!(!is_xslfo_path("print/invoice.xml"));
+    }
+
+    #[test]
+    fn test_is_svg_path() {
+        assert!(is_svg_path("assets/logo.svg"));
+        assert!(is_svg_path("assets/logo.svgz"));
+        assert!(!is_svg_path("assets/logo.png"));
+    }
+
+    #[test]
+    fn test_is_turtle_rdf_path() {
+        assert!(is_turtle_rdf_path("ontology/foaf.ttl"));
+        assert!(is_turtle_rdf_path("graph/data.trig"));
+        assert!(is_turtle_rdf_path("dump/triples.nt"));
+        assert!(is_turtle_rdf_path("dump/quads.nq"));
+        assert!(!is_turtle_rdf_path("ontology/foaf.xml"));
+    }
+
+    #[test]
+    fn test_is_jsonld_path() {
+        assert!(is_jsonld_path("graph/context.jsonld"));
+        assert!(!is_jsonld_path("graph/context.json"));
+    }
+
+    #[test]
+    fn test_is_owl_ontology_path() {
+        assert!(is_owl_ontology_path("ontology/domain.owl"));
+        assert!(is_owl_ontology_path("ontology/schema.rdf"));
+        assert!(is_owl_ontology_path("ontology/vocab.rdfs"));
+        assert!(!is_owl_ontology_path("ontology/domain.json"));
+    }
+
+    #[test]
+    fn test_is_shacl_shape_path() {
+        assert!(is_shacl_shape_path("shapes/person.shacl"));
+        assert!(is_shacl_shape_path("shapes/person.shex"));
+        assert!(!is_shacl_shape_path("shapes/person.ttl"));
+    }
+
+    #[test]
+    fn test_is_n3_rdf_path() {
+        assert!(is_n3_rdf_path("rules/logic.n3"));
+        assert!(!is_n3_rdf_path("rules/logic.ttl"));
+    }
+
+    #[test]
+    fn test_is_mermaid_diagram_path() {
+        assert!(is_mermaid_diagram_path("docs/flow.mmd"));
+        assert!(is_mermaid_diagram_path("docs/arch.mermaid"));
+        assert!(!is_mermaid_diagram_path("docs/flow.md"));
+    }
+
+    #[test]
+    fn test_is_plantuml_diagram_path() {
+        assert!(is_plantuml_diagram_path("docs/seq.puml"));
+        assert!(is_plantuml_diagram_path("docs/class.plantuml"));
+        assert!(is_plantuml_diagram_path("docs/defs.iuml"));
+        assert!(!is_plantuml_diagram_path("docs/seq.mmd"));
+    }
+
+    #[test]
+    fn test_is_d2_diagram_path() {
+        assert!(is_d2_diagram_path("diagrams/arch.d2"));
+        assert!(!is_d2_diagram_path("diagrams/arch.dot"));
+    }
+
+    #[test]
+    fn test_is_excalidraw_path() {
+        assert!(is_excalidraw_path("sketches/ui.excalidraw"));
+        assert!(is_excalidraw_path("sketches/ui.excalidraw.json"));
+        assert!(!is_excalidraw_path("sketches/ui.svg"));
+    }
+
+    #[test]
+    fn test_is_drawio_path() {
+        assert!(is_drawio_path("diagrams/system.drawio"));
+        assert!(is_drawio_path("diagrams/system.dio"));
+        assert!(!is_drawio_path("diagrams/system.excalidraw"));
+    }
+
+    #[test]
+    fn test_is_tldraw_path() {
+        assert!(is_tldraw_path("sketches/board.tldr"));
+        assert!(!is_tldraw_path("sketches/board.drawio"));
+    }
+
+    #[test]
+    fn test_is_vega_spec_path() {
+        assert!(is_vega_spec_path("charts/bar.vg.json"));
+        assert!(is_vega_spec_path("charts/line.vl.json"));
+        assert!(!is_vega_spec_path("charts/bar.json"));
+    }
+
+    #[test]
+    fn test_is_geojson_path() {
+        assert!(is_geojson_path("maps/world.geojson"));
+        assert!(is_geojson_path("maps/regions.topojson"));
+        assert!(!is_geojson_path("maps/world.json"));
+    }
+
+    #[test]
+    fn test_is_kml_path() {
+        assert!(is_kml_path("maps/route.kml"));
+        assert!(is_kml_path("maps/route.kmz"));
+        assert!(!is_kml_path("maps/route.geojson"));
+    }
+
+    #[test]
+    fn test_is_gpx_path() {
+        assert!(is_gpx_path("tracks/hike.gpx"));
+        assert!(!is_gpx_path("tracks/hike.kml"));
+    }
+
+    #[test]
+    fn test_is_wkt_geometry_path() {
+        assert!(is_wkt_geometry_path("geo/poly.wkt"));
+        assert!(is_wkt_geometry_path("geo/poly.wkb"));
+        assert!(!is_wkt_geometry_path("geo/poly.geojson"));
+    }
+
+    #[test]
+    fn test_is_shapefile_path() {
+        assert!(is_shapefile_path("gis/roads.shp"));
+        assert!(is_shapefile_path("gis/roads.shx"));
+        assert!(is_shapefile_path("gis/roads.dbf"));
+        assert!(is_shapefile_path("gis/roads.prj"));
+        assert!(!is_shapefile_path("gis/roads.geojson"));
+    }
+
+    #[test]
+    fn test_is_geopackage_path() {
+        assert!(is_geopackage_path("gis/cities.gpkg"));
+        assert!(!is_geopackage_path("gis/cities.shp"));
+    }
+
+    #[test]
+    fn test_is_geotiff_path() {
+        assert!(is_geotiff_path("raster/dem.geotiff"));
+        assert!(is_geotiff_path("raster/dem.tif"));
+        assert!(is_geotiff_path("raster/dem.tiff"));
+        assert!(!is_geotiff_path("raster/dem.png"));
+    }
+
+    #[test]
+    fn test_is_mbtiles_path() {
+        assert!(is_mbtiles_path("tiles/world.mbtiles"));
+        assert!(is_mbtiles_path("tiles/world.pmtiles"));
+        assert!(!is_mbtiles_path("tiles/world.gpkg"));
+    }
+
+    #[test]
+    fn test_is_las_lidar_path() {
+        assert!(is_las_lidar_path("lidar/scan.las"));
+        assert!(is_las_lidar_path("lidar/scan.laz"));
+        assert!(!is_las_lidar_path("lidar/scan.xyz"));
+    }
+
+    #[test]
+    fn test_is_gltf_model_path() {
+        assert!(is_gltf_model_path("models/robot.gltf"));
+        assert!(is_gltf_model_path("models/robot.glb"));
+        assert!(!is_gltf_model_path("models/robot.obj"));
+    }
+
+    #[test]
+    fn test_is_obj_mesh_path() {
+        assert!(is_obj_mesh_path("meshes/cube.obj"));
+        assert!(is_obj_mesh_path("meshes/cube.mtl"));
+        assert!(!is_obj_mesh_path("meshes/cube.glb"));
+    }
+
+    #[test]
+    fn test_is_stl_mesh_path() {
+        assert!(is_stl_mesh_path("cad/bracket.stl"));
+        assert!(!is_stl_mesh_path("cad/bracket.obj"));
+    }
+
+    #[test]
+    fn test_is_fbx_model_path() {
+        assert!(is_fbx_model_path("assets/character.fbx"));
+        assert!(!is_fbx_model_path("assets/character.glb"));
+    }
+
+    #[test]
+    fn test_is_usd_scene_path() {
+        assert!(is_usd_scene_path("scenes/stage.usd"));
+        assert!(is_usd_scene_path("scenes/stage.usda"));
+        assert!(is_usd_scene_path("scenes/stage.usdc"));
+        assert!(is_usd_scene_path("scenes/stage.usdz"));
+        assert!(!is_usd_scene_path("scenes/stage.fbx"));
+    }
+
+    #[test]
+    fn test_is_step_cad_path() {
+        assert!(is_step_cad_path("cad/part.step"));
+        assert!(is_step_cad_path("cad/part.stp"));
+        assert!(is_step_cad_path("cad/part.iges"));
+        assert!(is_step_cad_path("cad/part.igs"));
+        assert!(!is_step_cad_path("cad/part.stl"));
+    }
+
+    #[test]
+    fn test_is_ply_mesh_path() {
+        assert!(is_ply_mesh_path("scans/bunny.ply"));
+        assert!(!is_ply_mesh_path("scans/bunny.obj"));
+    }
+
+    #[test]
+    fn test_is_collada_model_path() {
+        assert!(is_collada_model_path("models/scene.dae"));
+        assert!(!is_collada_model_path("models/scene.glb"));
+    }
+
+    #[test]
+    fn test_is_alembic_cache_path() {
+        assert!(is_alembic_cache_path("sim/cloth.abc"));
+        assert!(!is_alembic_cache_path("sim/cloth.usd"));
+    }
+
+    #[test]
+    fn test_is_vdb_volume_path() {
+        assert!(is_vdb_volume_path("fx/smoke.vdb"));
+        assert!(!is_vdb_volume_path("fx/smoke.abc"));
+    }
+
+    #[test]
+    fn test_is_exr_image_path() {
+        assert!(is_exr_image_path("renders/frame_001.exr"));
+        assert!(is_exr_image_path("env/sky.hdr"));
+        assert!(!is_exr_image_path("renders/frame_001.png"));
+    }
+
+    #[test]
+    fn test_is_dds_texture_path() {
+        assert!(is_dds_texture_path("textures/albedo.dds"));
+        assert!(is_dds_texture_path("textures/normal.ktx"));
+        assert!(is_dds_texture_path("textures/roughness.ktx2"));
+        assert!(!is_dds_texture_path("textures/albedo.png"));
+    }
+
+    #[test]
+    fn test_is_tga_image_path() {
+        assert!(is_tga_image_path("textures/sprite.tga"));
+        assert!(is_tga_image_path("textures/sprite.icb"));
+        assert!(is_tga_image_path("textures/sprite.vda"));
+        assert!(is_tga_image_path("textures/sprite.vst"));
+        assert!(!is_tga_image_path("textures/sprite.dds"));
+    }
+
+    #[test]
+    fn test_is_pvr_texture_path() {
+        assert!(is_pvr_texture_path("mobile/ui.pvr"));
+        assert!(is_pvr_texture_path("mobile/ui.astc"));
+        assert!(is_pvr_texture_path("mobile/ui.basis"));
+        assert!(!is_pvr_texture_path("mobile/ui.tga"));
+    }
+
+    #[test]
+    fn test_is_raw_photo_path() {
+        assert!(is_raw_photo_path("photos/img.dng"));
+        assert!(is_raw_photo_path("photos/img.cr2"));
+        assert!(is_raw_photo_path("photos/img.cr3"));
+        assert!(is_raw_photo_path("photos/img.nef"));
+        assert!(is_raw_photo_path("photos/img.arw"));
+        assert!(is_raw_photo_path("photos/img.raf"));
+        assert!(!is_raw_photo_path("photos/img.jpg"));
+    }
+
+    #[test]
+    fn test_is_heif_image_path() {
+        assert!(is_heif_image_path("photos/img.heic"));
+        assert!(is_heif_image_path("photos/img.heif"));
+        assert!(is_heif_image_path("photos/img.avif"));
+        assert!(!is_heif_image_path("photos/img.dng"));
+    }
+
+    #[test]
+    fn test_is_jxl_image_path() {
+        assert!(is_jxl_image_path("photos/img.jxl"));
+        assert!(!is_jxl_image_path("photos/img.heic"));
+    }
+
+    #[test]
+    fn test_is_webp_image_path() {
+        assert!(is_webp_image_path("assets/hero.webp"));
+        assert!(!is_webp_image_path("assets/hero.png"));
+    }
+
+    #[test]
+    fn test_is_ntriples_path() {
+        assert!(is_ntriples_path("dump/data.ntriples"));
+        assert!(is_ntriples_path("dump/data.nquads"));
+        assert!(!is_ntriples_path("dump/data.ttl"));
+    }
+
+    #[test]
+    fn test_is_shacl_shapes_path() {
+        assert!(is_shacl_shapes_path("shapes/person.shacl"));
+        assert!(is_shacl_shapes_path("shapes/person.shacl.ttl"));
+        assert!(!is_shacl_shapes_path("shapes/person.owl"));
+    }
+
+    #[test]
+    fn test_is_shex_schema_path() {
+        assert!(is_shex_schema_path("shapes/user.shex"));
+        assert!(is_shex_schema_path("shapes/user.shexj"));
+        assert!(!is_shex_schema_path("shapes/user.ttl"));
+    }
+
+    #[test]
+    fn test_comments_panel_add_resolve_reopen_and_delete() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        assert!(app.review_comments.is_empty());
+        assert_eq!(app.unresolved_comment_count(), 0);
+
+        app.add_review_comment("src/lib.rs", 12, "Check error path");
+        assert_eq!(app.review_comments.len(), 1);
+        assert_eq!(app.unresolved_comment_count(), 1);
+
+        assert!(app.toggle_review_comment_resolved(0));
+        assert_eq!(app.unresolved_comment_count(), 0);
+
+        assert!(app.toggle_review_comment_resolved(0));
+        assert_eq!(app.unresolved_comment_count(), 1);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure_fonts(&ctx);
+        app.show_bottom = true;
+        app.bottom_tab = BottomTab::Comments;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.render_bottom_panel(ctx);
+        });
+
+        assert!(app.remove_review_comment(0));
+        assert!(app.review_comments.is_empty());
+    }
+
+    #[test]
+    fn test_walkthrough_process_explorer_and_call_hierarchy_ui_wiring() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let caller_path = root.path().join("caller.rs");
+        std::fs::write(&caller_path, "fn main() {\n    helper_fn();\n}\n").unwrap();
+
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        assert!(app.walkthrough_completed.is_empty());
+        app.complete_walkthrough_step("configure-router");
+        assert!(app.walkthrough_completed.contains("configure-router"));
+
+        let ctx = egui::Context::default();
+        crate::theme::configure_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui));
+        });
+
+        app.open_file(&caller_path).unwrap();
+        app.open_call_hierarchy_for_symbol("helper_fn");
+        assert!(app.call_hierarchy_open);
+        assert_eq!(app.call_hierarchy_symbol, "helper_fn");
+        assert!(app
+            .call_hierarchy_results
+            .iter()
+            .any(|(p, ln)| p.ends_with("caller.rs") && *ln == 2));
+
+        assert!(!app.process_explorer_open);
+        app.execute_overlay_parity_command(&ctx, OverlayParityCommand::OpenProcessExplorer);
+        assert!(app.process_explorer_open);
+    }
+
+    #[test]
+    fn test_issue_reporter_edit_session_and_content_lang_detection() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let script_path = root.path().join("run_task");
+        std::fs::write(&script_path, "#!/usr/bin/env python3\nprint('hi')\n").unwrap();
+        let mod_path = root.path().join("mod.rs");
+        std::fs::write(&mod_path, "pub fn demo() {}\n").unwrap();
+
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        app.open_file(&script_path).unwrap();
+        assert_eq!(app.effective_language_name(&script_path), "Python");
+
+        app.open_file(&mod_path).unwrap();
+        let snap_json = app.export_edit_session_json();
+        assert!(snap_json.contains("run_task"));
+        assert!(snap_json.contains("mod.rs"));
+
+        app.docs.clear();
+        app.active_tab = None;
+        let restored = app.import_edit_session_json(&snap_json);
+        assert_eq!(restored, 2);
+        assert_eq!(app.docs.len(), 2);
+
+        let ctx = egui::Context::default();
+        assert!(!app.issue_reporter_open);
+        app.execute_overlay_parity_command(&ctx, OverlayParityCommand::ReportIssue);
+        assert!(app.issue_reporter_open);
+    }
+
+    #[test]
+    fn test_open_search_results_in_editor_tab() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let body = crate::search_panel::format_search_editor_document(
+            root.path(),
+            "demo",
+            &[crate::search::Hit {
+                path: root.path().join("src/lib.rs"),
+                line: 3,
+                preview: "pub fn demo() {}".to_string(),
+            }],
+        );
+        app.open_search_editor_tab("Search: demo", &body);
+        assert!(matches!(app.active_tab, Some(CenterTab::Diff(ref t, _)) if t == "Search: demo"));
+    }
+
+    #[test]
+    fn test_add_breakpoint_entry_and_export_keybindings_json() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let json = app.export_keybindings_json();
+        assert!(json.starts_with('['));
+        assert!(json.contains("command"));
+
+        let bp = BreakpointEntry {
+            file: root.path().join("src/lib.rs"),
+            line: 10,
+        };
+        assert!(app.add_breakpoint_entry(bp.clone()));
+        assert!(!app.add_breakpoint_entry(bp));
+        assert_eq!(app.breakpoints.len(), 1);
+    }
+
+    #[test]
+    fn test_sidebar_width_does_not_auto_expand() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        for (size, chat_visible) in [
+            (egui::Vec2::new(1400.0, 900.0), true),
+            (egui::Vec2::new(1280.0, 720.0), false),
+        ] {
+            app.chat_visible = chat_visible;
+            let mut raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            for panel in [
+                Panel::Files,
+                Panel::Search,
+                Panel::Git,
+                Panel::Debug,
+                Panel::Extensions,
+                Panel::Testing,
+            ] {
+                app.panel = panel;
+                for _ in 0..3 {
+                    raw_input.time = Some(raw_input.time.unwrap_or(0.0) + 0.016);
+                    let _ = ctx.run(raw_input.clone(), |ctx| {
+                        app.update_ui(ctx);
+                    });
+                }
+                let state = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    egui::Id::new("primary_sidebar_v2"),
+                );
+                let w = state.map(|s| s.rect.width()).unwrap_or(0.0);
+                assert!(
+                    w <= 310.0,
+                    "sidebar auto-expanded to {w} on panel {:?} at {:?}",
+                    panel as u8,
+                    size
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_titlebar_close_button_flush_with_right_edge() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.update_ui(ctx);
+        });
+        let state =
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("custom_titlebar"));
+        let bar_rect = state.expect("titlebar state").rect;
+        assert!((bar_rect.right() - 1400.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn test_open_png_image_opens_image_preview_tab() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let png_path = root.path().join("robot.png");
+        let img = image::RgbaImage::from_pixel(16, 12, image::Rgba([124, 77, 255, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::fs::File::create(&png_path).unwrap(),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        app.open_file(&png_path)
+            .expect("opening png should succeed");
+        assert!(matches!(app.active_tab, Some(CenterTab::Image(0))));
+        assert_eq!(app.image_tabs.len(), 1);
+        assert_eq!(app.image_tabs[0].width, 16);
+        assert_eq!(app.image_tabs[0].height, 12);
+
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.update_ui(ctx);
+        });
+        assert!(app.image_tabs[0].texture.is_some());
+        app.close_active_tab();
+        assert!(app.image_tabs.is_empty());
+    }
+
+    #[test]
+    fn test_binary_file_markdown_preview_merge_conflict_and_quick_fix() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let bin_path = root.path().join("app.icns");
+        std::fs::write(&bin_path, &[0x00, 0xFF, 0xFE, 0x89, b'P', b'N', b'G']).unwrap();
+
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        app.open_file(&bin_path)
+            .expect("opening binary file should open preview tab");
+        assert!(matches!(app.active_tab, Some(CenterTab::Binary(0))));
+        assert_eq!(app.binary_tabs.len(), 1);
+        assert!(app.binary_tabs[0].hex_preview.contains("00 FF FE 89"));
+
+        let md_path = root.path().join("README.md");
+        std::fs::write(&md_path, "# Heading\n\nBody paragraph").unwrap();
+        app.open_file(&md_path).unwrap();
+        app.preview_markdown_paths.insert(app.docs[0].path.clone());
+
+        let conflict_src = "before\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\nafter\n";
+        let merged = resolve_merge_conflict(conflict_src, 0, MergeConflictChoice::Current).unwrap();
+        assert_eq!(merged, "before\nours\nafter\n");
+        let both = resolve_merge_conflict(conflict_src, 0, MergeConflictChoice::Both).unwrap();
+        assert_eq!(both, "before\nours\ntheirs\nafter\n");
+
+        let fixed = apply_quick_fix_to_text("let x = 1\n", 1, "Insert missing semicolon").unwrap();
+        assert_eq!(fixed, "let x = 1;\n");
+
+        app.modern_ui_tab_style = ModernUiTabStyle::Pill;
+        app.sidebar = true;
+        app.panel = Panel::Testing;
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.update_ui(ctx);
+        });
+        assert!(app.panel == Panel::Testing);
+    }
+
+    #[test]
+    fn test_type_hierarchy_accessibility_signals_and_startup_perf_ui() {
+        let router = AppState::in_memory();
+        let root = tempfile::tempdir().unwrap();
+        let src_file = root.path().join("widget.rs");
+        std::fs::write(
+            &src_file,
+            "trait Renderable {}\nstruct MyWidget;\nimpl Renderable for MyWidget {}\nimpl MyWidget {}\n",
+        )
+        .unwrap();
+
+        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        app.open_file(&src_file).unwrap();
+        app.open_type_hierarchy_for_symbol("MyWidget");
+        assert!(app.type_hierarchy_open);
+        assert_eq!(app.type_hierarchy_supertypes.len(), 1);
+        assert_eq!(app.type_hierarchy_subtypes.len(), 1);
+
+        app.startup_perf_open = true;
+        assert!(!app.perf_marks.is_empty());
+        assert_eq!(app.accessibility_signals, [true, true, true, true]);
+
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.update_ui(ctx);
+        });
+        assert!(app.type_hierarchy_open);
+        assert!(app.startup_perf_open);
+    }
+
+    #[test]
+    fn test_workspace_snippets_and_modern_sash_grips() {
+        let dir = tempfile::tempdir().unwrap();
+        let vscode_dir = dir.path().join(".vscode");
+        std::fs::create_dir_all(&vscode_dir).unwrap();
+        std::fs::write(
+            vscode_dir.join("team.code-snippets"),
+            r#"{"LogErr":{"prefix":"loge","body":["eprintln!(\"${1:err}: {}\", $0);"],"description":"Print error"}}"#,
+        )
+        .unwrap();
+
+        let loaded = load_workspace_snippets(dir.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].prefix, "loge");
+        assert_eq!(
+            expand_snippet_placeholders(&loaded[0].body),
+            "eprintln!(\"err: {}\", );"
+        );
+
+        let router = AppState::in_memory();
+        let mut app = Workbench::open_with_state(dir.path(), router, 25128).unwrap();
+        app.modern_ui_enabled = true;
+        app.modern_ui_density = ModernUiDensity::Default;
+        app.snippet_picker_open = true;
+        let ctx = egui::Context::default();
+        app.init_context(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.update_ui(ctx);
+        });
+        assert!(app.snippet_picker_open);
+
+        let a_png =
+            canonical_clean(&dir.path().join("a.png")).unwrap_or_else(|_| dir.path().join("a.png"));
+        let b_png =
+            canonical_clean(&dir.path().join("b.png")).unwrap_or_else(|_| dir.path().join("b.png"));
+        std::fs::write(&a_png, b"x").unwrap();
+        std::fs::write(&b_png, b"y").unwrap();
+        let siblings = sibling_image_files(&a_png);
+        assert_eq!(siblings, vec![a_png, b_png]);
+    }
+
+    #[test]
+    fn opens_code_workspace_file_and_resolves_relative_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let ws = dir.path().join("team.code-workspace");
+        std::fs::write(&ws, r#"{"folders":[{"path":"app"}],"settings":{}}"#).unwrap();
+
+        let router = AppState::in_memory();
+        let mut app = Workbench::open_with_state(dir.path(), router, 25128).unwrap();
+        app.open_workspace_file(&ws);
+
+        assert_eq!(
+            app.root.canonicalize().unwrap(),
+            folder.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_code_workspace_file_reports_an_error_without_switching() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("broken.code-workspace");
+        std::fs::write(&ws, "{not json").unwrap();
+
+        let router = AppState::in_memory();
+        let mut app = Workbench::open_with_state(dir.path(), router, 25128).unwrap();
+        let before = app.root.clone();
+        app.open_workspace_file(&ws);
+
+        assert_eq!(app.root, before);
+        assert!(app.status.contains("Invalid workspace file"));
     }
 }

@@ -192,4 +192,24 @@ mod tests {
             HookDecision::Allow
         );
     }
+
+    #[test]
+    fn modify_returns_configured_arguments() {
+        let engine = ChatHookEngine::from_rules(vec![HookRule {
+            event: HookEvent::PreToolUse,
+            tool_pattern: "edit_file".into(),
+            action: "modify".into(),
+            reason: None,
+            modified_args: Some(json!({"dry_run": true})),
+        }]);
+
+        assert_eq!(
+            engine.evaluate(
+                HookEvent::PreToolUse,
+                "edit_file",
+                &json!({"path": "src/lib.rs"})
+            ),
+            HookDecision::Modify(json!({"dry_run": true}))
+        );
+    }
 }

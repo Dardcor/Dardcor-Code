@@ -76,8 +76,14 @@ pub enum ScmAction {
     DiscardAllUnstaged,
     StageFile(String),
     UnstageFile(String),
-    DiscardFile { rel_path: String, untracked: bool },
-    OpenDiff { rel_path: String, staged: bool },
+    DiscardFile {
+        rel_path: String,
+        untracked: bool,
+    },
+    OpenDiff {
+        rel_path: String,
+        staged: bool,
+    },
     OpenFile(PathBuf),
     OpenCommitDiff(String),
     CopyText(String),
@@ -121,6 +127,7 @@ pub enum ScmParityAction {
     RevertCommit(String),
     OpenFileHead(String),
     AddToGitignore(String),
+    OpenMultiDiff { staged: bool },
 }
 
 pub struct ScmViewCtx<'a> {
@@ -181,6 +188,7 @@ struct PendingSmartCommit {
 pub struct ScmState {
     pub commit_message: String,
     pub filter_query: String,
+    filter_visible: bool,
     pub tree_view: bool,
     pub merge_open: bool,
     pub staged_open: bool,
@@ -216,6 +224,7 @@ impl ScmState {
         Self {
             commit_message: String::new(),
             filter_query: String::new(),
+            filter_visible: false,
             tree_view: false,
             merge_open: true,
             staged_open: true,
@@ -292,6 +301,20 @@ impl ScmState {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
+                    if icon_button(
+                        ui,
+                        UiIcon::Search,
+                        palette.muted,
+                        palette.list_hover,
+                        "Filter changed files",
+                    )
+                    .clicked()
+                    {
+                        self.filter_visible = !self.filter_visible;
+                        if !self.filter_visible {
+                            self.filter_query.clear();
+                        }
+                    }
                     let more_id = ui.make_persistent_id("scm_more_actions_popup");
                     let more_resp = icon_button(
                         ui,
@@ -326,25 +349,53 @@ impl ScmState {
                             ui.separator();
                             if ui.button("Commit Staged").clicked() {
                                 self.trigger_commit_full(
-                                    &ctx_data, false, false, true, false, false, false, false,
+                                    &ctx_data,
+                                    false,
+                                    false,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
                                     &mut actions,
                                 );
                             }
                             if ui.button("Commit (Amend)").clicked() {
                                 self.trigger_commit_full(
-                                    &ctx_data, true, false, false, false, false, false, false,
+                                    &ctx_data,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
                                     &mut actions,
                                 );
                             }
                             if ui.button("Commit (No Verify)").clicked() {
                                 self.trigger_commit_full(
-                                    &ctx_data, false, false, false, false, false, true, false,
+                                    &ctx_data,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    true,
+                                    false,
                                     &mut actions,
                                 );
                             }
                             if ui.button("Commit (Sign Off)").clicked() {
                                 self.trigger_commit_full(
-                                    &ctx_data, false, false, false, false, false, false, true,
+                                    &ctx_data,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    true,
                                     &mut actions,
                                 );
                             }
@@ -473,14 +524,12 @@ impl ScmState {
                 bottom: 4.0,
             })
             .show(ui, |ui| {
-                let ctrl_enter = ui.input(|i| {
-                    i.key_pressed(Key::Enter) && i.modifiers.matches_logically(Modifiers::COMMAND)
-                });
                 let alt_up = ui.input(|i| i.key_pressed(Key::ArrowUp) && i.modifiers.alt);
                 let alt_down = ui.input(|i| i.key_pressed(Key::ArrowDown) && i.modifiers.alt);
 
                 let input_id = ui.make_persistent_id("scm_commit_input_box");
                 let has_focus = ui.memory(|m| m.has_focus(input_id));
+                let ctrl_enter = has_focus && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
                 let has_validation = self.validation_error.is_some();
                 let input_border_col = if has_validation {
                     Color32::from_rgb(244, 135, 113)
@@ -853,9 +902,7 @@ impl ScmState {
                 }
             });
 
-        let shown_total =
-            ctx_data.merge_changes.len() + ctx_data.staged.len() + ctx_data.unstaged.len();
-        if shown_total > 12 || !self.filter_query.is_empty() {
+        if self.filter_visible || !self.filter_query.is_empty() {
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(12.0, 2.0))
                 .show(ui, |ui| {
@@ -948,7 +995,8 @@ impl ScmState {
                 self.push_section_rows(&mut rows, &filtered_staged, "S");
             }
         }
-        if !filtered_unstaged.is_empty() || (filtered_staged.is_empty() && filtered_merge.is_empty())
+        if !filtered_unstaged.is_empty()
+            || (filtered_staged.is_empty() && filtered_merge.is_empty())
         {
             rows.push(ScmRow::UnstagedHeader);
             if self.changes_open {
@@ -997,7 +1045,7 @@ impl ScmState {
                     }
                 } else {
                     ScrollArea::vertical()
-                        .id_salt("scm_virtual_rows")
+                        .id_salt(("scm_virtual_rows", &self.filter_query))
                         .max_height(list_h)
                         .auto_shrink([false, false])
                         .show_rows(ui, row_height, rows.len(), |ui, range| {
@@ -1048,9 +1096,10 @@ impl ScmState {
                                         }
                                     }
                                     ScmRow::File { change, depth } => {
-                                        let is_sel = self.selected_key.as_ref().is_some_and(
-                                            |(s, p)| *s == change.staged && p == &change.rel_path,
-                                        );
+                                        let is_sel =
+                                            self.selected_key.as_ref().is_some_and(|(s, p)| {
+                                                *s == change.staged && p == &change.rel_path
+                                            });
                                         if render_scm_file_row(
                                             ui,
                                             change,
@@ -1190,12 +1239,12 @@ impl ScmState {
             Vec2::new(drop_w, h),
         );
 
-        let has_changes =
-            !ctx_data.staged.is_empty() || !ctx_data.unstaged.is_empty() || ctx_data.total_changes > 0;
+        let has_changes = !ctx_data.staged.is_empty()
+            || !ctx_data.unstaged.is_empty()
+            || ctx_data.total_changes > 0;
         let has_conflicts = !ctx_data.merge_changes.is_empty();
-        let clean_sync_mode = !has_changes
-            && !has_conflicts
-            && (ctx_data.ahead > 0 || ctx_data.behind > 0);
+        let clean_sync_mode =
+            !has_changes && !has_conflicts && (ctx_data.ahead > 0 || ctx_data.behind > 0);
         let clean_publish_mode = !has_changes && !has_conflicts && !ctx_data.has_upstream;
         let main_disabled =
             has_conflicts || (!has_changes && !clean_sync_mode && !clean_publish_mode);
@@ -1559,16 +1608,41 @@ impl ScmState {
                         Pos2::new(right_edge - 10.0, rect.center().y),
                         Vec2::splat(18.0),
                     );
+                    let diff_r = Rect::from_center_size(
+                        Pos2::new(btn_r.left() - 12.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
                     let br = ui
-                        .interact(btn_r, ui.make_persistent_id("scm_unstage_all"), Sense::click())
+                        .interact(
+                            btn_r,
+                            ui.make_persistent_id("scm_unstage_all"),
+                            Sense::click(),
+                        )
                         .on_hover_text("Unstage All Changes");
+                    let mr = ui
+                        .interact(
+                            diff_r,
+                            ui.make_persistent_id("scm_multi_diff_staged"),
+                            Sense::click(),
+                        )
+                        .on_hover_text("View All Staged Changes (Multi Diff)");
                     if br.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         painter.rect_filled(btn_r, Rounding::same(3.0), palette.list_active);
                     }
+                    if mr.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        painter.rect_filled(diff_r, Rounding::same(3.0), palette.list_active);
+                    }
                     paint_ui_icon(&painter, btn_r.center(), UiIcon::Minus, icon_fg, 0.85);
+                    paint_ui_icon(&painter, diff_r.center(), UiIcon::ListFlat, icon_fg, 0.85);
                     if br.clicked() {
                         actions.push(ScmAction::UnstageAll);
+                        action_clicked = true;
+                    }
+                    if mr.clicked() {
+                        self.parity_actions
+                            .push(ScmParityAction::OpenMultiDiff { staged: true });
                         action_clicked = true;
                     }
                 }
@@ -1581,8 +1655,16 @@ impl ScmState {
                         Pos2::new(stage_r.left() - 12.0, rect.center().y),
                         Vec2::splat(18.0),
                     );
+                    let diff_r = Rect::from_center_size(
+                        Pos2::new(disc_r.left() - 12.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
                     let sr = ui
-                        .interact(stage_r, ui.make_persistent_id("scm_stage_all"), Sense::click())
+                        .interact(
+                            stage_r,
+                            ui.make_persistent_id("scm_stage_all"),
+                            Sense::click(),
+                        )
                         .on_hover_text("Stage All Changes");
                     let dr = ui
                         .interact(
@@ -1591,6 +1673,13 @@ impl ScmState {
                             Sense::click(),
                         )
                         .on_hover_text("Discard All Changes");
+                    let mr = ui
+                        .interact(
+                            diff_r,
+                            ui.make_persistent_id("scm_multi_diff_unstaged"),
+                            Sense::click(),
+                        )
+                        .on_hover_text("View All Changes (Multi Diff)");
                     if sr.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         painter.rect_filled(stage_r, Rounding::same(3.0), palette.list_active);
@@ -1599,14 +1688,24 @@ impl ScmState {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         painter.rect_filled(disc_r, Rounding::same(3.0), palette.list_active);
                     }
+                    if mr.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        painter.rect_filled(diff_r, Rounding::same(3.0), palette.list_active);
+                    }
                     paint_ui_icon(&painter, stage_r.center(), UiIcon::Plus, icon_fg, 0.85);
                     paint_ui_icon(&painter, disc_r.center(), UiIcon::Discard, icon_fg, 0.85);
+                    paint_ui_icon(&painter, diff_r.center(), UiIcon::ListFlat, icon_fg, 0.85);
                     if sr.clicked() {
                         actions.push(ScmAction::StageAll);
                         action_clicked = true;
                     }
                     if dr.clicked() {
                         self.confirm_discard_all = true;
+                        action_clicked = true;
+                    }
+                    if mr.clicked() {
+                        self.parity_actions
+                            .push(ScmParityAction::OpenMultiDiff { staged: false });
                         action_clicked = true;
                     }
                 }
@@ -1685,7 +1784,12 @@ impl ScmState {
                 palette.text
             };
             let btns = [
-                (UiIcon::Refresh, "Refresh Graph", ScmAction::Refresh, "g_ref"),
+                (
+                    UiIcon::Refresh,
+                    "Refresh Graph",
+                    ScmAction::Refresh,
+                    "g_ref",
+                ),
                 (UiIcon::ArrowUp, "Push", ScmAction::Push, "g_push"),
                 (UiIcon::ArrowDown, "Pull", ScmAction::Pull, "g_pull"),
                 (UiIcon::Sync, "Fetch", ScmAction::Fetch, "g_fetch"),
@@ -1824,8 +1928,7 @@ impl ScmState {
                                         );
                                     }
 
-                                    let short_hash: String =
-                                        commit.hash.chars().take(7).collect();
+                                    let short_hash: String = commit.hash.chars().take(7).collect();
                                     let hash_galley = painter.layout_no_wrap(
                                         short_hash,
                                         egui::FontId::monospace(9.8),
@@ -1841,8 +1944,7 @@ impl ScmState {
                                     );
 
                                     let right_limit = hash_x - 8.0;
-                                    let mut tx =
-                                        base_rail_x + (active_lanes as f32) * lane_w + 4.0;
+                                    let mut tx = base_rail_x + (active_lanes as f32) * lane_w + 4.0;
                                     if !commit.refs.is_empty() {
                                         for (ri, raw_ref) in
                                             commit.refs.split(',').take(2).enumerate()
@@ -1933,9 +2035,8 @@ impl ScmState {
                                             ui.close_menu();
                                         }
                                         if ui.button("Copy Commit Message").clicked() {
-                                            actions.push(ScmAction::CopyText(
-                                                commit.subject.clone(),
-                                            ));
+                                            actions
+                                                .push(ScmAction::CopyText(commit.subject.clone()));
                                             ui.close_menu();
                                         }
                                         ui.separator();
@@ -1949,12 +2050,10 @@ impl ScmState {
                                             ui.close_menu();
                                         }
                                         if ui.button("Create Tag").clicked() {
-                                            self.parity_actions.push(
-                                                ScmParityAction::CreateTag {
-                                                    hash: commit.hash.clone(),
-                                                    name: format!("v-{short_id}"),
-                                                },
-                                            );
+                                            self.parity_actions.push(ScmParityAction::CreateTag {
+                                                hash: commit.hash.clone(),
+                                                name: format!("v-{short_id}"),
+                                            });
                                             ui.close_menu();
                                         }
                                         ui.separator();
@@ -1968,9 +2067,7 @@ impl ScmState {
                                         }
                                         if ui.button("Revert").clicked() {
                                             self.parity_actions.push(
-                                                ScmParityAction::RevertCommit(
-                                                    commit.hash.clone(),
-                                                ),
+                                                ScmParityAction::RevertCommit(commit.hash.clone()),
                                             );
                                             ui.close_menu();
                                         }
@@ -2205,7 +2302,8 @@ impl ScmState {
                                         rect.right() - 10.0
                                     };
                                     let max_c = (((right_lim - (rect.left() + 30.0)) / 6.3)
-                                        .max(6.0)) as usize;
+                                        .max(6.0))
+                                        as usize;
                                     let lbl = truncate_chars(&st.message, max_c);
                                     painter.text(
                                         Pos2::new(rect.left() + 30.0, rect.center().y),
@@ -2557,7 +2655,12 @@ fn render_scm_file_row(
         let sr = ui
             .interact(
                 stage_r,
-                ui.make_persistent_id(("scm_stg", change.staged, change.is_conflict, &change.rel_path)),
+                ui.make_persistent_id((
+                    "scm_stg",
+                    change.staged,
+                    change.is_conflict,
+                    &change.rel_path,
+                )),
                 Sense::click(),
             )
             .on_hover_text(if change.staged {
@@ -2644,11 +2747,8 @@ fn render_scm_file_row(
     } else {
         status_col
     };
-    let name_galley = painter.layout_no_wrap(
-        shown_name,
-        egui::FontId::proportional(12.0),
-        name_col,
-    );
+    let name_galley =
+        painter.layout_no_wrap(shown_name, egui::FontId::proportional(12.0), name_col);
     let name_w = name_galley.size().x;
     let name_pos = Pos2::new(name_x, rect.center().y - name_galley.size().y * 0.5);
     painter.galley(name_pos, name_galley, name_col);
@@ -2824,13 +2924,7 @@ pub fn git_code_color(code: &str, palette: &ThemePalette) -> Color32 {
 fn is_unmerged_pair(x: char, y: char) -> bool {
     matches!(
         (x, y),
-        ('D', 'D')
-            | ('A', 'U')
-            | ('U', 'D')
-            | ('U', 'A')
-            | ('D', 'U')
-            | ('A', 'A')
-            | ('U', 'U')
+        ('D', 'D') | ('A', 'U') | ('U', 'D') | ('U', 'A') | ('D', 'U') | ('A', 'A') | ('U', 'U')
     )
 }
 
@@ -2903,7 +2997,9 @@ pub fn parse_porcelain_z_bytes(root: &Path, raw: &[u8], limit: usize) -> ParsedP
             if merge_changes.len() + staged.len() + unstaged.len() < limit {
                 let code = x.to_string();
                 let abs = root.join(&clean_rel);
-                status_map.entry(abs.clone()).or_insert_with(|| code.clone());
+                status_map
+                    .entry(abs.clone())
+                    .or_insert_with(|| code.clone());
                 staged.push(GitFileChange {
                     code,
                     rel_path: clean_rel.clone(),
@@ -2950,7 +3046,11 @@ pub fn parse_porcelain_z_bytes(root: &Path, raw: &[u8], limit: usize) -> ParsedP
 pub fn parse_porcelain_changes(
     root: &Path,
     porcelain: &str,
-) -> (Vec<GitFileChange>, Vec<GitFileChange>, HashMap<PathBuf, String>) {
+) -> (
+    Vec<GitFileChange>,
+    Vec<GitFileChange>,
+    HashMap<PathBuf, String>,
+) {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
     let mut status_map = HashMap::new();
@@ -3006,7 +3106,9 @@ pub fn parse_porcelain_changes(
 
         if x != ' ' && x != '?' {
             let code = x.to_string();
-            status_map.entry(abs.clone()).or_insert_with(|| code.clone());
+            status_map
+                .entry(abs.clone())
+                .or_insert_with(|| code.clone());
             staged.push(GitFileChange {
                 code,
                 rel_path: clean_rel.clone(),
@@ -3038,10 +3140,7 @@ pub fn parse_git_commits(raw_log: &str) -> Vec<GitCommitItem> {
     for line in raw_log.lines() {
         let parts: Vec<&str> = line.split('\u{1f}').collect();
         if parts.len() >= 6 {
-            let parents: Vec<String> = parts[1]
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
+            let parents: Vec<String> = parts[1].split_whitespace().map(|s| s.to_string()).collect();
             out.push(GitCommitItem {
                 hash: parts[0].trim().to_string(),
                 parents,

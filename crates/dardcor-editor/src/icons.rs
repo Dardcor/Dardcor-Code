@@ -20,6 +20,7 @@ pub enum ActivityIcon {
     SourceControl,
     Debug,
     Extensions,
+    Testing,
     Settings,
 }
 
@@ -61,6 +62,9 @@ pub enum UiIcon {
     ArrowLeft,
     ArrowUp,
     Sparkle,
+    Mic,
+    ThumbsUp,
+    ThumbsDown,
     CodeContext,
     Copy,
     Monitor,
@@ -293,6 +297,9 @@ pub fn ui_icon_glyph(icon: UiIcon) -> &'static str {
         UiIcon::ArrowLeft => "\u{ea9b}",
         UiIcon::ArrowUp => "\u{eaa1}",
         UiIcon::Sparkle => "\u{ec10}",
+        UiIcon::Mic => "\u{ec0e}",
+        UiIcon::ThumbsUp => "\u{eb67}",
+        UiIcon::ThumbsDown => "\u{eb66}",
         UiIcon::CodeContext => "\u{eac4}",
         UiIcon::Copy => "\u{ebcc}",
         UiIcon::Monitor => "\u{ea7a}",
@@ -359,15 +366,55 @@ pub fn ui_icon_glyph(icon: UiIcon) -> &'static str {
     }
 }
 
+// v1.0.0 ActivitybarPart.baseWidth, actionHeight and floatingHorizontalGutter.
+#[derive(Clone, Copy)]
+pub struct ActivityMetrics {
+    pub margin: f32,
+    content: f32,
+    height: f32,
+    glyph: f32,
+}
+impl ActivityMetrics {
+    pub fn new(floating: bool, compact: bool) -> Self {
+        let (content, height) = match (floating, compact) {
+            (true, true) => (28., 28.),
+            (true, false) => (36., 36.),
+            (false, true) => (36., 28.),
+            (false, false) => (48., 48.),
+        };
+        Self {
+            margin: if floating { 4. } else { 0. },
+            content,
+            height,
+            glyph: if compact { 16. } else { 24. },
+        }
+    }
+    pub fn width(self) -> f32 {
+        self.content + 2. * self.margin
+    }
+}
+#[test]
+fn activity_geometry_matches_legacy_layout() {
+    for (floating, compact, width, height, glyph) in [
+        (true, false, 44., 36., 24.),
+        (true, true, 36., 28., 16.),
+        (false, true, 36., 28., 16.),
+        (false, false, 48., 48., 24.),
+    ] {
+        let m = ActivityMetrics::new(floating, compact);
+        assert_eq!((m.width(), m.height, m.glyph), (width, height, glyph));
+    }
+}
 pub fn draw_activity_icon(
     ui: &mut egui::Ui,
+    metrics: ActivityMetrics,
     icon: ActivityIcon,
     active: bool,
     palette: &ThemePalette,
     badge: Option<usize>,
     tooltip: &str,
 ) -> egui::Response {
-    let size = Vec2::new(48.0, 48.0);
+    let size = Vec2::new(metrics.content, metrics.height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
     if hovered {
@@ -377,7 +424,12 @@ pub fn draw_activity_icon(
 
     let is_classic = matches!(
         palette.name,
-        "Dark+" | "Light+" | "Dark (Dardcor Classic)" | "Light (Dardcor Classic)" | "Dark Classic" | "Light Classic"
+        "Dark+"
+            | "Light+"
+            | "Dark (Dardcor Classic)"
+            | "Light (Dardcor Classic)"
+            | "Dark Classic"
+            | "Light Classic"
     );
     if is_classic {
         if active {
@@ -392,7 +444,7 @@ pub fn draw_activity_icon(
             painter.rect_filled(rect, Rounding::ZERO, hover_col);
         }
     } else if active || hovered {
-        let pill_rect = Rect::from_center_size(rect.center(), Vec2::new(36.0, 36.0));
+        let pill_rect = Rect::from_center_size(rect.center(), Vec2::splat(metrics.height.min(36.)));
         let alpha = if active { 34 } else { 17 };
         let pill_col = if palette.dark {
             Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
@@ -418,11 +470,18 @@ pub fn draw_activity_icon(
         ActivityIcon::SourceControl => "\u{ea68}",
         ActivityIcon::Debug => "\u{eb91}",
         ActivityIcon::Extensions => "\u{eae6}",
+        ActivityIcon::Testing => "\u{ea79}",
         ActivityIcon::Settings => "\u{eb51}",
     };
 
     let c = rect.center();
-    painter.text(c, Align2::CENTER_CENTER, glyph, codicon_font(24.0), color);
+    painter.text(
+        c,
+        Align2::CENTER_CENTER,
+        glyph,
+        codicon_font(metrics.glyph),
+        color,
+    );
 
     if let Some(count) = badge.filter(|&n| n > 0) {
         let label = if count > 999 {
@@ -437,7 +496,7 @@ pub fn draw_activity_icon(
         let badge_w = ((label.len() as f32) * 5.4 + 7.0).clamp(16.0, rect.width() - 4.0);
         let badge_cx = (c.x + 9.0).min(rect.right() - badge_w * 0.5 - 2.0);
         let badge_rect = egui::Rect::from_center_size(
-            Pos2::new(badge_cx, c.y + 9.0),
+            Pos2::new(badge_cx, (c.y + 9.0).min(rect.bottom() - 8.0)),
             Vec2::new(badge_w, 16.0),
         );
         let [ar, ag, ab, _] = palette.accent.to_srgba_unmultiplied();
@@ -574,7 +633,8 @@ pub fn icon_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, Rounding::same(4.0), hover_bg);
+        ui.painter()
+            .rect_filled(rect, Rounding::same(4.0), hover_bg);
     }
     let fg = if resp.hovered() {
         if ui.visuals().dark_mode {
@@ -639,7 +699,11 @@ pub fn paint_folder_icon(painter: &Painter, c: Pos2, expanded: bool, color: Colo
     let body_rect = Rect::from_min_size(Pos2::new(c.x - 6.0, c.y - 3.0), Vec2::new(12.4, 8.4));
     painter.rect_filled(tab_rect, Rounding::same(1.0), stroke_col);
     painter.rect_filled(body_rect, Rounding::same(1.6), fill_col);
-    painter.rect_stroke(body_rect, Rounding::same(1.6), Stroke::new(1.2_f32, stroke_col));
+    painter.rect_stroke(
+        body_rect,
+        Rounding::same(1.6),
+        Stroke::new(1.2_f32, stroke_col),
+    );
     if expanded {
         let flap = Rect::from_min_size(Pos2::new(c.x - 4.6, c.y - 0.5), Vec2::new(11.6, 5.9));
         painter.rect_filled(
@@ -658,17 +722,17 @@ enum FileIconKind {
 }
 
 fn classify_file_icon(name: &str) -> FileIconKind {
-    let base = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name)
-        .trim();
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
     let lower = base.to_ascii_lowercase();
 
     match lower.as_str() {
-        "cargo.toml" => return FileIconKind::Codicon("\u{eaf8}", Color32::from_rgb(224, 122, 82)),
+        "cargo.toml" | "build.rs" => {
+            return FileIconKind::Codicon("\u{eaf8}", Color32::from_rgb(224, 122, 82))
+        }
         "cargo.lock" => return FileIconKind::Codicon("\u{ea75}", Color32::from_rgb(152, 136, 180)),
-        "package.json" => return FileIconKind::Codicon("\u{eb0f}", Color32::from_rgb(112, 196, 114)),
+        "package.json" => {
+            return FileIconKind::Codicon("\u{eb0f}", Color32::from_rgb(112, 196, 114))
+        }
         "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lock" => {
             return FileIconKind::Codicon("\u{ea75}", Color32::from_rgb(142, 150, 168));
         }
@@ -781,6 +845,27 @@ fn classify_file_icon(name: &str) -> FileIconKind {
         "diff" | "patch" => FileIconKind::Badge("DF", Color32::from_rgb(110, 231, 183), None),
         "graphql" | "gql" => FileIconKind::Badge("GQ", Color32::from_rgb(229, 53, 171), None),
         "proto" => FileIconKind::Badge("PR", Color32::from_rgb(56, 189, 248), None),
+        "ipynb" => FileIconKind::Badge("NB", Color32::from_rgb(243, 118, 38), None),
+        "pdf" => FileIconKind::Badge("PD", Color32::from_rgb(244, 63, 94), None),
+        "csv" | "tsv" => FileIconKind::Badge("TB", Color32::from_rgb(52, 211, 153), None),
+        "gradle" | "groovy" => FileIconKind::Badge("GR", Color32::from_rgb(45, 212, 191), None),
+        "prisma" => FileIconKind::Badge("PR", Color32::from_rgb(90, 103, 216), None),
+        "tf" | "tfvars" | "hcl" => FileIconKind::Badge("TF", Color32::from_rgb(132, 79, 186), None),
+        "nix" => FileIconKind::Badge("NX", Color32::from_rgb(126, 186, 228), None),
+        "zig" => FileIconKind::Badge("ZG", Color32::from_rgb(247, 164, 29), None),
+        "sol" => FileIconKind::Badge("SL", Color32::from_rgb(129, 140, 248), None),
+        "tex" | "bib" => FileIconKind::Badge("TX", Color32::from_rgb(20, 184, 166), None),
+        "astro" => FileIconKind::Badge("AS", Color32::from_rgb(255, 93, 1), None),
+        "fs" | "fsi" | "fsx" => FileIconKind::Badge("F#", Color32::from_rgb(55, 139, 186), None),
+        "woff" | "woff2" | "ttf" | "otf" | "eot" => {
+            FileIconKind::Codicon("\u{eb59}", Color32::from_rgb(192, 132, 252))
+        }
+        "mp4" | "webm" | "mov" | "mkv" | "mp3" | "wav" | "ogg" => {
+            FileIconKind::Codicon("\u{eab4}", Color32::from_rgb(244, 114, 182))
+        }
+        "exe" | "dll" | "so" | "dylib" | "icns" | "bin" => {
+            FileIconKind::Codicon("\u{eae8}", Color32::from_rgb(148, 163, 184))
+        }
         "txt" | "log" => FileIconKind::Codicon("\u{ec5e}", Color32::from_rgb(168, 178, 193)),
         _ => FileIconKind::Codicon("\u{ea7b}", Color32::from_rgb(152, 152, 168)),
     }
@@ -833,7 +918,11 @@ pub fn paint_file_icon(painter: &Painter, c: Pos2, name: &str) {
 pub fn paint_file_icon_themed(painter: &Painter, c: Pos2, name: &str, theme: FileIconTheme) {
     match classify_file_icon_themed(name, theme) {
         FileIconKind::Codicon(glyph, col) => {
-            let size = if theme == FileIconTheme::Modern { 15.0 } else { 14.5 };
+            let size = if theme == FileIconTheme::Modern {
+                15.0
+            } else {
+                14.5
+            };
             painter.text(c, Align2::CENTER_CENTER, glyph, codicon_font(size), col);
         }
         FileIconKind::Badge(label, col, dot) => {
@@ -852,7 +941,10 @@ pub fn paint_file_icon_themed(painter: &Painter, c: Pos2, name: &str, theme: Fil
             painter.rect_stroke(
                 rect,
                 Rounding::same(rounding),
-                Stroke::new(0.85_f32, Color32::from_rgba_unmultiplied(r, g, b, stroke_alpha)),
+                Stroke::new(
+                    0.85_f32,
+                    Color32::from_rgba_unmultiplied(r, g, b, stroke_alpha),
+                ),
             );
             let font_size = if label.len() <= 1 { 8.4 } else { 7.2 };
             painter.text(
@@ -1012,10 +1104,22 @@ mod tests {
 
     #[test]
     fn seti_hex_colors_and_extra_languages_match_v1_parity() {
-        assert_eq!(file_badge("style.css", false, false).1, Color32::from_rgb(81, 154, 186));
-        assert_eq!(file_badge("index.html", false, false).1, Color32::from_rgb(227, 121, 51));
-        assert_eq!(file_badge("main.go", false, false).1, Color32::from_rgb(81, 154, 186));
-        assert_eq!(file_badge("lib.rs", false, false).1, Color32::from_rgb(204, 62, 68));
+        assert_eq!(
+            file_badge("style.css", false, false).1,
+            Color32::from_rgb(81, 154, 186)
+        );
+        assert_eq!(
+            file_badge("index.html", false, false).1,
+            Color32::from_rgb(227, 121, 51)
+        );
+        assert_eq!(
+            file_badge("main.go", false, false).1,
+            Color32::from_rgb(81, 154, 186)
+        );
+        assert_eq!(
+            file_badge("lib.rs", false, false).1,
+            Color32::from_rgb(204, 62, 68)
+        );
 
         for name in [
             "App.svelte",
@@ -1039,5 +1143,24 @@ mod tests {
         assert_ne!(seti_col, mod_col);
         assert_eq!(min_tag, "F");
         assert_eq!(min_col, Color32::from_rgb(168, 174, 186));
+        assert_ne!(
+            ui_icon_glyph(UiIcon::ThumbsUp),
+            ui_icon_glyph(UiIcon::ThumbsDown)
+        );
+        assert_ne!(ui_icon_glyph(UiIcon::Mic), ui_icon_glyph(UiIcon::ThumbsUp));
+
+        for ext_file in [
+            "notebook.ipynb",
+            "report.pdf",
+            "data.csv",
+            "infra.tf",
+            "main.zig",
+            "Page.astro",
+        ] {
+            assert!(!matches!(
+                classify_file_icon(ext_file),
+                FileIconKind::Codicon("\u{ea7b}", _)
+            ));
+        }
     }
 }

@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -580,10 +580,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 pub fn default_model_pricing(provider: &str, model: &str) -> (f64, f64, f64) {
     let prov = provider.to_lowercase();
     let m = model.to_lowercase();
-    if prov == "ollama-local" || prov == "local-device" || m.starts_with("cline-free/") || m.ends_with(":free") {
+    if prov == "ollama-local"
+        || prov == "local-device"
+        || m.starts_with("cline-free/")
+        || m.ends_with(":free")
+    {
         return (0.0, 0.0, 0.0);
     }
-    if m.contains("claude-opus-4-6") || m.contains("claude-opus-4.6") || m.contains("claude-opus-4-5") || m.contains("claude-opus-4.5") {
+    if m.contains("claude-opus-4-6")
+        || m.contains("claude-opus-4.6")
+        || m.contains("claude-opus-4-5")
+        || m.contains("claude-opus-4.5")
+    {
         return (5.0, 25.0, 0.5);
     }
     if m.contains("claude-opus-5") {
@@ -604,7 +612,11 @@ pub fn default_model_pricing(provider: &str, model: &str) -> (f64, f64, f64) {
     if m.contains("claude-haiku") {
         return (0.80, 4.00, 0.08);
     }
-    if m.contains("gpt-4o-mini") || m.contains("gpt-4.1-mini") || m.contains("gpt-5-mini") || m.contains("gpt-5.4-mini") {
+    if m.contains("gpt-4o-mini")
+        || m.contains("gpt-4.1-mini")
+        || m.contains("gpt-5-mini")
+        || m.contains("gpt-5.4-mini")
+    {
         return (0.15, 0.60, 0.075);
     }
     if m.contains("gpt-4.1-nano") || m.contains("gpt-5-nano") {
@@ -619,10 +631,16 @@ pub fn default_model_pricing(provider: &str, model: &str) -> (f64, f64, f64) {
     if m.contains("gemini-2.5-flash-lite") || m.contains("gemini-3.5-flash-lite") {
         return (0.15, 1.25, 0.015);
     }
-    if m.contains("gemini-2.5-flash") || m.contains("gemini-3-flash") || m.contains("gemini-3.0-flash") {
+    if m.contains("gemini-2.5-flash")
+        || m.contains("gemini-3-flash")
+        || m.contains("gemini-3.0-flash")
+    {
         return (0.30, 2.50, 0.03);
     }
-    if m.contains("gemini-3.6-flash") || m.contains("gemini-3.7-flash") || m.contains("gemini-3.8-flash") {
+    if m.contains("gemini-3.6-flash")
+        || m.contains("gemini-3.7-flash")
+        || m.contains("gemini-3.8-flash")
+    {
         return (1.50, 7.50, 0.15);
     }
     if m.contains("gemini-2.5-pro") || m.contains("gemini-3-pro") || m.contains("gemini-3.1-pro") {
@@ -665,14 +683,21 @@ pub fn default_model_pricing(provider: &str, model: &str) -> (f64, f64, f64) {
     }
 }
 
-fn lookup_pricing_rates(pricing: &HashMap<String, Value>, provider: &str, model: &str) -> (f64, f64, f64) {
+fn lookup_pricing_rates(
+    pricing: &HashMap<String, Value>,
+    provider: &str,
+    model: &str,
+) -> (f64, f64, f64) {
     let full_key = format!("{}/{}", provider, model);
     let candidate = pricing
         .get(&full_key)
         .or_else(|| pricing.get(model))
         .or_else(|| {
             let lower = model.to_lowercase();
-            pricing.iter().find(|(k, _)| k.to_lowercase() == lower).map(|(_, v)| v)
+            pricing
+                .iter()
+                .find(|(k, _)| k.to_lowercase() == lower)
+                .map(|(_, v)| v)
         });
     if let Some(val) = candidate {
         let input = val
@@ -700,7 +725,12 @@ fn lookup_pricing_rates(pricing: &HashMap<String, Value>, provider: &str, model:
     default_model_pricing(provider, model)
 }
 
-fn compute_cost(prompt_tokens: u64, completion_tokens: u64, cached_tokens: u64, rates: (f64, f64, f64)) -> f64 {
+fn compute_cost(
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_tokens: u64,
+    rates: (f64, f64, f64),
+) -> f64 {
     let non_cached_prompt = prompt_tokens.saturating_sub(cached_tokens);
     let (in_rate, out_rate, cache_rate) = rates;
     (non_cached_prompt as f64 / 1_000_000.0) * in_rate
@@ -748,8 +778,7 @@ fn parse_iso8601_secs(s: &str) -> Option<u64> {
 }
 
 pub fn default_data_dir() -> PathBuf {
-    if let Ok(configured) =
-        std::env::var("DATA_DIR").or_else(|_| std::env::var("DARDCOR_DATA_DIR"))
+    if let Ok(configured) = std::env::var("DATA_DIR").or_else(|_| std::env::var("DARDCOR_DATA_DIR"))
     {
         let trimmed = configured.trim();
         if !trimmed.is_empty() && !(cfg!(windows) && trimmed.starts_with('/')) {
@@ -941,8 +970,8 @@ fn flatten_connection_value(mut v: Value, fallback_provider: &str) -> Option<Pro
     flatten_data_field(obj);
 
     let id = val_as_opt_string(obj.get("id")).unwrap_or_else(|| Uuid::new_v4().to_string());
-    let provider = val_as_opt_string(obj.get("provider"))
-        .unwrap_or_else(|| fallback_provider.to_string());
+    let provider =
+        val_as_opt_string(obj.get("provider")).unwrap_or_else(|| fallback_provider.to_string());
     let auth_type = val_as_opt_string(obj.get("authType").or_else(|| obj.get("auth_type")))
         .unwrap_or_else(default_auth_type);
     let name = val_as_opt_string(obj.get("name").or_else(|| obj.get("displayName")));
@@ -1121,7 +1150,10 @@ fn apply_settings_map(settings: &mut RouterSettings, m: &serde_json::Map<String,
     {
         settings.prompt_cache_enabled = parse_bool_flag(Some(v), settings.prompt_cache_enabled);
     }
-    if let Some(v) = m.get("enableTranslator").or_else(|| m.get("enable_translator")) {
+    if let Some(v) = m
+        .get("enableTranslator")
+        .or_else(|| m.get("enable_translator"))
+    {
         settings.enable_translator = parse_bool_flag(Some(v), settings.enable_translator);
     }
     if let Some(s) = val_as_opt_string(m.get("cavemanMode").or_else(|| m.get("caveman_mode"))) {
@@ -1146,7 +1178,10 @@ fn apply_settings_map(settings: &mut RouterSettings, m: &serde_json::Map<String,
     {
         settings.enable_observability = parse_bool_flag(Some(v), settings.enable_observability);
     }
-    if let Some(s) = val_as_opt_string(m.get("fallbackStrategy").or_else(|| m.get("fallback_strategy"))) {
+    if let Some(s) = val_as_opt_string(
+        m.get("fallbackStrategy")
+            .or_else(|| m.get("fallback_strategy")),
+    ) {
         settings.fallback_strategy = s;
     }
     if let Some(n) = m
@@ -1408,8 +1443,7 @@ fn parse_usage_entry_value(v: &Value) -> Option<UsageEntry> {
         .unwrap_or_else(now_epoch_secs);
     let provider = val_as_opt_string(m.get("provider")).unwrap_or_else(|| "unknown".to_string());
     let model = val_as_opt_string(m.get("model")).unwrap_or_else(|| "unknown".to_string());
-    let connection_id =
-        val_as_opt_string(m.get("connectionId").or_else(|| m.get("connection_id")));
+    let connection_id = val_as_opt_string(m.get("connectionId").or_else(|| m.get("connection_id")));
 
     let tokens_obj = match m.get("tokens") {
         Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
@@ -1558,7 +1592,10 @@ fn parse_daily_file(val: Value) -> (AggregatedDailyTotals, HashMap<String, Daily
         let requests = m.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
         let prompt_tokens = m.get("promptTokens").and_then(|x| x.as_u64()).unwrap_or(0);
         let cached_tokens = m.get("cachedTokens").and_then(|x| x.as_u64()).unwrap_or(0);
-        let completion_tokens = m.get("completionTokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        let completion_tokens = m
+            .get("completionTokens")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
         let cost = m.get("cost").and_then(|x| x.as_f64()).unwrap_or(0.0);
 
         totals.requests += requests;
@@ -1579,9 +1616,18 @@ fn parse_daily_file(val: Value) -> (AggregatedDailyTotals, HashMap<String, Daily
 
         if let Some(Value::Object(by_prov)) = m.get("byProvider") {
             for (prov_name, stats) in by_prov {
-                let p_prompt = stats.get("promptTokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                let p_comp = stats.get("completionTokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                let p_cached = stats.get("cachedTokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let p_prompt = stats
+                    .get("promptTokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let p_comp = stats
+                    .get("completionTokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let p_cached = stats
+                    .get("cachedTokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
                 let req_cnt = stats.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
                 let p_cost = stats.get("cost").and_then(|x| x.as_f64()).unwrap_or(0.0);
                 *totals.by_provider.entry(prov_name.clone()).or_insert(0) +=
@@ -1867,7 +1913,9 @@ impl RouterStore {
                 if data.aliases.disabled_models.is_empty() {
                     if let Some(Value::Object(dm)) = legacy.get("disabledModels") {
                         for (prov, list_val) in dm {
-                            if let Ok(list) = serde_json::from_value::<Vec<String>>(list_val.clone()) {
+                            if let Ok(list) =
+                                serde_json::from_value::<Vec<String>>(list_val.clone())
+                            {
                                 data.aliases.disabled_models.insert(prov.clone(), list);
                             }
                         }
@@ -1916,7 +1964,10 @@ impl RouterStore {
         let updated = guard.settings.clone();
         drop(guard);
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("settings.json"), &updated);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("settings.json"),
+                &updated,
+            );
         }
         updated
     }
@@ -1967,11 +2018,8 @@ impl RouterStore {
 
         list.sort_by_key(|c| c.priority);
         if list.len() > 1 && strategy.eq_ignore_ascii_case("round-robin") {
-            let start = self.next_round_robin_index(
-                &format!("conn:{}", target),
-                list.len(),
-                sticky_limit,
-            );
+            let start =
+                self.next_round_robin_index(&format!("conn:{}", target), list.len(), sticky_limit);
             list.rotate_left(start);
         }
         list
@@ -1995,7 +2043,9 @@ impl RouterStore {
             } else {
                 guard.connections.push(conn.clone());
             }
-            guard.provider_statuses.insert(provider_id.to_lowercase(), true);
+            guard
+                .provider_statuses
+                .insert(provider_id.to_lowercase(), true);
             guard
                 .connections
                 .iter()
@@ -2007,14 +2057,20 @@ impl RouterStore {
         if let Some(base) = &self.data_dir {
             let dir_name = known_provider_dir(&provider_id);
             let dir_path = base.join("provider").join(&dir_name);
-            let _ = write_json_atomic(&dir_path.join(format!("{}.json", dir_name)), &provider_conns);
+            let _ = write_json_atomic(
+                &dir_path.join(format!("{}.json", dir_name)),
+                &provider_conns,
+            );
             let _ = write_json_atomic(
                 &dir_path.join("status.json"),
                 &json!({ "provider": provider_id, "enabled": true, "updatedAt": now_iso_approx() }),
             );
         }
 
-        self.push_log("INFO", format!("Updated connection for provider '{}'", provider_id));
+        self.push_log(
+            "INFO",
+            format!("Updated connection for provider '{}'", provider_id),
+        );
         conn
     }
 
@@ -2052,7 +2108,8 @@ impl RouterStore {
                         conn.extra.remove("proxyPoolId");
                     } else {
                         spec_map.insert("proxyPoolId".to_string(), Value::String(pid.clone()));
-                        conn.extra.insert("proxyPoolId".to_string(), Value::String(pid));
+                        conn.extra
+                            .insert("proxyPoolId".to_string(), Value::String(pid));
                     }
                 }
                 if let Some(hdrs) = custom_headers {
@@ -2113,7 +2170,10 @@ impl RouterStore {
                 let dir_path = base.join("provider").join(&dir_name);
                 let _ = write_json_atomic(&dir_path.join(format!("{}.json", dir_name)), &remaining);
             }
-            self.push_log("WARN", format!("Deleted connection {} ({})", id, provider_id));
+            self.push_log(
+                "WARN",
+                format!("Deleted connection {} ({})", id, provider_id),
+            );
             true
         } else {
             false
@@ -2148,19 +2208,34 @@ impl RouterStore {
         self.cooldowns
             .write()
             .insert(conn_id.to_string(), (until, reason.to_string()));
-        if let Some(conn) = self.inner.write().connections.iter_mut().find(|c| c.id == conn_id) {
+        if let Some(conn) = self
+            .inner
+            .write()
+            .connections
+            .iter_mut()
+            .find(|c| c.id == conn_id)
+        {
             conn.last_error = Some(reason.to_string());
             conn.rate_limited_until = Some(until);
         }
         self.push_log(
             "WARN",
-            format!("Account {} cooldown {}s: {}", conn_id, cooldown_secs, reason),
+            format!(
+                "Account {} cooldown {}s: {}",
+                conn_id, cooldown_secs, reason
+            ),
         );
     }
 
     pub fn clear_account_error(&self, conn_id: &str) {
         self.cooldowns.write().remove(conn_id);
-        if let Some(conn) = self.inner.write().connections.iter_mut().find(|c| c.id == conn_id) {
+        if let Some(conn) = self
+            .inner
+            .write()
+            .connections
+            .iter_mut()
+            .find(|c| c.id == conn_id)
+        {
             conn.last_error = None;
             conn.rate_limited_until = None;
             conn.test_status = Some("active".to_string());
@@ -2181,7 +2256,10 @@ impl RouterStore {
         let saved = self.upsert_connection(updated);
         self.push_log(
             "ERROR",
-            format!("Deactivated connection {} due to unrecoverable error: {}", conn_id, reason),
+            format!(
+                "Deactivated connection {} due to unrecoverable error: {}",
+                conn_id, reason
+            ),
         );
         Some(saved)
     }
@@ -2231,7 +2309,10 @@ impl RouterStore {
             guard.nodes.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("nodes.json"), &all_nodes);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("nodes.json"),
+                &all_nodes,
+            );
         }
         node
     }
@@ -2281,7 +2362,10 @@ impl RouterStore {
             guard.proxy_pools.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("proxy-pools.json"), &all);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("proxy-pools.json"),
+                &all,
+            );
         }
         pool
     }
@@ -2313,7 +2397,10 @@ impl RouterStore {
             (clone, guard.proxy_pools.clone())
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("proxy-pools.json"), &all);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("proxy-pools.json"),
+                &all,
+            );
         }
         Some(updated)
     }
@@ -2337,7 +2424,10 @@ impl RouterStore {
             (clone, guard.proxy_pools.clone())
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("proxy-pools.json"), &all);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("proxy-pools.json"),
+                &all,
+            );
         }
         Some(updated)
     }
@@ -2350,7 +2440,10 @@ impl RouterStore {
             (pool.is_active, guard.proxy_pools.clone())
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("proxy-pools.json"), &all);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("proxy-pools.json"),
+                &all,
+            );
         }
         Some(new_state)
     }
@@ -2362,7 +2455,10 @@ impl RouterStore {
             let all = guard.proxy_pools.clone();
             drop(guard);
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("proxy-pools.json"), &all);
+                let _ = write_json_atomic(
+                    &base.join("system").join("db").join("proxy-pools.json"),
+                    &all,
+                );
             }
             true
         } else {
@@ -2406,7 +2502,10 @@ impl RouterStore {
             guard.combos.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("combos.json"), &all_combos);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("combos.json"),
+                &all_combos,
+            );
         }
         combo
     }
@@ -2420,7 +2519,10 @@ impl RouterStore {
     ) -> Option<ComboRecord> {
         let (updated, all) = {
             let mut guard = self.inner.write();
-            let combo = guard.combos.iter_mut().find(|c| c.id == id || c.name == id)?;
+            let combo = guard
+                .combos
+                .iter_mut()
+                .find(|c| c.id == id || c.name == id)?;
             if let Some(n) = name {
                 combo.name = n;
             }
@@ -2447,7 +2549,8 @@ impl RouterStore {
             let all = guard.combos.clone();
             drop(guard);
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("combos.json"), &all);
+                let _ =
+                    write_json_atomic(&base.join("system").join("db").join("combos.json"), &all);
             }
             true
         } else {
@@ -2503,7 +2606,11 @@ impl RouterStore {
     pub fn is_model_allowed_for_key(&self, key: &str, model: &str) -> bool {
         let trimmed = key.trim();
         let guard = self.inner.read();
-        let Some(rec) = guard.api_keys.iter().find(|k| k.is_active && k.key == trimmed) else {
+        let Some(rec) = guard
+            .api_keys
+            .iter()
+            .find(|k| k.is_active && k.key == trimmed)
+        else {
             return true;
         };
         if !rec.restrict_access {
@@ -2524,7 +2631,8 @@ impl RouterStore {
             let all = guard.api_keys.clone();
             drop(guard);
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("api-keys.json"), &all);
+                let _ =
+                    write_json_atomic(&base.join("system").join("db").join("api-keys.json"), &all);
             }
             true
         } else {
@@ -2544,7 +2652,8 @@ impl RouterStore {
         drop(guard);
         if state.is_some() {
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("api-keys.json"), &all);
+                let _ =
+                    write_json_atomic(&base.join("system").join("db").join("api-keys.json"), &all);
             }
         }
         state
@@ -2576,7 +2685,10 @@ impl RouterStore {
             guard.aliases.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("aliases.json"),
+                &snapshot,
+            );
         }
     }
 
@@ -2587,7 +2699,10 @@ impl RouterStore {
             (r, guard.aliases.clone())
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("aliases.json"),
+                &snapshot,
+            );
         }
         removed
     }
@@ -2614,7 +2729,10 @@ impl RouterStore {
             guard.aliases.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("aliases.json"),
+                &snapshot,
+            );
         }
         entry
     }
@@ -2633,11 +2751,17 @@ impl RouterStore {
                         .map(|id| id.eq_ignore_ascii_case(model_id))
                         .unwrap_or(false))
             });
-            (guard.aliases.custom_models.len() < before, guard.aliases.clone())
+            (
+                guard.aliases.custom_models.len() < before,
+                guard.aliases.clone(),
+            )
         };
         if removed {
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+                let _ = write_json_atomic(
+                    &base.join("system").join("db").join("aliases.json"),
+                    &snapshot,
+                );
             }
         }
         removed
@@ -2678,17 +2802,21 @@ impl RouterStore {
                 .disabled_models
                 .entry(provider.to_string())
                 .or_default();
-            let disabled = if let Some(pos) = entry.iter().position(|m| m.eq_ignore_ascii_case(model)) {
-                entry.remove(pos);
-                false
-            } else {
-                entry.push(model.to_string());
-                true
-            };
+            let disabled =
+                if let Some(pos) = entry.iter().position(|m| m.eq_ignore_ascii_case(model)) {
+                    entry.remove(pos);
+                    false
+                } else {
+                    entry.push(model.to_string());
+                    true
+                };
             (disabled, guard.aliases.clone())
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("aliases.json"),
+                &snapshot,
+            );
         }
         now_disabled
     }
@@ -2721,7 +2849,10 @@ impl RouterStore {
             guard.aliases.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("aliases.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("aliases.json"),
+                &snapshot,
+            );
         }
     }
 
@@ -2740,7 +2871,10 @@ impl RouterStore {
             guard.translator_state = state_val.clone();
         }
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("translator.json"), &state_val);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("translator.json"),
+                &state_val,
+            );
         }
     }
 
@@ -2784,7 +2918,10 @@ impl RouterStore {
         };
         if let (Some(base), Some(details)) = (&self.data_dir, snapshot) {
             let _ = write_json_atomic(
-                &base.join("system").join("usage").join("request-details.json"),
+                &base
+                    .join("system")
+                    .join("usage")
+                    .join("request-details.json"),
                 &details,
             );
         }
@@ -2797,8 +2934,12 @@ impl RouterStore {
         limit: usize,
     ) -> Vec<RequestDetailRecord> {
         let guard = self.inner.read();
-        let prov_filter = provider.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let search_filter = search.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        let prov_filter = provider
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let search_filter = search
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
         let mut matched: Vec<RequestDetailRecord> = guard
             .request_details
             .iter()
@@ -2840,7 +2981,10 @@ impl RouterStore {
         if let Some(base) = &self.data_dir {
             let empty: Vec<RequestDetailRecord> = Vec::new();
             let _ = write_json_atomic(
-                &base.join("system").join("usage").join("request-details.json"),
+                &base
+                    .join("system")
+                    .join("usage")
+                    .join("request-details.json"),
                 &empty,
             );
         }
@@ -2855,7 +2999,10 @@ impl RouterStore {
         }
         if let Some(base) = &self.data_dir {
             let empty: Vec<UsageEntry> = Vec::new();
-            let _ = write_json_atomic(&base.join("system").join("usage").join("history.json"), &empty);
+            let _ = write_json_atomic(
+                &base.join("system").join("usage").join("history.json"),
+                &empty,
+            );
         }
     }
 
@@ -2958,8 +3105,12 @@ impl RouterStore {
         let guard = self.inner.read();
         let active_connections = guard.connections.iter().filter(|c| c.is_active).count();
 
-        if since_ms.is_none() && guard.daily_totals.loaded_from_daily && guard.daily_totals.requests > 0 {
-            let total_tokens = guard.daily_totals.prompt_tokens + guard.daily_totals.completion_tokens;
+        if since_ms.is_none()
+            && guard.daily_totals.loaded_from_daily
+            && guard.daily_totals.requests > 0
+        {
+            let total_tokens =
+                guard.daily_totals.prompt_tokens + guard.daily_totals.completion_tokens;
             let est_cost = if guard.daily_totals.cost > 0.0 {
                 guard.daily_totals.cost
             } else {
@@ -3043,7 +3194,8 @@ impl RouterStore {
             for u in &guard.usage_history {
                 let dk = epoch_secs_to_date_key(u.timestamp);
                 let rates = lookup_pricing_rates(&guard.pricing, &u.provider, &u.model);
-                let cost = compute_cost(u.prompt_tokens, u.completion_tokens, u.cached_tokens, rates);
+                let cost =
+                    compute_cost(u.prompt_tokens, u.completion_tokens, u.cached_tokens, rates);
                 let entry = buckets_by_day.entry(dk).or_insert((0, 0, 0, 0, 0.0));
                 entry.0 += 1;
                 entry.1 += u.prompt_tokens;
@@ -3057,8 +3209,10 @@ impl RouterStore {
         for offset in (0..clamped_days).rev() {
             let day_secs = now.saturating_sub((offset as u64) * 86400);
             let dk = epoch_secs_to_date_key(day_secs);
-            let (requests, prompt_tokens, completion_tokens, cached_tokens, cost) =
-                buckets_by_day.get(&dk).copied().unwrap_or((0, 0, 0, 0, 0.0));
+            let (requests, prompt_tokens, completion_tokens, cached_tokens, cost) = buckets_by_day
+                .get(&dk)
+                .copied()
+                .unwrap_or((0, 0, 0, 0, 0.0));
             points.push(json!({
                 "date": dk,
                 "requests": requests,
@@ -3195,7 +3349,10 @@ impl RouterStore {
             guard.pricing.clone()
         };
         if let Some(base) = &self.data_dir {
-            let _ = write_json_atomic(&base.join("system").join("db").join("pricing.json"), &snapshot);
+            let _ = write_json_atomic(
+                &base.join("system").join("db").join("pricing.json"),
+                &snapshot,
+            );
         }
         entry
     }
@@ -3208,7 +3365,10 @@ impl RouterStore {
         };
         if removed {
             if let Some(base) = &self.data_dir {
-                let _ = write_json_atomic(&base.join("system").join("db").join("pricing.json"), &snapshot);
+                let _ = write_json_atomic(
+                    &base.join("system").join("db").join("pricing.json"),
+                    &snapshot,
+                );
             }
         }
         removed
@@ -3618,7 +3778,10 @@ mod tests {
             });
         }
         assert_eq!(store.list_request_details(None, None, 250).len(), 200);
-        assert_eq!(store.list_request_details(Some("openai"), None, 50).len(), 50);
+        assert_eq!(
+            store.list_request_details(Some("openai"), None, 50).len(),
+            50
+        );
     }
 
     #[test]
@@ -3645,7 +3808,10 @@ mod tests {
                 });
             }
         }
-        let persisted_path = dir.join("system").join("usage").join("request-details.json");
+        let persisted_path = dir
+            .join("system")
+            .join("usage")
+            .join("request-details.json");
         assert!(persisted_path.exists());
         let reopened = RouterStore::open_dir(&dir);
         let loaded = reopened.list_request_details(None, None, 250);

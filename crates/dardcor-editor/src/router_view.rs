@@ -11,8 +11,8 @@ use dardcor_router::{
     cli_tools::{apply_cli_tool_config, list_all_cli_tools, reset_cli_tool_config, CliToolInfo},
     oauth::{auto_import_local_credentials, services::OAUTH_PROVIDERS, LocalImportResult},
     store::{
-        default_data_dir, default_model_pricing, hash_password, ComboRecord, ProviderConnection,
-        ProviderNode, ProxyPoolRecord, RequestDetailRecord, UsageEntry,
+        default_data_dir, default_model_pricing, hash_password, ComboRecord, ConsoleLogEntry,
+        ProviderConnection, ProviderNode, ProxyPoolRecord, RequestDetailRecord, UsageEntry,
     },
     translator::{ProtocolTranslator, WireFormat},
     tunnel::{check_tailscale_status, TunnelType},
@@ -114,6 +114,7 @@ enum QuotaSort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterSection {
     Endpoint,
+    BasicChat,
     Providers,
     Combos,
     Usage,
@@ -248,6 +249,7 @@ enum AsyncTaskResult {
     DeviceOAuthPoll(Result<Value, String>),
     ManualOAuthCallback(Result<String, String>),
     ProxyPoolBulkTest(Vec<(String, ProxyTestOutcome)>),
+    BasicChatReply(Result<String, String>),
 }
 
 const ALL_RTK_FILTERS: &[(&str, &str, &str)] = &[
@@ -481,6 +483,7 @@ pub struct RouterViewState {
     headroom_url_buf: String,
     headroom_timeout_buf: String,
     pxpipe_min_buf: String,
+    pub(crate) pxpipe_logs_expanded: bool,
 
     toast: Option<ToastEntry>,
     last_status_mirror: String,
@@ -560,6 +563,10 @@ pub struct RouterViewState {
     auto_ping_conn_id: Option<String>,
     auto_ping_interval_buf: String,
     auto_ping_schedules: HashMap<String, u64>,
+    pub basic_chat_model: String,
+    pub basic_chat_input: String,
+    pub basic_chat_messages: Vec<(String, String)>,
+    pub basic_chat_error: String,
 }
 
 impl Default for RouterViewState {
@@ -721,6 +728,7 @@ impl RouterViewState {
             headroom_url_buf: "http://localhost:8787".to_string(),
             headroom_timeout_buf: "3000".to_string(),
             pxpipe_min_buf: "25000".to_string(),
+            pxpipe_logs_expanded: false,
 
             toast: None,
             last_status_mirror: String::new(),
@@ -800,6 +808,10 @@ impl RouterViewState {
             auto_ping_conn_id: None,
             auto_ping_interval_buf: "300".to_string(),
             auto_ping_schedules: HashMap::new(),
+            basic_chat_model: String::new(),
+            basic_chat_input: String::new(),
+            basic_chat_messages: Vec::new(),
+            basic_chat_error: String::new(),
         }
     }
 
@@ -905,8 +917,7 @@ impl RouterViewState {
                             )
                             .to_string();
                     } else {
-                        let names: Vec<String> =
-                            items.iter().map(|i| i.provider.clone()).collect();
+                        let names: Vec<String> = items.iter().map(|i| i.provider.clone()).collect();
                         self.status_msg = format!(
                             "Imported {} local credential(s): {}",
                             items.len(),
@@ -929,7 +940,10 @@ impl RouterViewState {
                 AsyncTaskResult::ProxyPoolTest { pool_id, outcome } => {
                     self.active_tasks.remove(&format!("proxy:{pool_id}"));
                     self.status_msg = if outcome.ok {
-                        format!("Proxy OK: HTTP {} ({}ms)", outcome.status, outcome.latency_ms)
+                        format!(
+                            "Proxy OK: HTTP {} ({}ms)",
+                            outcome.status, outcome.latency_ms
+                        )
                     } else {
                         format!(
                             "Proxy failed: {}",
@@ -1088,6 +1102,20 @@ impl RouterViewState {
                         },
                         format!("Proxy health check: {ok_cnt}/{total} reachable"),
                     );
+                }
+                AsyncTaskResult::BasicChatReply(res) => {
+                    self.active_tasks.remove("basic_chat");
+                    match res {
+                        Ok(reply) => {
+                            self.basic_chat_error.clear();
+                            self.basic_chat_messages
+                                .push(("assistant".to_string(), reply));
+                        }
+                        Err(e) => {
+                            self.basic_chat_error = e.clone();
+                            self.notify(ToastLevel::Error, format!("Basic Chat: {e}"));
+                        }
+                    }
                 }
             }
         }
@@ -1268,7 +1296,8 @@ impl RouterViewState {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let url = format!("http://127.0.0.1:{port}/api/proxy-pools/{pool_id}/test");
-            let outcome = parse_proxy_test_response(local_http_post_json(&url, &json!({}), None, 12));
+            let outcome =
+                parse_proxy_test_response(local_http_post_json(&url, &json!({}), None, 12));
             let _ = tx.send(AsyncTaskResult::ProxyPoolTest { pool_id, outcome });
             ctx.request_repaint();
         });
@@ -1348,7 +1377,7 @@ impl RouterViewState {
                 5,
             );
             let _ = tx.send(AsyncTaskResult::TunnelAction(Ok(
-                "Tunnel stopped".to_string(),
+                "Tunnel stopped".to_string()
             )));
             ctx.request_repaint();
         });
@@ -1414,12 +1443,13 @@ impl RouterViewState {
         std::thread::spawn(move || {
             let started = Instant::now();
             let url = format!("http://127.0.0.1:{port}{endpoint_path}");
-            let res = local_http_post_json(&url, &payload, api_key.as_deref(), 60).map(|(st, raw)| {
-                let pretty = serde_json::from_str::<Value>(&raw)
-                    .and_then(|v| serde_json::to_string_pretty(&v))
-                    .unwrap_or(raw);
-                (st, started.elapsed().as_millis(), pretty)
-            });
+            let res =
+                local_http_post_json(&url, &payload, api_key.as_deref(), 60).map(|(st, raw)| {
+                    let pretty = serde_json::from_str::<Value>(&raw)
+                        .and_then(|v| serde_json::to_string_pretty(&v))
+                        .unwrap_or(raw);
+                    (st, started.elapsed().as_millis(), pretty)
+                });
             let _ = tx.send(AsyncTaskResult::MediaTryIt(res));
             ctx.request_repaint();
         });
@@ -1529,52 +1559,50 @@ impl RouterViewState {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let ep = format!("http://127.0.0.1:{port}/api/oauth/device/poll");
-            let res = match local_http_post_json(&ep, &json!({ "session_id": session_id }), None, 12) {
-                Ok((st, body)) => {
-                    let val = serde_json::from_str::<Value>(&body).unwrap_or_default();
-                    if st < 400 || val.get("status").is_some() {
-                        Ok(val)
-                    } else {
-                        Err(val["error"]
-                            .as_str()
-                            .unwrap_or(&format!("HTTP {st}"))
-                            .to_string())
+            let res =
+                match local_http_post_json(&ep, &json!({ "session_id": session_id }), None, 12) {
+                    Ok((st, body)) => {
+                        let val = serde_json::from_str::<Value>(&body).unwrap_or_default();
+                        if st < 400 || val.get("status").is_some() {
+                            Ok(val)
+                        } else {
+                            Err(val["error"]
+                                .as_str()
+                                .unwrap_or(&format!("HTTP {st}"))
+                                .to_string())
+                        }
                     }
-                }
-                Err(e) => Err(e),
-            };
+                    Err(e) => Err(e),
+                };
             let _ = tx.send(AsyncTaskResult::DeviceOAuthPoll(res));
             ctx.request_repaint();
         });
     }
 
-    fn spawn_manual_oauth_callback(
-        &mut self,
-        ctx: egui::Context,
-        port: u16,
-        callback_url: String,
-    ) {
+    fn spawn_manual_oauth_callback(&mut self, ctx: egui::Context, port: u16, callback_url: String) {
         if !self.active_tasks.insert("manual_oauth_cb".to_string()) {
             return;
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let ep = format!("http://127.0.0.1:{port}/api/oauth/manual-callback");
-            let res = match local_http_post_json(&ep, &json!({ "callback_url": callback_url }), None, 15) {
-                Ok((st, body)) => {
-                    let val = serde_json::from_str::<Value>(&body).unwrap_or_default();
-                    if st < 400 {
-                        let prov = val["provider"].as_str().unwrap_or("provider");
-                        Ok(format!("Connected {prov} via manual callback URL"))
-                    } else {
-                        Err(val["error"]
-                            .as_str()
-                            .unwrap_or(&format!("HTTP {st}"))
-                            .to_string())
+            let res =
+                match local_http_post_json(&ep, &json!({ "callback_url": callback_url }), None, 15)
+                {
+                    Ok((st, body)) => {
+                        let val = serde_json::from_str::<Value>(&body).unwrap_or_default();
+                        if st < 400 {
+                            let prov = val["provider"].as_str().unwrap_or("provider");
+                            Ok(format!("Connected {prov} via manual callback URL"))
+                        } else {
+                            Err(val["error"]
+                                .as_str()
+                                .unwrap_or(&format!("HTTP {st}"))
+                                .to_string())
+                        }
                     }
-                }
-                Err(e) => Err(e),
-            };
+                    Err(e) => Err(e),
+                };
             let _ = tx.send(AsyncTaskResult::ManualOAuthCallback(res));
             ctx.request_repaint();
         });
@@ -1589,7 +1617,8 @@ impl RouterViewState {
             let mut results = Vec::with_capacity(pool_ids.len());
             for pid in pool_ids {
                 let url = format!("http://127.0.0.1:{port}/api/proxy-pools/{pid}/test");
-                let out = parse_proxy_test_response(local_http_post_json(&url, &json!({}), None, 10));
+                let out =
+                    parse_proxy_test_response(local_http_post_json(&url, &json!({}), None, 10));
                 results.push((pid, out));
             }
             let _ = tx.send(AsyncTaskResult::ProxyPoolBulkTest(results));
@@ -1622,47 +1651,45 @@ impl RouterViewState {
         let bound_addr_slot = Arc::clone(&self.mitm_counters.bound_addr);
         let tx = self.tx.clone();
 
-        std::thread::spawn(move || {
-            match TcpListener::bind(("127.0.0.1", bind_port)) {
-                Ok(listener) => {
-                    let addr_str = listener
-                        .local_addr()
-                        .map(|a| a.to_string())
-                        .unwrap_or_else(|_| format!("127.0.0.1:{bind_port}"));
-                    let _ = listener.set_nonblocking(true);
-                    proxy.start();
-                    if let Ok(mut guard) = bound_addr_slot.lock() {
-                        *guard = Some(addr_str.clone());
-                    }
-                    let _ = tx.send(AsyncTaskResult::MitmStartResult(Ok(addr_str)));
-                    ctx.request_repaint();
+        std::thread::spawn(move || match TcpListener::bind(("127.0.0.1", bind_port)) {
+            Ok(listener) => {
+                let addr_str = listener
+                    .local_addr()
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|_| format!("127.0.0.1:{bind_port}"));
+                let _ = listener.set_nonblocking(true);
+                proxy.start();
+                if let Ok(mut guard) = bound_addr_slot.lock() {
+                    *guard = Some(addr_str.clone());
+                }
+                let _ = tx.send(AsyncTaskResult::MitmStartResult(Ok(addr_str)));
+                ctx.request_repaint();
 
-                    while !stop_flag.load(Ordering::Relaxed) && proxy.is_active() {
-                        match listener.accept() {
-                            Ok((stream, _)) => {
-                                let p = Arc::clone(&proxy);
-                                let t_cnt = Arc::clone(&total);
-                                let i_cnt = Arc::clone(&intercepted);
-                                let u_cnt = Arc::clone(&tunneled);
-                                std::thread::spawn(move || {
-                                    handle_mitm_tcp_conn(stream, p, t_cnt, i_cnt, u_cnt);
-                                });
-                            }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                std::thread::sleep(Duration::from_millis(25));
-                            }
-                            Err(_) => break,
+                while !stop_flag.load(Ordering::Relaxed) && proxy.is_active() {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let p = Arc::clone(&proxy);
+                            let t_cnt = Arc::clone(&total);
+                            let i_cnt = Arc::clone(&intercepted);
+                            let u_cnt = Arc::clone(&tunneled);
+                            std::thread::spawn(move || {
+                                handle_mitm_tcp_conn(stream, p, t_cnt, i_cnt, u_cnt);
+                            });
                         }
-                    }
-                    proxy.stop();
-                    if let Ok(mut guard) = bound_addr_slot.lock() {
-                        *guard = None;
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => break,
                     }
                 }
-                Err(e) => {
-                    let _ = tx.send(AsyncTaskResult::MitmStartResult(Err(e.to_string())));
-                    ctx.request_repaint();
+                proxy.stop();
+                if let Ok(mut guard) = bound_addr_slot.lock() {
+                    *guard = None;
                 }
+            }
+            Err(e) => {
+                let _ = tx.send(AsyncTaskResult::MitmStartResult(Err(e.to_string())));
+                ctx.request_repaint();
             }
         });
     }
@@ -1688,22 +1715,26 @@ impl RouterViewState {
 
         if !self.status_msg.is_empty() && self.status_msg != self.last_status_mirror {
             let lower = self.status_msg.to_ascii_lowercase();
-            let lvl = if lower.contains("fail") || lower.contains("error") || lower.contains("invalid") {
-                ToastLevel::Error
-            } else if lower.contains("warn") || lower.contains("expired") || lower.contains("unreachable") {
-                ToastLevel::Warning
-            } else if lower.contains("saved")
-                || lower.contains("copied")
-                || lower.contains("updated")
-                || lower.contains("created")
-                || lower.contains("connected")
-                || lower.contains("imported")
-                || lower.contains("ok")
-            {
-                ToastLevel::Success
-            } else {
-                ToastLevel::Info
-            };
+            let lvl =
+                if lower.contains("fail") || lower.contains("error") || lower.contains("invalid") {
+                    ToastLevel::Error
+                } else if lower.contains("warn")
+                    || lower.contains("expired")
+                    || lower.contains("unreachable")
+                {
+                    ToastLevel::Warning
+                } else if lower.contains("saved")
+                    || lower.contains("copied")
+                    || lower.contains("updated")
+                    || lower.contains("created")
+                    || lower.contains("connected")
+                    || lower.contains("imported")
+                    || lower.contains("ok")
+                {
+                    ToastLevel::Success
+                } else {
+                    ToastLevel::Info
+                };
             self.last_status_mirror = self.status_msg.clone();
             self.toast = Some(ToastEntry {
                 text: self.status_msg.clone(),
@@ -1841,6 +1872,9 @@ impl RouterViewState {
                             }
                             RouterSection::Endpoint => {
                                 self.render_endpoint(ui, state, port, palette, &mut events)
+                            }
+                            RouterSection::BasicChat => {
+                                self.render_basic_chat(ui, state, port, palette, &mut events)
                             }
                             RouterSection::Providers => {
                                 self.render_providers(ui, state, port, logos, palette, &mut events)
@@ -2063,6 +2097,12 @@ impl RouterViewState {
                                 "Endpoint & Kunci",
                             ),
                             (
+                                RouterSection::BasicChat,
+                                UiIcon::Sparkle,
+                                "Basic Chat",
+                                "Obrolan Dasar",
+                            ),
+                            (
                                 RouterSection::Providers,
                                 UiIcon::ServerStack,
                                 "Providers",
@@ -2275,6 +2315,16 @@ impl RouterViewState {
                 )
                 .to_string(),
             ),
+            RouterSection::BasicChat => (
+                UiIcon::Sparkle,
+                self.tr("Basic Chat Playground", "Playground Obrolan Dasar")
+                    .to_string(),
+                self.tr(
+                    "Test active Router providers, combos, and aliases directly against /v1/chat/completions",
+                    "Uji penyedia aktif Router, combo, dan alias langsung ke /v1/chat/completions",
+                )
+                .to_string(),
+            ),
             RouterSection::Providers => (
                 UiIcon::ServerStack,
                 self.tr("AI Providers", "Penyedia AI").to_string(),
@@ -2398,9 +2448,13 @@ impl RouterViewState {
             if self.sidebar_collapsed {
                 let drawer_btn = ui
                     .button(
-                        RichText::new(if self.sidebar_drawer_open { "✕" } else { "☰" })
-                            .size(16.0)
-                            .color(text_primary(palette)),
+                        RichText::new(if self.sidebar_drawer_open {
+                            "✕"
+                        } else {
+                            "☰"
+                        })
+                        .size(16.0)
+                        .color(text_primary(palette)),
                     )
                     .on_hover_text(self.tr("Toggle Navigation Drawer", "Buka/Tutup Menu Navigasi"));
                 if drawer_btn.clicked() {
@@ -2558,10 +2612,7 @@ impl RouterViewState {
                         ui.checkbox(&mut self.compact_grid, compact_lbl);
                         ui.separator();
                         if ui
-                            .button(self.tr(
-                                "Export DB to Clipboard",
-                                "Ekspor DB ke Papan Klip",
-                            ))
+                            .button(self.tr("Export DB to Clipboard", "Ekspor DB ke Papan Klip"))
                             .clicked()
                         {
                             let dump = serde_json::to_string_pretty(&state.store.export_db())
@@ -2591,7 +2642,10 @@ impl RouterViewState {
                                 self.spawn_quota_all(ctx, port, cids);
                             }
                             self.status_msg = self
-                                .tr("Refreshing router telemetry...", "Menyegarkan telemetri router...")
+                                .tr(
+                                    "Refreshing router telemetry...",
+                                    "Menyegarkan telemetri router...",
+                                )
                                 .to_string();
                             ui.close_menu();
                         }
@@ -2653,8 +2707,7 @@ impl RouterViewState {
 
                 let pink = color_pink(palette);
                 let donate_stroke = Stroke::new(1.0_f32, pink);
-                let donate_fill =
-                    Color32::from_rgba_unmultiplied(pink.r(), pink.g(), pink.b(), 24);
+                let donate_fill = Color32::from_rgba_unmultiplied(pink.r(), pink.g(), pink.b(), 24);
                 let d_resp = egui::Frame::none()
                     .fill(donate_fill)
                     .stroke(donate_stroke)
@@ -2723,9 +2776,7 @@ impl RouterViewState {
                     RouterSection::Providers => {
                         self.tr("Filter providers...", "Saring penyedia...")
                     }
-                    RouterSection::CliTools => {
-                        self.tr("Filter CLI tools...", "Saring alat CLI...")
-                    }
+                    RouterSection::CliTools => self.tr("Filter CLI tools...", "Saring alat CLI..."),
                     RouterSection::Combos => self.tr("Filter combos...", "Saring combo..."),
                     _ => self.tr("Jump to provider or tab...", "Cari penyedia atau tab..."),
                 };
@@ -2749,7 +2800,10 @@ impl RouterViewState {
                     }
                 }
                 let hq = self.header_search.trim().to_ascii_lowercase();
-                if search_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !hq.is_empty() {
+                if search_edit.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !hq.is_empty()
+                {
                     if hq.contains("end") || hq.contains("key") || hq.contains("tunnel") {
                         self.section = RouterSection::Endpoint;
                     } else if hq.contains("usage") || hq.contains("topo") || hq.contains("log") {
@@ -2766,15 +2820,10 @@ impl RouterViewState {
                         self.section = RouterSection::Translator;
                     } else if hq.contains("mitm") {
                         self.section = RouterSection::Mitm;
-                    } else if let Some(prov) = state
-                        .registry
-                        .all()
-                        .iter()
-                        .find(|p| {
-                            p.id.to_ascii_lowercase().contains(&hq)
-                                || p.name.to_ascii_lowercase().contains(&hq)
-                        })
-                    {
+                    } else if let Some(prov) = state.registry.all().iter().find(|p| {
+                        p.id.to_ascii_lowercase().contains(&hq)
+                            || p.name.to_ascii_lowercase().contains(&hq)
+                    }) {
                         self.section = RouterSection::Providers;
                         self.selected_provider = Some(prov.id.clone());
                     }
@@ -3324,7 +3373,9 @@ impl RouterViewState {
             });
 
         ui.add_space(12.0);
-        let prov_breakdown = state.store.get_provider_usage_breakdown_for_period(since_ms);
+        let prov_breakdown = state
+            .store
+            .get_provider_usage_breakdown_for_period(since_ms);
         let mut prov_bars: Vec<(String, f64, String, u64)> = Vec::new();
         if let Some(arr) = prov_breakdown["providers"].as_array() {
             for item in arr {
@@ -3395,9 +3446,7 @@ impl RouterViewState {
                 .and_then(|cid| conn_labels.get(cid))
                 .cloned()
                 .unwrap_or_else(|| entry.provider.clone());
-            let a_e = account_agg
-                .entry(acc_key)
-                .or_insert((0, 0, 0, 0, 0, 0.0));
+            let a_e = account_agg.entry(acc_key).or_insert((0, 0, 0, 0, 0, 0.0));
             a_e.0 += 1;
             a_e.1 += is_err;
             a_e.2 += entry.prompt_tokens;
@@ -3449,7 +3498,10 @@ impl RouterViewState {
                             ui,
                             &prov_bars,
                             color_purple(palette),
-                            self.tr("No provider usage data yet.", "Belum ada data penggunaan penyedia."),
+                            self.tr(
+                                "No provider usage data yet.",
+                                "Belum ada data penggunaan penyedia.",
+                            ),
                             palette,
                         );
                     });
@@ -3471,7 +3523,10 @@ impl RouterViewState {
                             ui,
                             &model_bars,
                             color_blue(palette),
-                            self.tr("No model usage data in this period.", "Belum ada data model di periode ini."),
+                            self.tr(
+                                "No model usage data in this period.",
+                                "Belum ada data model di periode ini.",
+                            ),
                             palette,
                         );
                     });
@@ -3580,7 +3635,8 @@ impl RouterViewState {
                             }
                             ui.end_row();
 
-                            for (name, req_c, err_c, in_t, ca_t, out_t, est_c) in rows.iter().take(25)
+                            for (name, req_c, err_c, in_t, ca_t, out_t, est_c) in
+                                rows.iter().take(25)
                             {
                                 ui.label(
                                     RichText::new(truncate_str(name, 36))
@@ -3678,7 +3734,10 @@ impl RouterViewState {
                 self.expanded_detail_id = None;
                 self.detail_page = 1;
                 self.status_msg = self
-                    .tr("Cleared 4-stage request traces", "Jejak permintaan 4-tahap dibersihkan")
+                    .tr(
+                        "Cleared 4-stage request traces",
+                        "Jejak permintaan 4-tahap dibersihkan",
+                    )
                     .to_string();
             }
         });
@@ -3712,7 +3771,10 @@ impl RouterViewState {
                     .size(11.0)
                     .color(palette.muted),
             );
-            if ui.add_enabled(cur_page > 1, egui::Button::new("Prev").small()).clicked() {
+            if ui
+                .add_enabled(cur_page > 1, egui::Button::new("Prev").small())
+                .clicked()
+            {
                 self.detail_page = cur_page.saturating_sub(1).max(1);
             }
             if ui
@@ -3799,11 +3861,8 @@ impl RouterViewState {
                                 })
                                 .clicked()
                             {
-                                self.expanded_detail_id = if expanded {
-                                    None
-                                } else {
-                                    Some(rec.id.clone())
-                                };
+                                self.expanded_detail_id =
+                                    if expanded { None } else { Some(rec.id.clone()) };
                             }
                             ui.label(
                                 RichText::new(relative_time(now_secs, rec.timestamp))
@@ -3825,9 +3884,17 @@ impl RouterViewState {
                         if has_pxpipe || has_rtk || client_req_len > prov_req_len + 256 {
                             let saved_c = client_req_len.saturating_sub(prov_req_len);
                             let badge = if has_pxpipe {
-                                format!("PXPIPE/RTK Saved ~{} chars (~{} tok)", fmt_num(saved_c as u64), fmt_num(saved_c.div_ceil(4) as u64))
+                                format!(
+                                    "PXPIPE/RTK Saved ~{} chars (~{} tok)",
+                                    fmt_num(saved_c as u64),
+                                    fmt_num(saved_c.div_ceil(4) as u64)
+                                )
                             } else {
-                                format!("RTK Compressed -{} chars (~{} tok)", fmt_num(saved_c as u64), fmt_num(saved_c.div_ceil(4) as u64))
+                                format!(
+                                    "RTK Compressed -{} chars (~{} tok)",
+                                    fmt_num(saved_c as u64),
+                                    fmt_num(saved_c.div_ceil(4) as u64)
+                                )
                             };
                             ui.horizontal(|ui| {
                                 status_pill(ui, &badge, color_green(palette), palette);
@@ -3845,10 +3912,12 @@ impl RouterViewState {
                                 .inner_margin(egui::Margin::same(8.0))
                                 .show(ui, |ui| {
                                     egui::CollapsingHeader::new(
-                                        RichText::new(self.tr("Thinking Process", "Proses Berpikir"))
-                                            .size(11.5)
-                                            .color(color_amber(palette))
-                                            .strong(),
+                                        RichText::new(
+                                            self.tr("Thinking Process", "Proses Berpikir"),
+                                        )
+                                        .size(11.5)
+                                        .color(color_amber(palette))
+                                        .strong(),
                                     )
                                     .id_salt(("thinking_blk", &rec.id))
                                     .default_open(false)
@@ -3947,7 +4016,10 @@ impl RouterViewState {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.usage_confirm_clear_logs {
                     if ui
-                        .small_button(RichText::new(self.tr("Confirm Clear", "Konfirmasi Hapus")).color(color_red(palette)))
+                        .small_button(
+                            RichText::new(self.tr("Confirm Clear", "Konfirmasi Hapus"))
+                                .color(color_red(palette)),
+                        )
                         .clicked()
                     {
                         state.store.clear_usage_history();
@@ -3957,13 +4029,22 @@ impl RouterViewState {
                     if ui.small_button(self.tr("Cancel", "Batal")).clicked() {
                         self.usage_confirm_clear_logs = false;
                     }
-                } else if ui.small_button(self.tr("Clear Logs", "Hapus Log")).clicked() {
+                } else if ui
+                    .small_button(self.tr("Clear Logs", "Hapus Log"))
+                    .clicked()
+                {
                     self.usage_confirm_clear_logs = true;
                 }
-                if ui.small_button(self.tr("Export CSV", "Ekspor CSV")).clicked() {
+                if ui
+                    .small_button(self.tr("Export CSV", "Ekspor CSV"))
+                    .clicked()
+                {
                     trigger_export_csv = true;
                 }
-                if ui.small_button(self.tr("Export JSON", "Ekspor JSON")).clicked() {
+                if ui
+                    .small_button(self.tr("Export JSON", "Ekspor JSON"))
+                    .clicked()
+                {
                     trigger_export_json = true;
                 }
             });
@@ -4113,12 +4194,7 @@ impl RouterViewState {
                                                 .color(text_primary(palette))
                                                 .monospace(),
                                         );
-                                        status_pill(
-                                            ui,
-                                            &entry.status.to_string(),
-                                            st_col,
-                                            palette,
-                                        );
+                                        status_pill(ui, &entry.status.to_string(), st_col, palette);
                                         ui.label(
                                             RichText::new(format!("{}ms", entry.duration_ms))
                                                 .size(11.0)
@@ -4826,8 +4902,7 @@ impl RouterViewState {
             if c.is_active {
                 entry.1 += 1;
             }
-            if c.last_error.is_some()
-                || c.rate_limited_until.is_some_and(|until| until > now_secs)
+            if c.last_error.is_some() || c.rate_limited_until.is_some_and(|until| until > now_secs)
             {
                 entry.2 = true;
             }
@@ -5023,8 +5098,16 @@ impl RouterViewState {
                                         Some(self.quick_import_name.trim().to_string())
                                     },
                                     email: None,
-                                    api_key: if is_api_key { Some(secret.clone()) } else { None },
-                                    access_token: if !is_api_key { Some(secret.clone()) } else { None },
+                                    api_key: if is_api_key {
+                                        Some(secret.clone())
+                                    } else {
+                                        None
+                                    },
+                                    access_token: if !is_api_key {
+                                        Some(secret.clone())
+                                    } else {
+                                        None
+                                    },
                                     refresh_token: None,
                                     expires_at: None,
                                     priority: 1,
@@ -5064,15 +5147,7 @@ impl RouterViewState {
         if let Some(prov_id) = self.selected_provider.clone() {
             if let Some(info) = state.registry.get(&prov_id) {
                 self.render_provider_detail_panel(
-                    ui,
-                    state,
-                    info,
-                    &conns,
-                    &pools,
-                    port,
-                    logos,
-                    palette,
-                    events,
+                    ui, state, info, &conns, &pools, port, logos, palette, events,
                 );
                 ui.add_space(10.0);
             }
@@ -5094,9 +5169,7 @@ impl RouterViewState {
                     ProviderFilter::ApiKey => prov.category == "apikey",
                     ProviderFilter::OAuth => prov.category == "oauth",
                     ProviderFilter::WebCookie => prov.category == "webCookie",
-                    ProviderFilter::Free => {
-                        prov.category == "free" || prov.category == "freeTier"
-                    }
+                    ProviderFilter::Free => prov.category == "free" || prov.category == "freeTier",
                     ProviderFilter::OpenAiCompatible => {
                         prov.format == "openai" || prov.id.contains("openai-compatible")
                     }
@@ -6690,7 +6763,11 @@ impl RouterViewState {
                             },
                             palette,
                         );
-                        ui.label(RichText::new(&node.name).color(text_primary(palette)).strong());
+                        ui.label(
+                            RichText::new(&node.name)
+                                .color(text_primary(palette))
+                                .strong(),
+                        );
                         if let Some(ref pfx) = node.prefix {
                             ui.label(
                                 RichText::new(format!("({pfx}/*)"))
@@ -7513,7 +7590,6 @@ impl RouterViewState {
             });
     }
 
-
     fn render_quota(
         &mut self,
         ui: &mut egui::Ui,
@@ -7555,7 +7631,10 @@ impl RouterViewState {
                 self.tr("Refresh All Live", "Segarkan Semua")
             };
             if ui
-                .add_enabled(!refreshing_all && !conns.is_empty(), egui::Button::new(btn_lbl))
+                .add_enabled(
+                    !refreshing_all && !conns.is_empty(),
+                    egui::Button::new(btn_lbl),
+                )
                 .clicked()
             {
                 let ids: Vec<String> = conns.iter().map(|c| c.id.clone()).collect();
@@ -7571,9 +7650,13 @@ impl RouterViewState {
                     .unwrap_or(60);
                 format!("Auto-Refresh ({rem}s)")
             } else {
-                self.tr("Auto-Refresh (60s)", "Segarkan Otomatis (60d)").to_string()
+                self.tr("Auto-Refresh (60s)", "Segarkan Otomatis (60d)")
+                    .to_string()
             };
-            if ui.checkbox(&mut self.quota_auto_refresh, auto_lbl).changed() {
+            if ui
+                .checkbox(&mut self.quota_auto_refresh, auto_lbl)
+                .changed()
+            {
                 self.quota_next_refresh_at = if self.quota_auto_refresh {
                     Some(Instant::now() + Duration::from_secs(60))
                 } else {
@@ -7604,7 +7687,10 @@ impl RouterViewState {
             .into_iter()
             .collect();
         unique_provs.sort();
-        let quota_search_hint = self.tr("Search account or provider...", "Cari akun atau penyedia...");
+        let quota_search_hint = self.tr(
+            "Search account or provider...",
+            "Cari akun atau penyedia...",
+        );
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.quota_search)
@@ -7648,7 +7734,11 @@ impl RouterViewState {
             .count() as u64;
         let error_conns = conns
             .iter()
-            .filter(|c| c.last_error.as_deref().is_some_and(|e| !e.trim().is_empty()))
+            .filter(|c| {
+                c.last_error
+                    .as_deref()
+                    .is_some_and(|e| !e.trim().is_empty())
+            })
             .count() as u64;
 
         let total_conns_s = fmt_num(total_conns);
@@ -7794,7 +7884,10 @@ impl RouterViewState {
                     return false;
                 }
                 let pct = quota_remaining_pct(self.quota_reports.get(&c.id));
-                let has_err = c.last_error.as_deref().is_some_and(|e| !e.trim().is_empty())
+                let has_err = c
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| !e.trim().is_empty())
                     || c.rate_limited_until.is_some_and(|u| u > now_secs)
                     || self
                         .quota_reports
@@ -7803,8 +7896,10 @@ impl RouterViewState {
                         .is_some();
                 match self.quota_status_filter {
                     1 => c.is_active && !has_err,
-                    2 => pct.is_some_and(|p| p <= 10.0)
-                        || c.rate_limited_until.is_some_and(|u| u > now_secs),
+                    2 => {
+                        pct.is_some_and(|p| p <= 10.0)
+                            || c.rate_limited_until.is_some_and(|u| u > now_secs)
+                    }
                     3 => has_err,
                     _ => true,
                 }
@@ -8290,45 +8385,46 @@ impl RouterViewState {
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(self.tr("CAVEMAN OUTPUT MODE", "MODE KELUARAN CAVEMAN"))
-                            .size(11.0)
-                            .color(palette.muted)
-                            .strong(),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(self.tr(
-                            "Compress assistant verbosity while keeping technical precision.",
-                            "Padatkan keluaran asisten tanpa mengurangi akurasi teknis.",
-                        ))
-                        .size(11.5)
-                        .color(palette.muted),
-                    );
-                    ui.add_space(8.0);
-                    let mut caveman_changed = false;
-                    ui.horizontal_wrapped(|ui| {
-                        for (val, lbl) in [
-                            ("off", self.tr("Off", "Mati")),
-                            ("lite", "Lite"),
-                            ("full", "Full"),
-                            ("ultra", "Ultra"),
-                            ("wenyan-lite", "Wenyan Lite"),
-                            ("wenyan", "Wenyan"),
-                            ("wenyan-ultra", "Wenyan Ultra"),
-                        ] {
-                            let active = settings.caveman_mode.eq_ignore_ascii_case(val);
-                            if ui.selectable_label(active, lbl).clicked() && !active {
-                                settings.caveman_mode = val.to_string();
-                                caveman_changed = true;
+                                .size(11.0)
+                                .color(palette.muted)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(self.tr(
+                                "Compress assistant verbosity while keeping technical precision.",
+                                "Padatkan keluaran asisten tanpa mengurangi akurasi teknis.",
+                            ))
+                            .size(11.5)
+                            .color(palette.muted),
+                        );
+                        ui.add_space(8.0);
+                        let mut caveman_changed = false;
+                        ui.horizontal_wrapped(|ui| {
+                            for (val, lbl) in [
+                                ("off", self.tr("Off", "Mati")),
+                                ("lite", "Lite"),
+                                ("full", "Full"),
+                                ("ultra", "Ultra"),
+                                ("wenyan-lite", "Wenyan Lite"),
+                                ("wenyan", "Wenyan"),
+                                ("wenyan-ultra", "Wenyan Ultra"),
+                            ] {
+                                let active = settings.caveman_mode.eq_ignore_ascii_case(val);
+                                if ui.selectable_label(active, lbl).clicked() && !active {
+                                    settings.caveman_mode = val.to_string();
+                                    caveman_changed = true;
+                                }
                             }
+                        });
+                        if caveman_changed {
+                            state.store.update_settings(json!({
+                                "cavemanMode": settings.caveman_mode
+                            }));
+                            self.status_msg =
+                                format!("Caveman mode set to {}", settings.caveman_mode);
                         }
                     });
-                    if caveman_changed {
-                        state.store.update_settings(json!({
-                            "cavemanMode": settings.caveman_mode
-                        }));
-                        self.status_msg = format!("Caveman mode set to {}", settings.caveman_mode);
-                    }
-                });
             } else {
                 egui::Frame::none()
                     .fill(surface_card(palette))
@@ -8386,10 +8482,9 @@ impl RouterViewState {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(self.tr(
-                            "RTK TOOL-OUTPUT FILTERS",
-                            "FILTER KELUARAN ALAT RTK",
-                        ))
+                        RichText::new(
+                            self.tr("RTK TOOL-OUTPUT FILTERS", "FILTER KELUARAN ALAT RTK"),
+                        )
                         .size(11.0)
                         .color(palette.muted)
                         .strong(),
@@ -8422,7 +8517,10 @@ impl RouterViewState {
                 for (fid, title, desc) in ALL_RTK_FILTERS {
                     let mut enabled = settings.rtk_filters.iter().any(|x| x == fid);
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut enabled, RichText::new(*title).strong()).changed() {
+                        if ui
+                            .checkbox(&mut enabled, RichText::new(*title).strong())
+                            .changed()
+                        {
                             if enabled {
                                 settings.rtk_filters.push((*fid).to_string());
                             } else {
@@ -8457,124 +8555,135 @@ impl RouterViewState {
                     .inner_margin(egui::Margin::same(14.0))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(self.tr(
-                                "HEADROOM SMART CONTEXT",
-                            "KONTEKS CERDAS HEADROOM",
-                        ))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
-                    );
-                    ui.add_space(4.0);
-                    let mut hr_enabled = settings
-                        .extra
-                        .get("headroomEnabled")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if ui
-                        .checkbox(
-                            &mut hr_enabled,
-                            self.tr("Enable Headroom sidecar compression", "Aktifkan kompresi sidecar Headroom"),
-                        )
-                        .changed()
-                    {
-                        state.store.update_settings(json!({
-                            "headroomEnabled": hr_enabled,
-                            "headroomUrl": self.headroom_url_buf.trim()
-                        }));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("URL:").size(11.5).color(palette.muted));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.headroom_url_buf)
-                                    .desired_width(150.0),
+                            RichText::new(
+                                self.tr("HEADROOM SMART CONTEXT", "KONTEKS CERDAS HEADROOM"),
                             )
-                            .lost_focus()
+                            .size(11.0)
+                            .color(palette.muted)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        let mut hr_enabled = settings
+                            .extra
+                            .get("headroomEnabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if ui
+                            .checkbox(
+                                &mut hr_enabled,
+                                self.tr(
+                                    "Enable Headroom sidecar compression",
+                                    "Aktifkan kompresi sidecar Headroom",
+                                ),
+                            )
+                            .changed()
                         {
                             state.store.update_settings(json!({
+                                "headroomEnabled": hr_enabled,
                                 "headroomUrl": self.headroom_url_buf.trim()
                             }));
                         }
-                        ui.label(RichText::new("Timeout ms:").size(11.0).color(palette.muted));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.headroom_timeout_buf)
-                                    .desired_width(58.0),
-                            )
-                            .lost_focus()
-                        {
-                            let ms = self.headroom_timeout_buf.trim().parse::<u64>().unwrap_or(3000);
-                            state.store.update_settings(json!({
-                                "headroomTimeoutMs": ms
-                            }));
-                        }
-                        let testing_hr = self.active_tasks.contains("headroom_test");
-                        if ui
-                            .add_enabled(
-                                !testing_hr,
-                                egui::Button::new(if testing_hr {
-                                    self.tr("Testing...", "Menguji...")
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("URL:").size(11.5).color(palette.muted));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.headroom_url_buf)
+                                        .desired_width(150.0),
+                                )
+                                .lost_focus()
+                            {
+                                state.store.update_settings(json!({
+                                    "headroomUrl": self.headroom_url_buf.trim()
+                                }));
+                            }
+                            ui.label(RichText::new("Timeout ms:").size(11.0).color(palette.muted));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.headroom_timeout_buf)
+                                        .desired_width(58.0),
+                                )
+                                .lost_focus()
+                            {
+                                let ms = self
+                                    .headroom_timeout_buf
+                                    .trim()
+                                    .parse::<u64>()
+                                    .unwrap_or(3000);
+                                state.store.update_settings(json!({
+                                    "headroomTimeoutMs": ms
+                                }));
+                            }
+                            let testing_hr = self.active_tasks.contains("headroom_test");
+                            if ui
+                                .add_enabled(
+                                    !testing_hr,
+                                    egui::Button::new(if testing_hr {
+                                        self.tr("Testing...", "Menguji...")
+                                    } else {
+                                        self.tr("Test Connection", "Uji Koneksi")
+                                    })
+                                    .small(),
+                                )
+                                .clicked()
+                            {
+                                let ms = self
+                                    .headroom_timeout_buf
+                                    .trim()
+                                    .parse::<u64>()
+                                    .unwrap_or(3000);
+                                self.spawn_headroom_test(
+                                    ui.ctx().clone(),
+                                    port,
+                                    self.headroom_url_buf.trim().to_string(),
+                                    ms,
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let mut hr_code_aware = settings
+                            .extra
+                            .get("headroomCodeAware")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        let mut hr_kompress = settings
+                            .extra
+                            .get("headroomKompress")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.checkbox(&mut hr_code_aware, "codeAware").changed() {
+                                state
+                                    .store
+                                    .update_settings(json!({ "headroomCodeAware": hr_code_aware }));
+                            }
+                            if ui.checkbox(&mut hr_kompress, "kompress").changed() {
+                                state
+                                    .store
+                                    .update_settings(json!({ "headroomKompress": hr_kompress }));
+                            }
+                        });
+                        if let Some(ref res) = self.headroom_test_result {
+                            let ok = res["reachable"].as_bool().unwrap_or(false);
+                            let msg = if ok {
+                                format!("Connected ({}ms)", res["latencyMs"].as_u64().unwrap_or(0))
+                            } else {
+                                format!(
+                                    "Unreachable: {}",
+                                    truncate_str(res["error"].as_str().unwrap_or("offline"), 42)
+                                )
+                            };
+                            status_pill(
+                                ui,
+                                &msg,
+                                if ok {
+                                    color_green(palette)
                                 } else {
-                                    self.tr("Test Connection", "Uji Koneksi")
-                                })
-                                .small(),
-                            )
-                            .clicked()
-                        {
-                            let ms = self.headroom_timeout_buf.trim().parse::<u64>().unwrap_or(3000);
-                            self.spawn_headroom_test(
-                                ui.ctx().clone(),
-                                port,
-                                self.headroom_url_buf.trim().to_string(),
-                                ms,
+                                    color_amber(palette)
+                                },
+                                palette,
                             );
                         }
                     });
-                    ui.add_space(4.0);
-                    let mut hr_code_aware = settings
-                        .extra
-                        .get("headroomCodeAware")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    let mut hr_kompress = settings
-                        .extra
-                        .get("headroomKompress")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.checkbox(&mut hr_code_aware, "codeAware").changed() {
-                            state.store.update_settings(json!({ "headroomCodeAware": hr_code_aware }));
-                        }
-                        if ui.checkbox(&mut hr_kompress, "kompress").changed() {
-                            state.store.update_settings(json!({ "headroomKompress": hr_kompress }));
-                        }
-                    });
-                    if let Some(ref res) = self.headroom_test_result {
-                        let ok = res["reachable"].as_bool().unwrap_or(false);
-                        let msg = if ok {
-                            format!(
-                                "Connected ({}ms)",
-                                res["latencyMs"].as_u64().unwrap_or(0)
-                            )
-                        } else {
-                            format!(
-                                "Unreachable: {}",
-                                truncate_str(res["error"].as_str().unwrap_or("offline"), 42)
-                            )
-                        };
-                        status_pill(
-                            ui,
-                            &msg,
-                            if ok {
-                                color_green(palette)
-                            } else {
-                                color_amber(palette)
-                            },
-                            palette,
-                        );
-                    }
-                });
             } else {
                 egui::Frame::none()
                     .fill(surface_card(palette))
@@ -8582,48 +8691,140 @@ impl RouterViewState {
                     .rounding(Rounding::same(10.0))
                     .inner_margin(egui::Margin::same(14.0))
                     .show(ui, |ui| {
+                        let mut px_enabled = settings
+                            .extra
+                            .get("pxpipeEnabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    self.tr("PXPIPE LARGE-TOOL PIPE", "PIPA ALAT BESAR PXPIPE"),
+                                )
+                                .size(11.0)
+                                .color(palette.muted)
+                                .strong(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let badge = format_pxpipe_health_badge(
+                                        px_enabled,
+                                        rtk_snap.pxpipe_intercepted,
+                                    );
+                                    status_pill(
+                                        ui,
+                                        &badge,
+                                        if px_enabled {
+                                            color_green(palette)
+                                        } else {
+                                            color_amber(palette)
+                                        },
+                                        palette,
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new(self.tr(
-                                "PXPIPE LARGE-TOOL PIPE",
-                            "PIPA ALAT BESAR PXPIPE",
-                        ))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
-                    );
-                    ui.add_space(4.0);
-                    let mut px_enabled = settings
-                        .extra
-                        .get("pxpipeEnabled")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if ui
-                        .checkbox(
-                            &mut px_enabled,
-                            self.tr("Enable PXPIPE large-payload offload", "Aktifkan pemangkasan muatan besar PXPIPE"),
-                        )
-                        .changed()
-                    {
-                        let min_chars: u64 = self.pxpipe_min_buf.trim().parse().unwrap_or(25000);
-                        state.store.update_settings(json!({
-                            "pxpipeEnabled": px_enabled,
-                            "pxpipeMinChars": min_chars
-                        }));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Min Chars:").size(11.5).color(palette.muted));
+                            RichText::new(format!(
+                                "Intercepted: {}  |  Saved ~{} tok ({:.1}%)",
+                                fmt_num(rtk_snap.pxpipe_intercepted),
+                                fmt_num(rtk_snap.tokens_saved),
+                                rtk_snap.savings_ratio_pct
+                            ))
+                            .size(11.0)
+                            .color(palette.muted),
+                        );
+                        ui.add_space(4.0);
                         if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.pxpipe_min_buf)
-                                    .desired_width(90.0),
+                            .checkbox(
+                                &mut px_enabled,
+                                self.tr(
+                                    "Enable PXPIPE large-payload offload",
+                                    "Aktifkan pemangkasan muatan besar PXPIPE",
+                                ),
                             )
-                            .lost_focus()
+                            .changed()
                         {
-                            let min_chars: u64 = self.pxpipe_min_buf.trim().parse().unwrap_or(25000);
-                            state.store.update_settings(json!({ "pxpipeMinChars": min_chars }));
+                            let min_chars: u64 =
+                                self.pxpipe_min_buf.trim().parse().unwrap_or(25000);
+                            state.store.update_settings(json!({
+                                "pxpipeEnabled": px_enabled,
+                                "pxpipeMinChars": min_chars
+                            }));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Min Chars:").size(11.5).color(palette.muted));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.pxpipe_min_buf)
+                                        .desired_width(82.0),
+                                )
+                                .lost_focus()
+                            {
+                                let min_chars: u64 =
+                                    self.pxpipe_min_buf.trim().parse().unwrap_or(25000);
+                                state
+                                    .store
+                                    .update_settings(json!({ "pxpipeMinChars": min_chars }));
+                            }
+                            for (lbl, val) in [
+                                ("4K", 4000_u64),
+                                ("10K", 10000),
+                                ("25K", 25000),
+                                ("50K", 50000),
+                            ] {
+                                if ui.small_button(lbl).clicked() {
+                                    self.pxpipe_min_buf = val.to_string();
+                                    state
+                                        .store
+                                        .update_settings(json!({ "pxpipeMinChars": val }));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let logs_btn = if self.pxpipe_logs_expanded {
+                            self.tr("Hide PXPIPE/RTK Logs", "Sembunyikan Log PXPIPE/RTK")
+                        } else {
+                            self.tr("Show PXPIPE/RTK Logs", "Tampilkan Log PXPIPE/RTK")
+                        };
+                        if ui.small_button(logs_btn).clicked() {
+                            self.pxpipe_logs_expanded = !self.pxpipe_logs_expanded;
+                        }
+                        if self.pxpipe_logs_expanded {
+                            let all_logs = state.store.get_console_logs(50);
+                            let px_logs = filter_pxpipe_logs(&all_logs);
+                            ui.add_space(4.0);
+                            egui::Frame::none()
+                                .fill(palette.editor)
+                                .rounding(Rounding::same(5.0))
+                                .inner_margin(egui::Margin::same(6.0))
+                                .show(ui, |ui| {
+                                    if px_logs.is_empty() {
+                                        ui.label(
+                                            RichText::new("No PXPIPE / RTK optimization logs yet.")
+                                                .size(10.5)
+                                                .color(palette.muted),
+                                        );
+                                    } else {
+                                        ScrollArea::vertical()
+                                            .id_salt("pxpipe_logs_scroll")
+                                            .max_height(100.0)
+                                            .show(ui, |ui| {
+                                                for entry in px_logs.iter().take(20) {
+                                                    ui.label(
+                                                        RichText::new(&entry.message)
+                                                            .monospace()
+                                                            .size(10.0)
+                                                            .color(palette.text),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                });
                         }
                     });
-                });
             }
         });
     }
@@ -8659,12 +8860,7 @@ impl RouterViewState {
         } else {
             None
         }
-        .or_else(|| {
-            all_keys
-                .iter()
-                .find(|k| k.is_active)
-                .map(|k| k.key.clone())
-        })
+        .or_else(|| all_keys.iter().find(|k| k.is_active).map(|k| k.key.clone()))
         .unwrap_or_else(|| "sk-dardcor-local".to_string());
 
         ui.horizontal_wrapped(|ui| {
@@ -8696,7 +8892,10 @@ impl RouterViewState {
             if ui
                 .selectable_label(
                     self.mcp_registry_open,
-                    self.tr("MCP Marketplace / Cowork Registry", "Pasar MCP / Registri Cowork"),
+                    self.tr(
+                        "MCP Marketplace / Cowork Registry",
+                        "Pasar MCP / Registri Cowork",
+                    ),
                 )
                 .clicked()
             {
@@ -8728,36 +8927,83 @@ impl RouterViewState {
                     ui.add_space(6.0);
                     let q = self.mcp_registry_search.trim().to_ascii_lowercase();
                     let servers = [
-                        ("filesystem", "Filesystem MCP", "Core", "Read, write, and search local workspace files.", "npx -y @modelcontextprotocol/server-filesystem ."),
-                        ("github", "GitHub MCP", "DevOps", "Manage repositories, issues, and pull requests.", "npx -y @modelcontextprotocol/server-github"),
-                        ("postgres", "PostgreSQL MCP", "Database", "Schema inspection and SQL query execution.", "npx -y @modelcontextprotocol/server-postgres"),
-                        ("playwright", "Playwright MCP", "Browser", "Browser automation and DOM inspection.", "npx -y @playwright/mcp@latest"),
-                        ("context7", "Context7 Docs MCP", "Knowledge", "Up-to-date library documentation lookup.", "npx -y @upstash/context7-mcp"),
-                        ("sequential-thinking", "Sequential Thinking MCP", "Reasoning", "Structured multi-step problem decomposition.", "npx -y @modelcontextprotocol/server-sequential-thinking"),
+                        (
+                            "filesystem",
+                            "Filesystem MCP",
+                            "Core",
+                            "Read, write, and search local workspace files.",
+                            "npx -y @modelcontextprotocol/server-filesystem .",
+                        ),
+                        (
+                            "github",
+                            "GitHub MCP",
+                            "DevOps",
+                            "Manage repositories, issues, and pull requests.",
+                            "npx -y @modelcontextprotocol/server-github",
+                        ),
+                        (
+                            "postgres",
+                            "PostgreSQL MCP",
+                            "Database",
+                            "Schema inspection and SQL query execution.",
+                            "npx -y @modelcontextprotocol/server-postgres",
+                        ),
+                        (
+                            "playwright",
+                            "Playwright MCP",
+                            "Browser",
+                            "Browser automation and DOM inspection.",
+                            "npx -y @playwright/mcp@latest",
+                        ),
+                        (
+                            "context7",
+                            "Context7 Docs MCP",
+                            "Knowledge",
+                            "Up-to-date library documentation lookup.",
+                            "npx -y @upstash/context7-mcp",
+                        ),
+                        (
+                            "sequential-thinking",
+                            "Sequential Thinking MCP",
+                            "Reasoning",
+                            "Structured multi-step problem decomposition.",
+                            "npx -y @modelcontextprotocol/server-sequential-thinking",
+                        ),
                     ];
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for (id, name, cat, desc, cmd) in servers {
-                            if !q.is_empty()
-                                && !id.contains(&q)
-                                && !name.to_ascii_lowercase().contains(&q)
-                                && !cat.to_ascii_lowercase().contains(&q)
-                            {
-                                continue;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                status_pill(ui, cat, color_purple(palette), palette);
-                                ui.label(RichText::new(name).strong().color(text_primary(palette)));
-                                ui.label(RichText::new(desc).size(11.5).color(palette.muted));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("Copy Cmd").clicked() {
-                                        events.push(RouterUiEvent::CopyText(cmd.to_string()));
-                                        self.notify(ToastLevel::Success, format!("Copied {name} command"));
-                                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for (id, name, cat, desc, cmd) in servers {
+                                if !q.is_empty()
+                                    && !id.contains(&q)
+                                    && !name.to_ascii_lowercase().contains(&q)
+                                    && !cat.to_ascii_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    status_pill(ui, cat, color_purple(palette), palette);
+                                    ui.label(
+                                        RichText::new(name).strong().color(text_primary(palette)),
+                                    );
+                                    ui.label(RichText::new(desc).size(11.5).color(palette.muted));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Copy Cmd").clicked() {
+                                                events
+                                                    .push(RouterUiEvent::CopyText(cmd.to_string()));
+                                                self.notify(
+                                                    ToastLevel::Success,
+                                                    format!("Copied {name} command"),
+                                                );
+                                            }
+                                        },
+                                    );
                                 });
-                            });
-                            ui.add_space(4.0);
-                        }
-                    });
+                                ui.add_space(4.0);
+                            }
+                        });
                 });
             if !open {
                 self.mcp_registry_open = false;
@@ -8782,8 +9028,7 @@ impl RouterViewState {
                             .desired_width(210.0)
                             .hint_text("openai/gpt-4o"),
                     );
-                    let lbl_use_tun =
-                        self.tr("Use Public Tunnel URL", "Gunakan URL Tunnel Publik");
+                    let lbl_use_tun = self.tr("Use Public Tunnel URL", "Gunakan URL Tunnel Publik");
                     ui.checkbox(&mut self.cli_use_tunnel, lbl_use_tun);
                     ui.label(
                         RichText::new(&active_base_url)
@@ -8794,7 +9039,11 @@ impl RouterViewState {
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Codex Profile:").size(11.5).color(palette.muted));
+                    ui.label(
+                        RichText::new("Codex Profile:")
+                            .size(11.5)
+                            .color(palette.muted),
+                    );
                     let prev_codex = self.cli_codex_profile.clone();
                     egui::ComboBox::from_id_salt("cli_codex_profile_cb")
                         .selected_text(&self.cli_codex_profile)
@@ -8804,11 +9053,20 @@ impl RouterViewState {
                             }
                         });
                     if self.cli_codex_profile != prev_codex {
-                        state.store.update_settings(json!({ "codexProfile": self.cli_codex_profile }));
-                        self.notify(ToastLevel::Success, format!("Codex profile: {}", self.cli_codex_profile));
+                        state
+                            .store
+                            .update_settings(json!({ "codexProfile": self.cli_codex_profile }));
+                        self.notify(
+                            ToastLevel::Success,
+                            format!("Codex profile: {}", self.cli_codex_profile),
+                        );
                     }
                     ui.separator();
-                    ui.label(RichText::new("Hermes Profile:").size(11.5).color(palette.muted));
+                    ui.label(
+                        RichText::new("Hermes Profile:")
+                            .size(11.5)
+                            .color(palette.muted),
+                    );
                     let prev_hermes = self.cli_hermes_profile.clone();
                     egui::ComboBox::from_id_salt("cli_hermes_profile_cb")
                         .selected_text(&self.cli_hermes_profile)
@@ -8818,8 +9076,13 @@ impl RouterViewState {
                             }
                         });
                     if self.cli_hermes_profile != prev_hermes {
-                        state.store.update_settings(json!({ "hermesProfile": self.cli_hermes_profile }));
-                        self.notify(ToastLevel::Success, format!("Hermes profile: {}", self.cli_hermes_profile));
+                        state
+                            .store
+                            .update_settings(json!({ "hermesProfile": self.cli_hermes_profile }));
+                        self.notify(
+                            ToastLevel::Success,
+                            format!("Hermes profile: {}", self.cli_hermes_profile),
+                        );
                     }
                 });
                 ui.add_space(6.0);
@@ -8868,7 +9131,10 @@ impl RouterViewState {
         if self.cli_tools_cache.is_empty() {
             ui.label(
                 RichText::new(if scanning {
-                    self.tr("Detecting local CLI binaries...", "Mendeteksi biner CLI lokal...")
+                    self.tr(
+                        "Detecting local CLI binaries...",
+                        "Mendeteksi biner CLI lokal...",
+                    )
                 } else {
                     self.tr("No CLI tools loaded.", "Belum ada alat CLI dimuat.")
                 })
@@ -9495,23 +9761,23 @@ impl RouterViewState {
                                 "INPUT ({})",
                                 wire_format_label(self.translator_from)
                             ))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
-                    );
-                    ui.add_space(4.0);
-                    ScrollArea::vertical()
-                        .id_salt("translator_in_scroll")
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.translator_input)
-                                    .code_editor()
-                                    .desired_rows(14)
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                });
+                            .size(11.0)
+                            .color(palette.muted)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ScrollArea::vertical()
+                            .id_salt("translator_in_scroll")
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.translator_input)
+                                        .code_editor()
+                                        .desired_rows(14)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                    });
             } else {
                 egui::Frame::none()
                     .fill(surface_card(palette))
@@ -9524,33 +9790,33 @@ impl RouterViewState {
                                 "OUTPUT ({})",
                                 wire_format_label(self.translator_to)
                             ))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
-                    );
-                    ui.add_space(4.0);
-                    ScrollArea::vertical()
-                        .id_salt("translator_out_scroll")
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            let mut ro = if self.translator_output.is_empty() {
-                                self.tr(
-                                    "Click 'Translate Now' to convert payload.",
-                                    "Klik 'Terjemahkan' untuk mengonversi muatan.",
-                                )
-                                .to_string()
-                            } else {
-                                self.translator_output.clone()
-                            };
-                            ui.add(
-                                egui::TextEdit::multiline(&mut ro)
-                                    .code_editor()
-                                    .desired_rows(14)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        });
-                });
+                            .size(11.0)
+                            .color(palette.muted)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ScrollArea::vertical()
+                            .id_salt("translator_out_scroll")
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                let mut ro = if self.translator_output.is_empty() {
+                                    self.tr(
+                                        "Click 'Translate Now' to convert payload.",
+                                        "Klik 'Terjemahkan' untuk mengonversi muatan.",
+                                    )
+                                    .to_string()
+                                } else {
+                                    self.translator_output.clone()
+                                };
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut ro)
+                                        .code_editor()
+                                        .desired_rows(14)
+                                        .desired_width(f32::INFINITY)
+                                        .interactive(false),
+                                );
+                            });
+                    });
             }
         });
 
@@ -9639,7 +9905,8 @@ impl RouterViewState {
 
         if self.media_try_last_kind != Some(self.media_kind) {
             self.media_try_last_kind = Some(self.media_kind);
-            self.media_try_payload = default_media_payload(self.media_kind, self.media_web_use_fetch);
+            self.media_try_payload =
+                default_media_payload(self.media_kind, self.media_web_use_fetch);
             self.media_try_response.clear();
         }
 
@@ -9735,8 +10002,7 @@ impl RouterViewState {
                             .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if let Some(tex) =
-                                        logos.and_then(|l| l.provider_icon(&prov.id))
+                                    if let Some(tex) = logos.and_then(|l| l.provider_icon(&prov.id))
                                     {
                                         ui.add(
                                             egui::Image::new(&tex)
@@ -9797,10 +10063,7 @@ impl RouterViewState {
                         } else {
                             self.tr("Send Request", "Kirim Permintaan")
                         };
-                        if ui
-                            .add_enabled(!busy, egui::Button::new(run_lbl))
-                            .clicked()
-                        {
+                        if ui.add_enabled(!busy, egui::Button::new(run_lbl)).clicked() {
                             match serde_json::from_str::<Value>(&self.media_try_payload) {
                                 Ok(val) => {
                                     self.spawn_media_try_it(
@@ -9892,7 +10155,10 @@ impl RouterViewState {
                     let ids: Vec<String> = pools.iter().map(|p| p.id.clone()).collect();
                     self.spawn_proxy_pool_bulk_test(ui.ctx().clone(), port, ids);
                 }
-                if ui.button(self.tr("Cloud Relay Deploy", "Deploy Relay Cloud")).clicked() {
+                if ui
+                    .button(self.tr("Cloud Relay Deploy", "Deploy Relay Cloud"))
+                    .clicked()
+                {
                     self.proxy_deploy_open = true;
                 }
                 if ui.button(self.tr("Batch Import", "Impor Massal")).clicked() {
@@ -10083,7 +10349,10 @@ impl RouterViewState {
                                     Some(no_proxy_opt),
                                     Some(self.new_pool_strict),
                                 );
-                                self.notify(ToastLevel::Success, format!("Updated proxy pool {name}"));
+                                self.notify(
+                                    ToastLevel::Success,
+                                    format!("Updated proxy pool {name}"),
+                                );
                                 self.editing_pool_id = None;
                             } else {
                                 state.store.upsert_proxy_pool(ProxyPoolRecord {
@@ -10096,7 +10365,10 @@ impl RouterViewState {
                                     no_proxy: no_proxy_opt,
                                     strict_proxy: self.new_pool_strict,
                                 });
-                                self.notify(ToastLevel::Success, format!("Created proxy pool {name}"));
+                                self.notify(
+                                    ToastLevel::Success,
+                                    format!("Created proxy pool {name}"),
+                                );
                             }
                             self.new_pool_name.clear();
                             self.new_pool_url.clear();
@@ -10247,10 +10519,7 @@ impl RouterViewState {
                                 )
                             } else {
                                 (
-                                    truncate_str(
-                                        res.error.as_deref().unwrap_or("Failed"),
-                                        40,
-                                    ),
+                                    truncate_str(res.error.as_deref().unwrap_or("Failed"), 40),
                                     color_red(palette),
                                 )
                             };
@@ -10285,8 +10554,7 @@ impl RouterViewState {
                                 self.editing_pool_id = Some(pool.id.clone());
                                 self.new_pool_name = pool.name.clone();
                                 self.new_pool_url = pool.url.clone();
-                                self.new_pool_no_proxy =
-                                    pool.no_proxy.clone().unwrap_or_default();
+                                self.new_pool_no_proxy = pool.no_proxy.clone().unwrap_or_default();
                                 self.new_pool_strict = pool.strict_proxy;
                             }
                             if ui
@@ -10308,11 +10576,7 @@ impl RouterViewState {
                                 .add_enabled(!testing, egui::Button::new(t_lbl).small())
                                 .clicked()
                             {
-                                self.spawn_proxy_pool_test(
-                                    ui.ctx().clone(),
-                                    port,
-                                    pool.id.clone(),
-                                );
+                                self.spawn_proxy_pool_test(ui.ctx().clone(), port, pool.id.clone());
                             }
                         });
                     });
@@ -10347,10 +10611,13 @@ impl RouterViewState {
     ) {
         let base_url = format!("http://127.0.0.1:{port}");
         ui.label(
-            RichText::new(self.tr("AGENT SKILLS & GATEWAY PLAYBOOKS", "KEAHLIAN AGEN & PANDUAN GATEWAY"))
-                .size(16.0)
-                .color(text_primary(palette))
-                .strong(),
+            RichText::new(self.tr(
+                "AGENT SKILLS & GATEWAY PLAYBOOKS",
+                "KEAHLIAN AGEN & PANDUAN GATEWAY",
+            ))
+            .size(16.0)
+            .color(text_primary(palette))
+            .strong(),
         );
         ui.add_space(4.0);
         ui.label(
@@ -10365,7 +10632,8 @@ impl RouterViewState {
 
         responsive_two_columns(ui, |col_idx, col| {
             let stacked = should_stack_two_columns(col.available_width());
-            for (i, (title, endpoint, desc, prompt_tpl)) in BUILTIN_ROUTER_SKILLS.iter().enumerate() {
+            for (i, (title, endpoint, desc, prompt_tpl)) in BUILTIN_ROUTER_SKILLS.iter().enumerate()
+            {
                 if !stacked && i % 2 != col_idx {
                     continue;
                 }
@@ -10410,7 +10678,9 @@ impl RouterViewState {
                             {
                                 let path_only =
                                     endpoint.split_whitespace().nth(1).unwrap_or(endpoint);
-                                events.push(RouterUiEvent::CopyText(format!("{base_url}{path_only}")));
+                                events.push(RouterUiEvent::CopyText(format!(
+                                    "{base_url}{path_only}"
+                                )));
                                 self.status_msg = format!("Copied {base_url}{path_only}");
                             }
                         });
@@ -10936,50 +11206,50 @@ impl RouterViewState {
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(self.tr("INTERCEPTED HOSTS", "HOST YANG DIINTERSEPSI"))
-                            .size(11.0)
-                            .color(palette.muted)
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.mitm_new_host_buf)
-                                .hint_text("api.example.com")
-                                .desired_width(180.0),
+                                .size(11.0)
+                                .color(palette.muted)
+                                .strong(),
                         );
-                        if ui.small_button(self.tr("+ Add", "+ Tambah")).clicked()
-                            && !self.mitm_new_host_buf.trim().is_empty()
-                        {
-                            self.mitm_proxy
-                                .add_intercepted_host(self.mitm_new_host_buf.trim());
-                            self.mitm_new_host_buf.clear();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.mitm_new_host_buf)
+                                    .hint_text("api.example.com")
+                                    .desired_width(180.0),
+                            );
+                            if ui.small_button(self.tr("+ Add", "+ Tambah")).clicked()
+                                && !self.mitm_new_host_buf.trim().is_empty()
+                            {
+                                self.mitm_proxy
+                                    .add_intercepted_host(self.mitm_new_host_buf.trim());
+                                self.mitm_new_host_buf.clear();
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let hosts = self.mitm_proxy.list_intercepted_hosts();
+                        let mut remove_host = None;
+                        for h in &hosts {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(h)
+                                        .size(11.5)
+                                        .color(text_primary(palette))
+                                        .monospace(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("x").clicked() {
+                                            remove_host = Some(h.clone());
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(rh) = remove_host {
+                            self.mitm_proxy.remove_intercepted_host(&rh);
                         }
                     });
-                    ui.add_space(6.0);
-                    let hosts = self.mitm_proxy.list_intercepted_hosts();
-                    let mut remove_host = None;
-                    for h in &hosts {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(h)
-                                    .size(11.5)
-                                    .color(text_primary(palette))
-                                    .monospace(),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("x").clicked() {
-                                        remove_host = Some(h.clone());
-                                    }
-                                },
-                            );
-                        });
-                    }
-                    if let Some(rh) = remove_host {
-                        self.mitm_proxy.remove_intercepted_host(&rh);
-                    }
-                });
             } else {
                 egui::Frame::none()
                     .fill(surface_card(palette))
@@ -10988,71 +11258,78 @@ impl RouterViewState {
                     .inner_margin(egui::Margin::same(12.0))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(self.tr("MODEL ALIAS REWRITES", "PENULISAN ULANG ALIAS MODEL"))
+                            RichText::new(
+                                self.tr("MODEL ALIAS REWRITES", "PENULISAN ULANG ALIAS MODEL"),
+                            )
                             .size(11.0)
                             .color(palette.muted)
                             .strong(),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.mitm_alias_from_buf)
-                                .hint_text("gpt-4o")
-                                .desired_width(110.0),
                         );
-                        ui.label("->");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.mitm_alias_to_buf)
-                                .hint_text("anthropic/claude-sonnet-4-6")
-                                .desired_width(155.0),
-                        );
-                        if ui.small_button(self.tr("Add", "Tambah")).clicked() {
-                            let from = self.mitm_alias_from_buf.trim().to_string();
-                            let to = self.mitm_alias_to_buf.trim().to_string();
-                            if !from.is_empty() && !to.is_empty() {
-                                state.store.set_model_alias(&from, &to);
-                                let _ = state.store.import_db(json!({
-                                    "mitmAlias": { from: to }
-                                }));
-                                self.mitm_alias_from_buf.clear();
-                                self.mitm_alias_to_buf.clear();
-                                self.status_msg = "Added MITM model rewrite".to_string();
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.mitm_alias_from_buf)
+                                    .hint_text("gpt-4o")
+                                    .desired_width(110.0),
+                            );
+                            ui.label("->");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.mitm_alias_to_buf)
+                                    .hint_text("anthropic/claude-sonnet-4-6")
+                                    .desired_width(155.0),
+                            );
+                            if ui.small_button(self.tr("Add", "Tambah")).clicked() {
+                                let from = self.mitm_alias_from_buf.trim().to_string();
+                                let to = self.mitm_alias_to_buf.trim().to_string();
+                                if !from.is_empty() && !to.is_empty() {
+                                    state.store.set_model_alias(&from, &to);
+                                    let _ = state.store.import_db(json!({
+                                        "mitmAlias": { from: to }
+                                    }));
+                                    self.mitm_alias_from_buf.clear();
+                                    self.mitm_alias_to_buf.clear();
+                                    self.status_msg = "Added MITM model rewrite".to_string();
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let aliases = state.store.get_aliases();
+                        if aliases.model_aliases.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    self.tr(
+                                        "No model rewrites configured.",
+                                        "Belum ada alias model.",
+                                    ),
+                                )
+                                .size(11.5)
+                                .color(palette.muted),
+                            );
+                        } else {
+                            let mut del_key = None;
+                            for (k, v) in &aliases.model_aliases {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{k} -> {v}"))
+                                            .size(11.0)
+                                            .color(text_primary(palette))
+                                            .monospace(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("x").clicked() {
+                                                del_key = Some(k.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            if let Some(dk) = del_key {
+                                state.store.delete_model_alias(&dk);
                             }
                         }
                     });
-                    ui.add_space(6.0);
-                    let aliases = state.store.get_aliases();
-                    if aliases.model_aliases.is_empty() {
-                        ui.label(
-                            RichText::new(self.tr("No model rewrites configured.", "Belum ada alias model."))
-                                .size(11.5)
-                                .color(palette.muted),
-                        );
-                    } else {
-                        let mut del_key = None;
-                        for (k, v) in &aliases.model_aliases {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{k} -> {v}"))
-                                        .size(11.0)
-                                        .color(text_primary(palette))
-                                        .monospace(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("x").clicked() {
-                                            del_key = Some(k.clone());
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                        if let Some(dk) = del_key {
-                            state.store.delete_model_alias(&dk);
-                        }
-                    }
-                });
             }
         });
     }
@@ -11169,10 +11446,12 @@ impl RouterViewState {
             .inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(self.tr("ROUTING & FAILOVER POLICY", "KEBIJAKAN ROUTING & FAILOVER"))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
+                    RichText::new(
+                        self.tr("ROUTING & FAILOVER POLICY", "KEBIJAKAN ROUTING & FAILOVER"),
+                    )
+                    .size(11.0)
+                    .color(palette.muted)
+                    .strong(),
                 );
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -11185,7 +11464,9 @@ impl RouterViewState {
                         let active = settings.fallback_strategy == strat;
                         if ui.selectable_label(active, strat).clicked() && !active {
                             settings.fallback_strategy = strat.to_string();
-                            state.store.update_settings(json!({ "fallbackStrategy": strat }));
+                            state
+                                .store
+                                .update_settings(json!({ "fallbackStrategy": strat }));
                         }
                     }
                     ui.separator();
@@ -11217,7 +11498,9 @@ impl RouterViewState {
                         let active = settings.combo_strategy == strat;
                         if ui.selectable_label(active, strat).clicked() && !active {
                             settings.combo_strategy = strat.to_string();
-                            state.store.update_settings(json!({ "comboStrategy": strat }));
+                            state
+                                .store
+                                .update_settings(json!({ "comboStrategy": strat }));
                         }
                     }
                     ui.separator();
@@ -11264,7 +11547,10 @@ impl RouterViewState {
                         egui::TextEdit::singleline(&mut self.settings_cooldown_secs_buf)
                             .desired_width(54.0),
                     );
-                    if ui.small_button(self.tr("Apply Tuning", "Terapkan")).clicked() {
+                    if ui
+                        .small_button(self.tr("Apply Tuning", "Terapkan"))
+                        .clicked()
+                    {
                         let timeout_ms = self
                             .settings_timeout_ms_buf
                             .trim()
@@ -11636,10 +11922,13 @@ impl RouterViewState {
             .inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(self.tr("MODEL PRICING ($ PER 1M TOKENS)", "HARGA MODEL ($ PER 1J TOKEN)"))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
+                    RichText::new(self.tr(
+                        "MODEL PRICING ($ PER 1M TOKENS)",
+                        "HARGA MODEL ($ PER 1J TOKEN)",
+                    ))
+                    .size(11.0)
+                    .color(palette.muted)
+                    .strong(),
                 );
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -11663,10 +11952,7 @@ impl RouterViewState {
                             .hint_text("Cached")
                             .desired_width(64.0),
                     );
-                    if ui
-                        .button(self.tr("Save Rate", "Simpan Tarif"))
-                        .clicked()
-                    {
+                    if ui.button(self.tr("Save Rate", "Simpan Tarif")).clicked() {
                         let m = self.pricing_model_buf.trim().to_string();
                         let inp: f64 = self.pricing_in_buf.trim().parse().unwrap_or(0.0);
                         let out: f64 = self.pricing_out_buf.trim().parse().unwrap_or(0.0);
@@ -11798,10 +12084,13 @@ impl RouterViewState {
             .inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(self.tr("DATABASE BACKUP & RESTORE", "CADANGAN & PEMULIHAN BASIS DATA"))
-                        .size(11.0)
-                        .color(palette.muted)
-                        .strong(),
+                    RichText::new(self.tr(
+                        "DATABASE BACKUP & RESTORE",
+                        "CADANGAN & PEMULIHAN BASIS DATA",
+                    ))
+                    .size(11.0)
+                    .color(palette.muted)
+                    .strong(),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -11829,7 +12118,9 @@ impl RouterViewState {
                                     ToastLevel::Success,
                                     format!("Saved backup to {}", path.display()),
                                 ),
-                                Err(e) => self.notify(ToastLevel::Error, format!("Save failed: {e}")),
+                                Err(e) => {
+                                    self.notify(ToastLevel::Error, format!("Save failed: {e}"))
+                                }
                             }
                         }
                     }
@@ -11850,7 +12141,10 @@ impl RouterViewState {
                                                 self.settings_synced = false;
                                                 self.notify(
                                                     ToastLevel::Success,
-                                                    format!("Restored backup from {}", path.display()),
+                                                    format!(
+                                                        "Restored backup from {}",
+                                                        path.display()
+                                                    ),
                                                 );
                                             }
                                             Err(e) => self.notify(
@@ -11864,7 +12158,9 @@ impl RouterViewState {
                                         ),
                                     }
                                 }
-                                Err(e) => self.notify(ToastLevel::Error, format!("Read failed: {e}")),
+                                Err(e) => {
+                                    self.notify(ToastLevel::Error, format!("Read failed: {e}"))
+                                }
                             }
                         }
                     }
@@ -12006,6 +12302,234 @@ impl RouterViewState {
                 self.server_action_confirm = None;
             }
         }
+    }
+
+    fn render_basic_chat(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &Arc<AppState>,
+        port: u16,
+        palette: &ThemePalette,
+        events: &mut Vec<RouterUiEvent>,
+    ) {
+        let mut model_choices: Vec<String> = Vec::new();
+        for combo in state.store.list_combos() {
+            model_choices.push(combo.name);
+        }
+        for conn in state.store.list_connections() {
+            if conn.is_active {
+                for m in &state
+                    .registry
+                    .get(&conn.provider)
+                    .map(|p| &p.models)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    let full = format!("{}/{}", conn.provider, m.id);
+                    if !model_choices.contains(&full) {
+                        model_choices.push(full);
+                    }
+                    if model_choices.len() >= 32 {
+                        break;
+                    }
+                }
+            }
+            if model_choices.len() >= 32 {
+                break;
+            }
+        }
+        if self.basic_chat_model.trim().is_empty() {
+            self.basic_chat_model = model_choices
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "openai/gpt-4o".to_string());
+        }
+
+        egui::Frame::none()
+            .fill(surface_card(palette))
+            .stroke(Stroke::new(1.0_f32, palette.border))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(self.tr("Model:", "Model:"))
+                            .size(11.5)
+                            .color(palette.muted),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.basic_chat_model)
+                            .hint_text("provider/model or combo")
+                            .desired_width(220.0),
+                    );
+                    if !model_choices.is_empty() {
+                        egui::ComboBox::from_id_salt("basic_chat_model_pick")
+                            .selected_text(self.tr("Pick Model", "Pilih Model"))
+                            .show_ui(ui, |ui| {
+                                for m in &model_choices {
+                                    ui.selectable_value(&mut self.basic_chat_model, m.clone(), m);
+                                }
+                            });
+                    }
+                    if ui
+                        .small_button(self.tr("Clear Chat", "Bersihkan"))
+                        .clicked()
+                    {
+                        self.basic_chat_messages.clear();
+                        self.basic_chat_error.clear();
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+        if !self.basic_chat_error.is_empty() {
+            ui.label(
+                RichText::new(&self.basic_chat_error)
+                    .size(11.5)
+                    .color(color_red(palette)),
+            );
+            ui.add_space(4.0);
+        }
+
+        egui::Frame::none()
+            .fill(surface_card(palette))
+            .stroke(Stroke::new(1.0_f32, palette.border))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("router_basic_chat_msgs")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        if self.basic_chat_messages.is_empty() {
+                            ui.label(
+                                RichText::new(self.tr(
+                                    "Send a prompt below to test live routing through Dardcor Router.",
+                                    "Kirim pesan di bawah untuk menguji rute langsung melalui Dardcor Router.",
+                                ))
+                                .size(12.0)
+                                .color(palette.muted),
+                            );
+                        } else {
+                            for (role, content) in &self.basic_chat_messages {
+                                let is_user = role == "user";
+                                egui::Frame::none()
+                                    .fill(if is_user {
+                                        palette.list_active
+                                    } else {
+                                        palette.elevated
+                                    })
+                                    .stroke(Stroke::new(1.0_f32, palette.border))
+                                    .rounding(Rounding::same(6.0))
+                                    .inner_margin(egui::Margin::same(10.0))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(if is_user {
+                                                    "You"
+                                                } else {
+                                                    "Assistant"
+                                                })
+                                                .size(11.0)
+                                                .strong()
+                                                .color(palette.accent_bright),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.small_button("Copy").clicked() {
+                                                        events.push(RouterUiEvent::CopyText(
+                                                            content.clone(),
+                                                        ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(3.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(content)
+                                                    .size(12.0)
+                                                    .color(text_primary(palette)),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
+                let busy = self.active_tasks.contains("basic_chat");
+                let mut submit = false;
+                let hint = self.tr("Message Dardcor Router...", "Kirim pesan ke Dardcor Router...");
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.basic_chat_input)
+                            .hint_text(hint)
+                            .desired_width((ui.available_width() - 90.0).max(160.0)),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !busy && !self.basic_chat_input.trim().is_empty(),
+                            egui::Button::new(if busy { "Sending..." } else { "Send" }),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                });
+                if submit && !busy {
+                    let prompt = std::mem::take(&mut self.basic_chat_input).trim().to_string();
+                    if !prompt.is_empty() {
+                        self.basic_chat_messages.push(("user".to_string(), prompt));
+                        let model = self.basic_chat_model.trim().to_string();
+                        let api_key = state
+                            .store
+                            .list_api_keys()
+                            .into_iter()
+                            .next()
+                            .map(|k| k.key)
+                            .unwrap_or_default();
+                        let payload_msgs: Vec<Value> = self
+                            .basic_chat_messages
+                            .iter()
+                            .map(|(r, c)| json!({ "role": r, "content": c }))
+                            .collect();
+                        let body = json!({
+                            "model": model,
+                            "messages": payload_msgs,
+                            "stream": false
+                        });
+                        let tx = self.tx.clone();
+                        let ctx = ui.ctx().clone();
+                        self.active_tasks.insert("basic_chat".to_string());
+                        std::thread::spawn(move || {
+                            let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+                            let bearer = (!api_key.trim().is_empty()).then_some(api_key.as_str());
+                            let out = local_http_post_json(&url, &body, bearer, 60).and_then(
+                                |(status, raw)| {
+                                    if status >= 400 {
+                                        return Err(format!("HTTP {status}: {raw}"));
+                                    }
+                                    let v = serde_json::from_str::<Value>(&raw)
+                                        .unwrap_or_else(|_| Value::String(raw.clone()));
+                                    Ok(v["choices"][0]["message"]["content"]
+                                        .as_str()
+                                        .or_else(|| v["content"][0]["text"].as_str())
+                                        .unwrap_or_else(|| v.as_str().unwrap_or(&raw))
+                                        .to_string())
+                                },
+                            );
+                            let _ = tx.send(AsyncTaskResult::BasicChatReply(out));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+            });
     }
 }
 
@@ -12303,7 +12827,10 @@ fn parse_proxy_test_response(res: Result<(u16, String), String>) -> ProxyTestOut
         Ok((code, body)) => {
             if let Ok(v) = serde_json::from_str::<Value>(&body) {
                 ProxyTestOutcome {
-                    ok: v["ok"].as_bool().or_else(|| v["success"].as_bool()).unwrap_or(code < 400),
+                    ok: v["ok"]
+                        .as_bool()
+                        .or_else(|| v["success"].as_bool())
+                        .unwrap_or(code < 400),
                     status: v["status"].as_u64().unwrap_or(u64::from(code)) as u16,
                     latency_ms: v["latencyMs"].as_u64().unwrap_or(0),
                     error: v["error"]
@@ -12688,7 +13215,12 @@ fn kpi_card(
         .inner_margin(egui::Margin::symmetric(14.0, 11.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.0).color(palette.muted).strong());
+            ui.label(
+                RichText::new(title)
+                    .size(10.0)
+                    .color(palette.muted)
+                    .strong(),
+            );
             ui.add_space(4.0);
             ui.label(RichText::new(value).size(20.0).color(accent).strong());
             if let Some(sub) = subtitle {
@@ -12758,7 +13290,10 @@ fn draw_topology_graph(
             e.4 += cnt;
         }
     }
-    let last_prov = history.last().map(|h| h.provider.clone()).unwrap_or_default();
+    let last_prov = history
+        .last()
+        .map(|h| h.provider.clone())
+        .unwrap_or_default();
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -12771,7 +13306,9 @@ fn draw_topology_graph(
     }
     let mut active_provs: Vec<(String, usize, u64, bool, u64, usize)> = prov_map
         .into_iter()
-        .map(|(p, (cnt, reqs, has_err, last_ts, inflight))| (p, cnt, reqs, has_err, last_ts, inflight))
+        .map(|(p, (cnt, reqs, has_err, last_ts, inflight))| {
+            (p, cnt, reqs, has_err, last_ts, inflight)
+        })
         .collect();
     active_provs.sort_by(|a, b| {
         b.5.cmp(&a.5)
@@ -12802,7 +13339,9 @@ fn draw_topology_graph(
     let total_in_flight: usize = active_requests.values().copied().sum();
     let active_recent_cnt: usize = active_provs
         .iter()
-        .filter(|(_, _, _, _, ts, inflight)| *inflight > 0 || (*ts > 0 && now_s.saturating_sub(*ts) <= 15))
+        .filter(|(_, _, _, _, ts, inflight)| {
+            *inflight > 0 || (*ts > 0 && now_s.saturating_sub(*ts) <= 15)
+        })
         .count();
 
     if active_provs.is_empty() {
@@ -12813,7 +13352,12 @@ fn draw_topology_graph(
             &painter,
             Pos2::new(hub_rect.center().x, hub_rect.top()),
             Pos2::new(placeholder_rect.center().x, placeholder_rect.bottom()),
-            Color32::from_rgba_unmultiplied(palette.muted.r(), palette.muted.g(), palette.muted.b(), 90),
+            Color32::from_rgba_unmultiplied(
+                palette.muted.r(),
+                palette.muted.g(),
+                palette.muted.b(),
+                90,
+            ),
             palette.muted,
             pulse_t,
             t,
@@ -12834,19 +13378,28 @@ fn draw_topology_graph(
         );
     } else {
         let count = active_provs.len();
-        let base_rx = ((rect.width() * 0.34).max(200.0) * zoom).min((rect.width() * 0.43).max(160.0));
-        let base_ry = ((rect.height() * 0.34).max(115.0) * zoom).min((rect.height() * 0.41).max(95.0));
+        let base_rx =
+            ((rect.width() * 0.34).max(200.0) * zoom).min((rect.width() * 0.43).max(160.0));
+        let base_ry =
+            ((rect.height() * 0.34).max(115.0) * zoom).min((rect.height() * 0.41).max(95.0));
         let node_w = (if count > 12 { 126.0 } else { 150.0 }) * zoom;
         let node_h = (if count > 12 { 32.0 } else { 40.0 }) * zoom;
         let reg = dardcor_router::providers::ProviderRegistry::global();
 
-        for (idx, (prov_id, _acc_cnt, _req_cnt, has_err, last_ts, inflight)) in active_provs.iter().enumerate() {
+        for (idx, (prov_id, _acc_cnt, _req_cnt, has_err, last_ts, inflight)) in
+            active_provs.iter().enumerate()
+        {
             let (rx, ry, ring_idx, ring_len) = if count > 16 {
                 let inner_max = 12;
                 if idx < inner_max {
                     (base_rx * 0.72, base_ry * 0.72, idx, inner_max)
                 } else {
-                    (base_rx * 1.06, base_ry * 1.06, idx - inner_max, count - inner_max)
+                    (
+                        base_rx * 1.06,
+                        base_ry * 1.06,
+                        idx - inner_max,
+                        count - inner_max,
+                    )
                 }
             } else {
                 (base_rx, base_ry, idx, count)
@@ -12966,7 +13519,10 @@ fn draw_topology_graph(
             painter.rect_stroke(
                 nr,
                 Rounding::same(8.0),
-                Stroke::new(if hovered || is_live { 1.8_f32 } else { 1.0_f32 }, node_border),
+                Stroke::new(
+                    if hovered || is_live { 1.8_f32 } else { 1.0_f32 },
+                    node_border,
+                ),
             );
 
             let icon_sz = (20.0 * zoom).clamp(13.0, 26.0);
@@ -12993,10 +13549,7 @@ fn draw_topology_graph(
                 );
             }
 
-            let disp_name = reg
-                .get(prov_id)
-                .map(|p| p.name.as_str())
-                .unwrap_or(prov_id);
+            let disp_name = reg.get(prov_id).map(|p| p.name.as_str()).unwrap_or(prov_id);
             let max_chars = if count > 12 { 11 } else { 14 };
             painter.text(
                 Pos2::new(icon_rect.right() + 7.0 * zoom, nr.center().y),
@@ -13055,15 +13608,23 @@ fn draw_topology_graph(
     } else {
         40
     };
-    let glow = Color32::from_rgba_unmultiplied(hub_border.r(), hub_border.g(), hub_border.b(), glow_alpha);
+    let glow =
+        Color32::from_rgba_unmultiplied(hub_border.r(), hub_border.g(), hub_border.b(), glow_alpha);
     painter.rect_filled(hub_rect.expand(6.0), Rounding::same(14.0), glow);
     painter.rect_filled(hub_rect, Rounding::same(10.0), surface_card(palette));
-    painter.rect_stroke(hub_rect, Rounding::same(10.0), Stroke::new(1.9_f32, hub_border));
+    painter.rect_stroke(
+        hub_rect,
+        Rounding::same(10.0),
+        Stroke::new(1.9_f32, hub_border),
+    );
 
     if let Some(tex) = logos {
         let icon_sz = (22.0 * zoom).clamp(14.0, 28.0);
         let ir = Rect::from_min_size(
-            Pos2::new(hub_rect.left() + 10.0 * zoom, hub_rect.center().y - icon_sz * 0.5),
+            Pos2::new(
+                hub_rect.left() + 10.0 * zoom,
+                hub_rect.center().y - icon_sz * 0.5,
+            ),
             Vec2::splat(icon_sz),
         );
         painter.image(
@@ -13108,7 +13669,11 @@ fn draw_topology_graph(
             Pos2::new(hub_rect.center().x, hub_rect.top() - 10.0 * zoom),
             Vec2::new(64.0 * zoom, 16.0 * zoom),
         );
-        painter.rect_filled(badge_rect, Rounding::same(8.0), Color32::from_rgb(253, 224, 71));
+        painter.rect_filled(
+            badge_rect,
+            Rounding::same(8.0),
+            Color32::from_rgb(253, 224, 71),
+        );
         painter.text(
             badge_rect.center(),
             Align2::CENTER_CENTER,
@@ -13135,9 +13700,15 @@ fn draw_bezier_pipe(
     let dx = (end.x - start.x) * 0.45;
     let dy = (end.y - start.y) * 0.45;
     let (c1, c2) = if dy.abs() > dx.abs() {
-        (Pos2::new(start.x, start.y + dy), Pos2::new(end.x, end.y - dy))
+        (
+            Pos2::new(start.x, start.y + dy),
+            Pos2::new(end.x, end.y - dy),
+        )
     } else {
-        (Pos2::new(start.x + dx, start.y), Pos2::new(end.x - dx, end.y))
+        (
+            Pos2::new(start.x + dx, start.y),
+            Pos2::new(end.x - dx, end.y),
+        )
     };
     let segs = 24;
     let mut prev = start;
@@ -13151,7 +13722,10 @@ fn draw_bezier_pipe(
         if electric {
             painter.line_segment(
                 [prev, pt],
-                Stroke::new(7.5_f32, Color32::from_rgba_unmultiplied(34, 211, 238, halo_alpha)),
+                Stroke::new(
+                    7.5_f32,
+                    Color32::from_rgba_unmultiplied(34, 211, 238, halo_alpha),
+                ),
             );
             if !(i + dash_shift).is_multiple_of(3) {
                 painter.line_segment(
@@ -13159,7 +13733,10 @@ fn draw_bezier_pipe(
                     Stroke::new(3.8_f32, Color32::from_rgba_unmultiplied(74, 222, 128, 220)),
                 );
             }
-            painter.line_segment([prev, pt], Stroke::new(1.8_f32, Color32::from_rgb(248, 250, 252)));
+            painter.line_segment(
+                [prev, pt],
+                Stroke::new(1.8_f32, Color32::from_rgb(248, 250, 252)),
+            );
         } else {
             painter.line_segment([prev, pt], Stroke::new(1.5_f32, line_col));
         }
@@ -13217,11 +13794,7 @@ fn draw_time_series_chart(
         Pos2::new(rect.left() + 48.0, rect.top() + 10.0),
         Pos2::new(rect.right() - 12.0, rect.bottom() - 22.0),
     );
-    let max_val = series
-        .iter()
-        .map(|s| s.1)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
+    let max_val = series.iter().map(|s| s.1).fold(0.0_f64, f64::max).max(1.0);
     let grid_col = if palette.dark {
         Color32::from_rgba_unmultiplied(255, 255, 255, 16)
     } else {
@@ -13339,11 +13912,7 @@ fn draw_horizontal_bar_chart(
         ui.label(RichText::new(empty_msg).size(11.5).color(palette.muted));
         return;
     }
-    let max_v = items
-        .iter()
-        .map(|x| x.1)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
+    let max_v = items.iter().map(|x| x.1).fold(0.0_f64, f64::max).max(1.0);
 
     for (name, val, label, errs) in items {
         ui.horizontal(|ui| {
@@ -13354,12 +13923,7 @@ fn draw_horizontal_bar_chart(
                     .monospace(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(label)
-                        .size(11.0)
-                        .color(bar_color)
-                        .strong(),
-                );
+                ui.label(RichText::new(label).size(11.0).color(bar_color).strong());
                 if *errs > 0 {
                     ui.label(
                         RichText::new(format!("({errs} err)"))
@@ -13392,7 +13956,15 @@ fn mask_api_key(key: &str) -> String {
         return "••••••••".to_string();
     }
     let prefix: String = chars.iter().take(6).collect();
-    let suffix: String = chars.iter().rev().take(4).copied().collect::<Vec<_>>().into_iter().rev().collect();
+    let suffix: String = chars
+        .iter()
+        .rev()
+        .take(4)
+        .copied()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("{prefix}...{suffix}")
 }
 
@@ -13416,7 +13988,11 @@ fn extract_thinking_text(val: &Value) -> Option<String> {
         let blocks: Vec<&str> = arr
             .iter()
             .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("thinking"))
-            .filter_map(|b| b.get("thinking").or_else(|| b.get("text")).and_then(|s| s.as_str()))
+            .filter_map(|b| {
+                b.get("thinking")
+                    .or_else(|| b.get("text"))
+                    .and_then(|s| s.as_str())
+            })
             .collect();
         if !blocks.is_empty() {
             return Some(blocks.join("\n\n"));
@@ -13891,6 +14467,23 @@ pub(crate) fn paginate_request_details(
     (items, cur_page, total_pages)
 }
 
+pub(crate) fn filter_pxpipe_logs(logs: &[ConsoleLogEntry]) -> Vec<&ConsoleLogEntry> {
+    logs.iter()
+        .filter(|entry| {
+            let low = entry.message.to_ascii_lowercase();
+            low.contains("pxpipe") || low.contains("rtk") || low.contains("headroom")
+        })
+        .collect()
+}
+
+pub(crate) fn format_pxpipe_health_badge(enabled: bool, intercepted: u64) -> String {
+    if enabled {
+        format!("Active ({intercepted} intercepted)")
+    } else {
+        "Standby".to_string()
+    }
+}
+
 pub(crate) fn validate_oidc_config(issuer: &str, client_id: &str) -> Result<(), String> {
     let iss = issuer.trim();
     if iss.is_empty() || (!iss.starts_with("https://") && !iss.starts_with("http://")) {
@@ -14002,7 +14595,10 @@ mod tests {
         let mut settings = router.store.get_settings();
         assert_eq!(auth_status_pill_label(&settings, false), "Auth: Local");
         settings.require_login = true;
-        assert_eq!(auth_status_pill_label(&settings, false), "Auth: Authenticated");
+        assert_eq!(
+            auth_status_pill_label(&settings, false),
+            "Auth: Authenticated"
+        );
         settings.extra.insert("authMode".to_string(), json!("oidc"));
         assert_eq!(auth_status_pill_label(&settings, false), "Auth: OIDC");
 
@@ -14100,7 +14696,8 @@ mod tests {
             make_rec("b", 1767657600),
             make_rec("c", 1767744000),
         ];
-        let (page1, cur1, total_p) = paginate_request_details(recs.clone(), "2026-01-05", "2026-01-10", 1, 1);
+        let (page1, cur1, total_p) =
+            paginate_request_details(recs.clone(), "2026-01-05", "2026-01-10", 1, 1);
         assert_eq!(cur1, 1);
         assert_eq!(total_p, 2);
         assert_eq!(page1.len(), 1);
@@ -14112,7 +14709,8 @@ mod tests {
 
     #[test]
     fn router_view_proxy_pools_batch_import_deploy_and_multiselect() {
-        let parsed = parse_proxy_batch_lines("http://127.0.0.1:7890\nUS East|socks5://1.2.3.4:1080\n");
+        let parsed =
+            parse_proxy_batch_lines("http://127.0.0.1:7890\nUS East|socks5://1.2.3.4:1080\n");
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].1, "http://127.0.0.1:7890");
         assert_eq!(parsed[1].0, "US East");
@@ -14173,5 +14771,72 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn router_view_token_saver_pxpipe_stats_presets_and_logs() {
+        let logs = vec![
+            dardcor_router::store::ConsoleLogEntry {
+                timestamp: 1,
+                level: "info".to_string(),
+                message: "Server started".to_string(),
+            },
+            dardcor_router::store::ConsoleLogEntry {
+                timestamp: 2,
+                level: "info".to_string(),
+                message: "[pxpipe:applied] Compressed tool payload by 68%".to_string(),
+            },
+            dardcor_router::store::ConsoleLogEntry {
+                timestamp: 3,
+                level: "info".to_string(),
+                message: "RTK filter stripped build noise".to_string(),
+            },
+        ];
+        let filtered = filter_pxpipe_logs(&logs);
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered[0].message.contains("pxpipe"));
+        assert!(filtered[1].message.contains("RTK"));
+        assert_eq!(
+            format_pxpipe_health_badge(true, 42),
+            "Active (42 intercepted)"
+        );
+        assert_eq!(format_pxpipe_health_badge(false, 0), "Standby");
+
+        let mut view = RouterViewState::new();
+        view.section = RouterSection::TokenSaver;
+        view.pxpipe_logs_expanded = true;
+        let router = AppState::in_memory();
+        router
+            .store
+            .push_log("info", "[pxpipe:applied] Saved 12000 chars".to_string());
+        let ctx = egui::Context::default();
+        crate::theme::configure_fonts(&ctx);
+        let pal = ThemePalette::dardcor_default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = view.render(ui, &router, 25128, None, &pal);
+            });
+        });
+    }
+
+    #[test]
+    fn router_view_basic_chat_renders_and_holds_messages() {
+        let mut view = RouterViewState::new();
+        view.section = RouterSection::BasicChat;
+        view.basic_chat_model = "openai/gpt-4o".to_string();
+        view.basic_chat_messages
+            .push(("user".to_string(), "hi".to_string()));
+        view.basic_chat_messages
+            .push(("assistant".to_string(), "hello from router".to_string()));
+        let router = AppState::in_memory();
+        let ctx = egui::Context::default();
+        crate::theme::configure_fonts(&ctx);
+        let pal = ThemePalette::dardcor_default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = view.render(ui, &router, 25128, None, &pal);
+            });
+        });
+        assert_eq!(view.basic_chat_messages.len(), 2);
     }
 }

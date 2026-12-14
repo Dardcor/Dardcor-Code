@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -39,7 +39,10 @@ impl PatchParser {
 
         while idx < lines.len() {
             let line = lines[idx].trim();
-            if line.starts_with("*** Begin Patch") || line.starts_with("*** End Patch") || line.is_empty() {
+            if line.starts_with("*** Begin Patch")
+                || line.starts_with("*** End Patch")
+                || line.is_empty()
+            {
                 idx += 1;
                 continue;
             }
@@ -76,7 +79,10 @@ impl PatchParser {
                     } else if let Some(stripped) = sub.strip_prefix('+') {
                         in_chunk = true;
                         current_ins.push(stripped.to_string());
-                    } else if sub.starts_with(' ') && in_chunk && (!current_del.is_empty() || !current_ins.is_empty()) {
+                    } else if sub.starts_with(' ')
+                        && in_chunk
+                        && (!current_del.is_empty() || !current_ins.is_empty())
+                    {
                         chunks.push(PatchChunk {
                             del_lines: std::mem::take(&mut current_del),
                             ins_lines: std::mem::take(&mut current_ins),
@@ -150,7 +156,10 @@ impl PatchParser {
         Ok(results)
     }
 
-    pub fn apply_to_content(original_content: &str, chunks: &[PatchChunk]) -> Result<String, String> {
+    pub fn apply_to_content(
+        original_content: &str,
+        chunks: &[PatchChunk],
+    ) -> Result<String, String> {
         let mut content = original_content.to_string();
 
         for chunk in chunks {
@@ -170,7 +179,10 @@ impl PatchParser {
                 if norm_content.contains(&norm_del) {
                     content = norm_content.replacen(&norm_del, &norm_ins, 1);
                 } else {
-                    return Err(format!("Hunk failed to match context: {:?}", chunk.del_lines));
+                    return Err(format!(
+                        "Hunk failed to match context: {:?}",
+                        chunk.del_lines
+                    ));
                 }
             }
         }

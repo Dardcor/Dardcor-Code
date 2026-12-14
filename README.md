@@ -1,17 +1,13 @@
-# Dardcor Code v1.0.1 · High-Performance Native Rust Core
+# Dardcor Code v1.0.1 | Native Rust Desktop Workbench
 
-**Dardcor Code** is an open-source desktop code editor (rebranded VS Code OSS) equipped with a high-performance **Native Rust AI Engine & Router** (`dardcor-code`).
+**Dardcor Code** is a cross-platform desktop code editor with a local AI router. The default desktop workbench and router are implemented in Rust. An optional browser workbench is available through the `--web` command and includes an HTML, CSS, and JavaScript frontend served by the Rust application.
 
-To run the application:
-```sh
-npm start
-```
-`npm start` launches **Dardcor Code** with the native Rust AI Router running automatically in the background on port `25128` (ultra-lightweight ~15 MB RAM, supporting 143 AI providers, web cookies, and the full Next.js Dashboard UI).
-
-You can also run the unified native binary directly:
+To run the desktop application from source:
 ```sh
 cargo run --release -p dardcor-code -- .
 ```
+
+`npm start` is also available as a convenience script and invokes the same Cargo command. Rust and Cargo are still required.
 
 ## Application Overview
 
@@ -21,15 +17,12 @@ cargo run --release -p dardcor-code -- .
 
 <br/>
 
-**Desktop Code Editor Powered by Electron, Monaco Editor & Local AI Routing**
+**Native Rust Desktop Code Editor with Local AI Routing**
 
 [![License: MIT](public/badges/license.svg)](LICENSE.txt)
 [![Latest Release](public/badges/release.svg)](https://github.com/Dardcor/Dardcor-Code/releases/latest)
-[![Node.js](public/badges/nodejs.svg)](https://nodejs.org)
-[![TypeScript](public/badges/typescript.svg)](https://typescriptlang.org)
-[![Electron](public/badges/electron.svg)](https://electronjs.org)
 
-**Monaco Code Engine · Local AI Router · Native PTY Terminal · Git Integration · Multi-OS**
+**Rust Editor Workbench · Local AI Router · Native PTY Terminal · Git Integration · Windows, Linux, and macOS**
 
 <br/>
 
@@ -41,22 +34,22 @@ cargo run --release -p dardcor-code -- .
 
 ## Overview
 
-**Dardcor Code** (`v1.0.1`) is an ultra-lightweight, open-source desktop code editor and development environment built **100% in Rust** (`eframe`/`egui`, `syntect`, `portable-pty`, `axum`, `tokio`). It integrates GPU-accelerated code editing, a native ConPTY terminal host, Git source control, sandboxed WASM extensions, and a unified local AI routing engine (`127.0.0.1:25128`) into a single native executable (`dardcor-code.exe`) consuming ~25–45 MB RAM.
+**Dardcor Code** (`v1.0.1`) provides a native desktop workbench and local AI router implemented in Rust with `eframe`/`egui`, `syntect`, `portable-pty`, `axum`, and `tokio`. The desktop executable combines the editor, terminal, Git tools, extension support, and router. The separate `--web` entry point serves a browser workbench whose frontend is embedded HTML, CSS, and JavaScript.
 
-The editor is designed for developers who want a fast, customizable editor with direct control over their AI providers, local models, and developer tooling without Electron memory bloat or remote lock-in.
+The native desktop interface is the default application. The v1.0.1 workbench implements the v1.0.0 menus, panels, themes, icons, commands, and keyboard shortcuts natively in Rust; see [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ---
 
 ## AI Architecture & Local Router
 
-Dardcor Code embeds the complete **AI Router (143 Providers)** natively inside the application in Rust. Instead of routing completions through external relays or separate Node.js servers, the built-in router runs directly inside `dardcor-code` on loopback (`127.0.0.1:25128`) and renders its live Usage Topology, API Key manager, Combo failover, and Provider catalog natively inside the IDE (`Ctrl+Shift+R`).
+Dardcor Code embeds its Rust AI router in the `dardcor-code` process and binds it to loopback (`127.0.0.1:25128`). The embedded provider registry contains 148 providers. Provider settings and routing views are available in the native IDE (`Ctrl+Shift+R`).
 
 <div align="center">
   <img src="public/router.png" alt="Dardcor Code AI Infrastructure Management" width="100%" />
 </div>
 
 ### AI Capabilities
-- **Multi-Provider Connectivity (143 Providers)**: Connect to OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Grok, Ollama, or any custom OpenAI-compatible API endpoint via API Key, OAuth PKCE, or Web Cookies.
+- **Multi-Provider Connectivity**: Connect to OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Grok, Ollama, or a custom OpenAI-compatible API endpoint via API key, OAuth PKCE, or web cookies.
 - **Local Model Routing**: Point completions and agent tasks directly to local inference runtimes like Ollama or vLLM running on your local network.
 - **Visual Topology & Analytics**: Monitor token consumption, cost estimates, active connections, and routing graph live inside Dardcor Code.
 - **Privacy-First Credentials**: API tokens and model configurations are stored strictly on your local disk (`~/.dardcor/provider/`). No telemetry relays or third-party credential proxies.
@@ -100,13 +93,12 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
 ## Quick Start (Build From Source)
 
 ### Prerequisites
-- **Node.js**: v20.x or later (v24.x supported)
-- **npm**: v10.x or later
-- **Python**: 3.9+ (required for native node-gyp bindings like `node-pty`)
-- **C/C++ Build Tools**:
+- Stable **Rust toolchain** with Cargo
+- Platform build tools:
   - Windows: Visual Studio C++ Build Tools
-  - Linux: `build-essential` and `libsecret-1-dev`
+  - Linux: `build-essential`, `pkg-config`, and the Wayland/X11 development libraries required by `eframe`
   - macOS: Xcode Command Line Tools
+- **Node.js and npm** are optional. They are only needed to use the convenience scripts in `package.json`.
 
 ### Setup Instructions
 
@@ -116,26 +108,17 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
    cd Dardcor-Code
    ```
 
-2. **Install dependencies:**
+2. **Build and launch the native desktop workbench:**
    ```bash
-   npm install
+   cargo run --release -p dardcor-code -- .
    ```
 
-3. **Compile the full application (client, Dardcor chat extension & local router):**
+   To use the optional browser workbench instead:
    ```bash
-   npm run compile
-   ```
-   *To compile individual components:*
-   ```bash
-   npm run compile-client   # Compiles workbench and Monaco editor
-   npm run compile-dardcor-chat  # Compiles the Dardcor chat extension
-   npm run compile-router   # Builds local AI Router standalone bundle
+   cargo run --release -p dardcor-code -- --web .
    ```
 
-4. **Launch Dardcor Code:**
-   ```bash
-   npm start
-   ```
+   If Node.js and npm are installed, `npm start` launches the same native desktop command.
 
 ---
 
@@ -164,12 +147,13 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
 
 | Layer | Component | Function |
 |-------|-----------|----------|
-| **Application Runtime** | Electron & Node.js | Cross-platform desktop shell, IPC communication, and OS lifecycle management |
-| **Workbench & UI** | TypeScript & HTML5 | Main window layout, dockable views, activity bar, and editor orchestration |
-| **Code Editor** | Monaco Editor | High-performance text buffer, tokenization, language services, and minimap |
-| **Terminal Host** | xterm.js + PtyHost (`node-pty`) | Native pseudo-terminal process spawning and ANSI stream rendering |
-| **AI Routing Service** | Next.js Standalone (`.dardcor-router`) | Local port 25128 proxy for multi-provider API calls and model parameter dispatching |
-| **Build Pipeline** | Gulp, esbuild, TypeScript | Incremental build orchestration, bundling, and distribution packaging |
+| **Desktop Runtime** | Rust, `eframe`, and `egui` | Native cross-platform application window and workbench |
+| **Desktop Workbench** | Rust and `egui` | Editor layout, panels, commands, and native interactions |
+| **Text Buffer and Highlighting** | `dardcor-buffer`, `syntect`, and `egui_extras` | Text editing, syntax highlighting, and document state |
+| **Terminal** | `portable-pty` and `vt100` | Native pseudo-terminal processes and terminal screen parsing |
+| **AI Router** | Rust, Axum, and Tokio | Local loopback API and provider request handling |
+| **Optional Browser Workbench** | Axum-served HTML, CSS, and JavaScript | Browser UI available through the `--web` command |
+| **Build and Packaging** | Cargo and GitHub Actions | Rust workspace builds and Windows, Linux, and macOS packages |
 
 ---
 

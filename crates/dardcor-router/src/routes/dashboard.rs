@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -138,10 +138,7 @@ pub async fn serve_static_asset(Path(path): Path<String>) -> impl IntoResponse {
             return Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, mime)
-                .header(
-                    header::CACHE_CONTROL,
-                    "public, max-age=31536000, immutable",
-                )
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
                 .body(Body::from(bytes))
                 .unwrap_or_else(|_| {
                     Response::builder()
@@ -171,11 +168,7 @@ fn try_serve_file(file_path: &StdPath, mime_override: Option<&'static str>) -> O
     None
 }
 
-pub async fn serve_page_or_fallback(
-    uri: Uri,
-    headers: HeaderMap,
-    _req: Request,
-) -> Response {
+pub async fn serve_page_or_fallback(uri: Uri, headers: HeaderMap, _req: Request) -> Response {
     let path_str = uri.path().trim_start_matches('/').to_string();
 
     if matches!(

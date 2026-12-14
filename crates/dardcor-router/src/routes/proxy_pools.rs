@@ -147,7 +147,10 @@ pub async fn create_proxy_pool(
         no_proxy,
         strict_proxy,
     });
-    (StatusCode::CREATED, Json(json!({ "proxyPool": saved, "pool": saved })))
+    (
+        StatusCode::CREATED,
+        Json(json!({ "proxyPool": saved, "pool": saved })),
+    )
 }
 
 pub async fn update_proxy_pool(
@@ -197,7 +200,10 @@ pub async fn update_proxy_pool(
         res
     };
     match final_res {
-        Some(updated) => (StatusCode::OK, Json(json!({ "proxyPool": updated, "pool": updated }))),
+        Some(updated) => (
+            StatusCode::OK,
+            Json(json!({ "proxyPool": updated, "pool": updated })),
+        ),
         None => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Proxy pool not found" })),
@@ -232,13 +238,9 @@ pub async fn test_proxy_pool_by_id(
     } else {
         "error"
     };
-    let _ = state.store.update_proxy_pool(
-        &id,
-        None,
-        None,
-        None,
-        Some(status_label.to_string()),
-    );
+    let _ = state
+        .store
+        .update_proxy_pool(&id, None, None, None, Some(status_label.to_string()));
     (StatusCode::OK, Json(result))
 }
 

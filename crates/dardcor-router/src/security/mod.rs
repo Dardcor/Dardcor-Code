@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -112,7 +112,9 @@ pub async fn auth_middleware(
 
     let provided = extract_key(&headers);
     if let Some(ref k) = provided {
-        request.extensions_mut().insert(AuthenticatedApiKey(k.clone()));
+        request
+            .extensions_mut()
+            .insert(AuthenticatedApiKey(k.clone()));
     }
 
     if let Ok(env_key) = std::env::var("DARDCORROUTER_KEY") {
@@ -157,7 +159,9 @@ mod tests {
     #[tokio::test]
     async fn internal_loopback_token_bypasses_api_key_gate_only_when_exact() {
         let state = AppState::in_memory();
-        state.store.update_settings(json!({ "requireApiKey": true }));
+        state
+            .store
+            .update_settings(json!({ "requireApiKey": true }));
         let app = Router::new()
             .route("/v1/models", get(|| async { StatusCode::OK }))
             .layer(axum::middleware::from_fn_with_state(
@@ -167,7 +171,12 @@ mod tests {
 
         let unauthorized = app
             .clone()
-            .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);

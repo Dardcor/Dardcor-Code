@@ -1,11 +1,11 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
@@ -49,7 +49,14 @@ impl CheckpointManager {
             ));
         }
 
-        let tree_hash = String::from_utf8_lossy(&tree_output.stdout).trim().to_string();
+        let tree_hash = String::from_utf8_lossy(&tree_output.stdout)
+            .trim()
+            .to_string();
+        if !is_git_object_id(&tree_hash) {
+            return Err(CheckpointError::GitExecutionFailed(
+                "git write-tree returned an invalid object id".into(),
+            ));
+        }
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -67,13 +74,29 @@ impl CheckpointManager {
             ));
         }
 
-        let commit_hash = String::from_utf8_lossy(&commit_output.stdout).trim().to_string();
-        let ref_name = format!("refs/dardcor/checkpoints/{}", &commit_hash[..12.min(commit_hash.len())]);
+        let commit_hash = String::from_utf8_lossy(&commit_output.stdout)
+            .trim()
+            .to_string();
+        if !is_git_object_id(&commit_hash) {
+            return Err(CheckpointError::GitExecutionFailed(
+                "git commit-tree returned an invalid object id".into(),
+            ));
+        }
+        let ref_name = format!(
+            "refs/dardcor/checkpoints/{}",
+            &commit_hash[..12.min(commit_hash.len())]
+        );
 
-        let _ = Command::new("git")
+        let ref_output = Command::new("git")
             .args(["update-ref", &ref_name, &commit_hash])
             .current_dir(&self.workspace_root)
-            .output();
+            .output()
+            .map_err(|e| CheckpointError::GitExecutionFailed(e.to_string()))?;
+        if !ref_output.status.success() {
+            return Err(CheckpointError::GitExecutionFailed(
+                String::from_utf8_lossy(&ref_output.stderr).to_string(),
+            ));
+        }
 
         Ok(Checkpoint {
             id: commit_hash,
@@ -84,6 +107,13 @@ impl CheckpointManager {
     }
 
     pub fn restore_checkpoint(&self, checkpoint_id: &str) -> Result<(), CheckpointError> {
+        if checkpoint_id.is_empty()
+            || !checkpoint_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !(4..=64).contains(&checkpoint_id.len())
+        {
+            return Err(CheckpointError::InvalidReference(checkpoint_id.to_owned()));
+        }
+
         let checkout_output = Command::new("git")
             .args(["read-tree", "-u", "--reset", checkpoint_id])
             .current_dir(&self.workspace_root)
@@ -97,5 +127,29 @@ impl CheckpointManager {
         }
 
         Ok(())
+    }
+}
+
+fn is_git_object_id(id: &str) -> bool {
+    (40..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn restore_rejects_option_like_reference_before_invoking_git() {
+        let manager = CheckpointManager::new(".");
+        assert!(matches!(
+            manager.restore_checkpoint("--help"),
+            Err(CheckpointError::InvalidReference(_))
+        ));
+    }
+
+    #[test]
+    fn accepts_sha256_git_object_ids() {
+        assert!(is_git_object_id(&"a".repeat(64)));
+        assert!(!is_git_object_id(&"g".repeat(40)));
     }
 }

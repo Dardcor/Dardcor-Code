@@ -97,12 +97,29 @@ pub(crate) enum OverlayParityCommand {
     GitStageAll,
     GitStash,
     GitCreateBranch,
+    DebugStart,
+    DebugRun,
+    DebugStop,
+    DebugRestart,
+    DebugPause,
     DebugContinue,
     DebugStepOver,
     DebugStepInto,
     DebugStepOut,
     ReopenClosedEditor,
     OpenView(String),
+    ChatNewThread,
+    ChatFind,
+    ChatNextPrompt,
+    ChatPrevPrompt,
+    ChatCompact,
+    ChatHistory,
+    ViewComments,
+    OpenProcessExplorer,
+    ShowCallHierarchy,
+    ReportIssue,
+    StoreEditSession,
+    ResumeEditSession,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,11 +135,28 @@ enum ParityCommandTag {
     GitStageAll,
     GitStash,
     GitCreateBranch,
+    DebugStart,
+    DebugRun,
+    DebugStop,
+    DebugRestart,
+    DebugPause,
     DebugContinue,
     DebugStepOver,
     DebugStepInto,
     DebugStepOut,
     ReopenClosedEditor,
+    ChatNewThread,
+    ChatFind,
+    ChatNextPrompt,
+    ChatPrevPrompt,
+    ChatCompact,
+    ChatHistory,
+    ViewComments,
+    OpenProcessExplorer,
+    ShowCallHierarchy,
+    ReportIssue,
+    StoreEditSession,
+    ResumeEditSession,
 }
 
 impl ParityCommandTag {
@@ -139,11 +173,28 @@ impl ParityCommandTag {
             Self::GitStageAll => OverlayParityCommand::GitStageAll,
             Self::GitStash => OverlayParityCommand::GitStash,
             Self::GitCreateBranch => OverlayParityCommand::GitCreateBranch,
+            Self::DebugStart => OverlayParityCommand::DebugStart,
+            Self::DebugRun => OverlayParityCommand::DebugRun,
+            Self::DebugStop => OverlayParityCommand::DebugStop,
+            Self::DebugRestart => OverlayParityCommand::DebugRestart,
+            Self::DebugPause => OverlayParityCommand::DebugPause,
             Self::DebugContinue => OverlayParityCommand::DebugContinue,
             Self::DebugStepOver => OverlayParityCommand::DebugStepOver,
             Self::DebugStepInto => OverlayParityCommand::DebugStepInto,
             Self::DebugStepOut => OverlayParityCommand::DebugStepOut,
             Self::ReopenClosedEditor => OverlayParityCommand::ReopenClosedEditor,
+            Self::ChatNewThread => OverlayParityCommand::ChatNewThread,
+            Self::ChatFind => OverlayParityCommand::ChatFind,
+            Self::ChatNextPrompt => OverlayParityCommand::ChatNextPrompt,
+            Self::ChatPrevPrompt => OverlayParityCommand::ChatPrevPrompt,
+            Self::ChatCompact => OverlayParityCommand::ChatCompact,
+            Self::ChatHistory => OverlayParityCommand::ChatHistory,
+            Self::ViewComments => OverlayParityCommand::ViewComments,
+            Self::OpenProcessExplorer => OverlayParityCommand::OpenProcessExplorer,
+            Self::ShowCallHierarchy => OverlayParityCommand::ShowCallHierarchy,
+            Self::ReportIssue => OverlayParityCommand::ReportIssue,
+            Self::StoreEditSession => OverlayParityCommand::StoreEditSession,
+            Self::ResumeEditSession => OverlayParityCommand::ResumeEditSession,
         }
     }
 }
@@ -158,6 +209,19 @@ pub struct OverlayResult {
     #[allow(dead_code)]
     pub extended_command: Option<ExtendedCommand>,
 }
+
+const QUICK_ACCESS_VIEWS: &[&str] = &[
+    "Explorer",
+    "Search",
+    "SCM",
+    "Debug",
+    "Extensions",
+    "Chat",
+    "Terminal",
+    "Problems",
+    "Output",
+    "Comments",
+];
 
 struct PaletteCommandEntry {
     id: &'static str,
@@ -192,6 +256,102 @@ const BUILTIN_COMMANDS: &[PaletteCommandEntry] = &[
         action: None,
         parity: None,
         extended: Some(ExtendedCommand::FocusAiChat),
+    },
+    PaletteCommandEntry {
+        id: "chat.newThread",
+        label: "Chat: New Chat",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatNewThread),
+    },
+    PaletteCommandEntry {
+        id: "chat.find",
+        label: "Chat: Find in Chat",
+        shortcut: "Ctrl+F",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatFind),
+    },
+    PaletteCommandEntry {
+        id: "chat.nextUserPrompt",
+        label: "Chat: Next User Prompt",
+        shortcut: "Ctrl+Alt+Down",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatNextPrompt),
+    },
+    PaletteCommandEntry {
+        id: "chat.previousUserPrompt",
+        label: "Chat: Previous User Prompt",
+        shortcut: "Ctrl+Alt+Up",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatPrevPrompt),
+    },
+    PaletteCommandEntry {
+        id: "chat.compact",
+        label: "Chat: Compact Context",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatCompact),
+    },
+    PaletteCommandEntry {
+        id: "chat.history",
+        label: "Chat: Chat History",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ChatHistory),
+    },
+    PaletteCommandEntry {
+        id: "workbench.panel.comments.view.focus",
+        label: "View: Focus on Comments View",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ViewComments),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.openProcessExplorer",
+        label: "Help: Open Process Explorer",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::OpenProcessExplorer),
+    },
+    PaletteCommandEntry {
+        id: "editor.showCallHierarchy",
+        label: "Calls: Show Call Hierarchy",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ShowCallHierarchy),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.openIssueReporter",
+        label: "Help: Report Issue...",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ReportIssue),
+    },
+    PaletteCommandEntry {
+        id: "workbench.editSessions.actions.store",
+        label: "Edit Sessions: Store Working Changes",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::StoreEditSession),
+    },
+    PaletteCommandEntry {
+        id: "workbench.editSessions.actions.resume",
+        label: "Edit Sessions: Resume Edit Session",
+        shortcut: "",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::ResumeEditSession),
     },
     PaletteCommandEntry {
         id: "terminal.toggle",
@@ -656,6 +816,46 @@ const BUILTIN_COMMANDS: &[PaletteCommandEntry] = &[
         action: None,
         extended: None,
         parity: Some(ParityCommandTag::GitCreateBranch),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.debug.start",
+        label: "Debug: Start Debugging",
+        shortcut: "F5",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::DebugStart),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.debug.run",
+        label: "Debug: Run Without Debugging",
+        shortcut: "Ctrl+F5",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::DebugRun),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.debug.stop",
+        label: "Debug: Stop",
+        shortcut: "Shift+F5",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::DebugStop),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.debug.restart",
+        label: "Debug: Restart",
+        shortcut: "Ctrl+Shift+F5",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::DebugRestart),
+    },
+    PaletteCommandEntry {
+        id: "workbench.action.debug.pause",
+        label: "Debug: Pause",
+        shortcut: "F6",
+        action: None,
+        extended: None,
+        parity: Some(ParityCommandTag::DebugPause),
     },
     PaletteCommandEntry {
         id: "workbench.action.debug.continue",
@@ -1199,13 +1399,13 @@ impl OverlayState {
             .into_iter()
             .flat_map(|(_, items)| items)
             .collect::<Vec<_>>();
-        if let Some(idx) = flat.iter().position(|(_, _, t)| t.name == current_theme_name) {
+        if let Some(idx) = flat
+            .iter()
+            .position(|(_, _, t)| t.name == current_theme_name)
+        {
             self.selected = idx;
         }
-        self.last_previewed_theme = Some(
-            self.preview_original_theme
-                .map_or("", |t| t.name),
-        );
+        self.last_previewed_theme = Some(self.preview_original_theme.map_or("", |t| t.name));
     }
 
     #[allow(dead_code)]
@@ -1274,7 +1474,12 @@ impl OverlayState {
         });
     }
 
-    pub fn render(&mut self, ctx: &egui::Context, root: &Path, palette: &ThemePalette) -> OverlayResult {
+    pub fn render(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        palette: &ThemePalette,
+    ) -> OverlayResult {
         let mut result = OverlayResult {
             action: None,
             open_file: None,
@@ -1337,7 +1542,10 @@ impl OverlayState {
                 QuickAccessPrefix::OpenView(_) => 3,
                 QuickAccessPrefix::Terminals(_) => 4,
                 QuickAccessPrefix::Help(_) => 5,
-                QuickAccessPrefix::SymbolInEditor { group_by_kind: true, .. } => 6,
+                QuickAccessPrefix::SymbolInEditor {
+                    group_by_kind: true,
+                    ..
+                } => 6,
                 _ => 0,
             }
         };
@@ -1464,7 +1672,8 @@ impl OverlayState {
                                             result.command_id = Some(entry.id);
                                             result.extended_command = entry.extended;
                                             if let Some(tag) = entry.parity {
-                                                new_parity_command = Some(tag.into_parity_command());
+                                                new_parity_command =
+                                                    Some(tag.into_parity_command());
                                             }
                                             close_now = true;
                                         }
@@ -1543,7 +1752,8 @@ impl OverlayState {
                                     .mru_files
                                     .iter()
                                     .filter_map(|p| {
-                                        let rel = p.strip_prefix(root).unwrap_or(p).display().to_string();
+                                        let rel =
+                                            p.strip_prefix(root).unwrap_or(p).display().to_string();
                                         let (score, pos) = fuzzy_score(&rel, edt_q)?;
                                         Some((score, pos, rel, p.clone()))
                                     })
@@ -1561,11 +1771,11 @@ impl OverlayState {
                                     if self.selected >= scored.len() {
                                         self.selected = scored.len() - 1;
                                     }
-                                    for (idx, (_, positions, rel, path)) in scored.iter().enumerate() {
-                                        let fname = path
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy();
+                                    for (idx, (_, positions, rel, path)) in
+                                        scored.iter().enumerate()
+                                    {
+                                        let fname =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
                                         let is_sel = idx == self.selected;
                                         if overlay_row(
                                             ui,
@@ -1585,18 +1795,7 @@ impl OverlayState {
                                 }
                             }
                             QuickAccessPrefix::OpenView(view_q) => {
-                                const VIEWS: &[&str] = &[
-                                    "Explorer",
-                                    "Search",
-                                    "SCM",
-                                    "Debug",
-                                    "Extensions",
-                                    "Chat",
-                                    "Terminal",
-                                    "Problems",
-                                    "Output",
-                                ];
-                                let mut scored: Vec<(i32, Vec<usize>, &str)> = VIEWS
+                                let mut scored: Vec<(i32, Vec<usize>, &str)> = QUICK_ACCESS_VIEWS
                                     .iter()
                                     .filter_map(|&v| {
                                         fuzzy_score(v, view_q).map(|(score, pos)| (score, pos, v))
@@ -1615,7 +1814,8 @@ impl OverlayState {
                                     if self.selected >= scored.len() {
                                         self.selected = scored.len() - 1;
                                     }
-                                    for (idx, (_, positions, view_name)) in scored.iter().enumerate()
+                                    for (idx, (_, positions, view_name)) in
+                                        scored.iter().enumerate()
                                     {
                                         let is_sel = idx == self.selected;
                                         if overlay_row(
@@ -1629,18 +1829,21 @@ impl OverlayState {
                                             palette,
                                         ) || (enter && is_sel)
                                         {
-                                            new_parity_command = Some(
-                                                OverlayParityCommand::OpenView(
+                                            new_parity_command =
+                                                Some(OverlayParityCommand::OpenView(
                                                     (*view_name).to_string(),
-                                                ),
-                                            );
+                                                ));
                                             close_now = true;
                                         }
                                     }
                                 }
                             }
                             QuickAccessPrefix::Terminals(term_q) => {
-                                let term_cmds: [(&str, Option<PaletteAction>, Option<ExtendedCommand>); 3] = [
+                                let term_cmds: [(
+                                    &str,
+                                    Option<PaletteAction>,
+                                    Option<ExtendedCommand>,
+                                ); 3] = [
                                     (
                                         "Terminal: Toggle Terminal",
                                         Some(PaletteAction::ToggleTerminal),
@@ -1667,8 +1870,9 @@ impl OverlayState {
                                 let mut scored: Vec<ScoredTermCmd<'_>> = term_cmds
                                     .iter()
                                     .filter_map(|&(label, action, extended)| {
-                                        fuzzy_score(label, term_q)
-                                            .map(|(score, pos)| (score, pos, label, action, extended))
+                                        fuzzy_score(label, term_q).map(|(score, pos)| {
+                                            (score, pos, label, action, extended)
+                                        })
                                     })
                                     .collect();
                                 if !term_q.is_empty() {
@@ -1760,19 +1964,24 @@ impl OverlayState {
                             }
                             _ => {
                                 let (file_q, line_part, _col_part) = parse_file_line_col(q);
-                                let mut scored: Vec<(i32, bool, Vec<usize>, String, PathBuf)> = self
-                                    .workspace_files
-                                    .iter()
-                                    .filter_map(|p| {
-                                        let rel = p.strip_prefix(root).unwrap_or(p).display().to_string();
-                                        let mru_rank = self.mru_files.iter().position(|m| m == p);
-                                        let (mut score, pos) = fuzzy_score(&rel, file_q)?;
-                                        if let Some(rank) = mru_rank {
-                                            score += 120 - (rank.min(50) as i32) * 2;
-                                        }
-                                        Some((score, mru_rank.is_some(), pos, rel, p.clone()))
-                                    })
-                                    .collect();
+                                let mut scored: Vec<(i32, bool, Vec<usize>, String, PathBuf)> =
+                                    self.workspace_files
+                                        .iter()
+                                        .filter_map(|p| {
+                                            let rel = p
+                                                .strip_prefix(root)
+                                                .unwrap_or(p)
+                                                .display()
+                                                .to_string();
+                                            let mru_rank =
+                                                self.mru_files.iter().position(|m| m == p);
+                                            let (mut score, pos) = fuzzy_score(&rel, file_q)?;
+                                            if let Some(rank) = mru_rank {
+                                                score += 120 - (rank.min(50) as i32) * 2;
+                                            }
+                                            Some((score, mru_rank.is_some(), pos, rel, p.clone()))
+                                        })
+                                        .collect();
                                 scored.sort_by_key(|a| std::cmp::Reverse(a.0));
                                 scored.truncate(80);
                                 if scored.is_empty() {
@@ -2166,7 +2375,11 @@ fn overlay_row_ex(
     }
     let painter = ui.painter_at(rect);
     let text_x = if let Some(fname) = file_icon_name {
-        paint_file_icon(&painter, Pos2::new(rect.left() + 14.0, rect.center().y), fname);
+        paint_file_icon(
+            &painter,
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            fname,
+        );
         rect.left() + 28.0
     } else {
         rect.left() + 10.0
@@ -2201,7 +2414,11 @@ fn overlay_row_ex(
             if !seg.is_empty() && seg_is_match != is_match {
                 let mut fmt = TextFormat::simple(
                     font.clone(),
-                    if seg_is_match { highlight_color } else { base_color },
+                    if seg_is_match {
+                        highlight_color
+                    } else {
+                        base_color
+                    },
                 );
                 if seg_is_match {
                     fmt.underline = Stroke::new(1.0_f32, highlight_color);
@@ -2215,7 +2432,11 @@ fn overlay_row_ex(
         if !seg.is_empty() {
             let mut fmt = TextFormat::simple(
                 font.clone(),
-                if seg_is_match { highlight_color } else { base_color },
+                if seg_is_match {
+                    highlight_color
+                } else {
+                    base_color
+                },
             );
             if seg_is_match {
                 fmt.underline = Stroke::new(1.0_f32, highlight_color);
@@ -2246,7 +2467,8 @@ mod tests {
     #[test]
     fn fuzzy_score_ranks_prefix_and_word_boundaries_highest() {
         let (exact_prefix, pos_prefix) = fuzzy_score("theme.rs", "theme").unwrap();
-        let (basename_match, pos_base) = fuzzy_score("crates/editor/src/theme.rs", "theme").unwrap();
+        let (basename_match, pos_base) =
+            fuzzy_score("crates/editor/src/theme.rs", "theme").unwrap();
         let (scattered, _) = fuzzy_score("the_mega_engine.rs", "theme").unwrap();
         assert!(exact_prefix > basename_match);
         assert!(basename_match > scattered);
@@ -2292,7 +2514,9 @@ mod tests {
         let mut st = OverlayState::new();
         let dir = tempfile::tempdir().unwrap();
         st.open_theme_picker(dir.path(), "Dardcor Code Default");
-        st.pending_preview_theme = dardcor_extensions::THEMES.iter().find(|t| t.name == "Monokai");
+        st.pending_preview_theme = dardcor_extensions::THEMES
+            .iter()
+            .find(|t| t.name == "Monokai");
         st.cancel_and_close();
         let reverted = st.take_preview_theme().unwrap();
         assert_eq!(reverted.name, "Dardcor Code Default");
@@ -2375,10 +2599,7 @@ mod tests {
             parse_quick_open_prefix("term bash"),
             QuickAccessPrefix::Terminals("bash")
         );
-        assert_eq!(
-            parse_quick_open_prefix("?"),
-            QuickAccessPrefix::Help("")
-        );
+        assert_eq!(parse_quick_open_prefix("?"), QuickAccessPrefix::Help(""));
         assert_eq!(
             parse_quick_open_prefix("overlays.rs"),
             QuickAccessPrefix::Files("overlays.rs")
@@ -2454,8 +2675,14 @@ mod tests {
         assert_eq!(groups[0].0, "dark themes");
         assert_eq!(groups[1].0, "light themes");
         assert_eq!(groups[2].0, "high contrast themes");
-        assert!(groups[2].1.iter().any(|(_, _, t)| t.label == "Dark High Contrast"));
-        assert!(groups[2].1.iter().any(|(_, _, t)| t.label == "Light High Contrast"));
+        assert!(groups[2]
+            .1
+            .iter()
+            .any(|(_, _, t)| t.label == "Dark High Contrast"));
+        assert!(groups[2]
+            .1
+            .iter()
+            .any(|(_, _, t)| t.label == "Light High Contrast"));
 
         let mut st = OverlayState::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2465,5 +2692,29 @@ mod tests {
         st.selected_icon_theme = Some(FileIconTheme::Modern);
         assert_eq!(st.take_selected_icon_theme(), Some(FileIconTheme::Modern));
         assert!(st.take_selected_icon_theme().is_none());
+    }
+
+    #[test]
+    fn palette_includes_chat_agent_parity_commands() {
+        for expected in [
+            "Chat: New Chat",
+            "Chat: Find in Chat",
+            "Chat: Next User Prompt",
+            "Chat: Previous User Prompt",
+            "Chat: Compact Context",
+            "Chat: Chat History",
+            "View: Focus on Comments View",
+            "Help: Open Process Explorer",
+            "Calls: Show Call Hierarchy",
+            "Help: Report Issue...",
+            "Edit Sessions: Store Working Changes",
+            "Edit Sessions: Resume Edit Session",
+        ] {
+            assert!(
+                BUILTIN_COMMANDS.iter().any(|c| c.label == expected),
+                "missing command palette entry: {expected}"
+            );
+        }
+        assert!(QUICK_ACCESS_VIEWS.contains(&"Comments"));
     }
 }

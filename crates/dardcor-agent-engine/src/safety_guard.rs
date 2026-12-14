@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -55,22 +55,37 @@ impl SafetyGuard {
         replacement: &str,
         config: &SafetyConfig,
     ) -> Result<(), SafetyError> {
-        let target_lines = target.lines().count().max(1);
-        let rep_lines = replacement.lines().count().max(1);
+        let target_lines = target.split('\n').count().max(1);
+        let replacement_lines = replacement.split('\n').count().max(1);
+        let larger = target_lines.max(replacement_lines);
+        let smaller = target_lines.min(replacement_lines);
 
-        let ratio = if rep_lines > target_lines {
-            rep_lines / target_lines
-        } else {
-            target_lines / rep_lines
-        };
-
-        if ratio as u32 > config.max_line_diff_ratio && (target_lines > 5 || rep_lines > 50) {
+        if (larger as u128) > (smaller as u128) * (config.max_line_diff_ratio as u128) {
             return Err(SafetyError::DisproportionateEdit {
                 target_lines,
-                replacement_lines: rep_lines,
+                replacement_lines,
             });
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn disproportionate_line_ratio_does_not_round_down() {
+        let config = SafetyConfig {
+            max_line_diff_ratio: 2,
+            ..SafetyConfig::default()
+        };
+        let target = "a\nb\nc\nd\ne\nf";
+        let replacement = "x\ny";
+        assert!(matches!(
+            SafetyGuard::validate_replacement(target, replacement, &config),
+            Err(SafetyError::DisproportionateEdit { .. })
+        ));
     }
 }

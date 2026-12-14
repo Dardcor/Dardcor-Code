@@ -15,8 +15,8 @@ pub mod web_fetch;
 pub use command_runner::{CommandOutput, CommandRunner};
 pub use fs_tools::{DirEntryInfo, FsTools, GrepMatch, ReadFileResult};
 pub use git_inspector::{
-    DependencyXRay, GitInspector, GitLogEntry, GitStatusFile, MergeConflict, MergeConflictRegion,
-    ReverseDependent,
+    apply_hunks, parse_unified_diff, DependencyXRay, DiffHunk, FileDiff, GitBranch, GitInspector,
+    GitLogEntry, GitStatusFile, MergeConflict, MergeConflictRegion, ReverseDependent,
 };
 pub use notebook_tools::{NotebookCellSummary, NotebookSummary, NotebookTools};
 pub use patch_parser::{ActionType as PatchActionType, ParsedPatchFile, PatchChunk, PatchParser};
@@ -87,7 +87,7 @@ mod tests {
     async fn test_run_command() {
         let dir = tempdir().unwrap();
         let cmd = if cfg!(target_os = "windows") {
-            "Write-Output 'RustToolsActive'"
+            "echo RustToolsActive"
         } else {
             "echo 'RustToolsActive'"
         };

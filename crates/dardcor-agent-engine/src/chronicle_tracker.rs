@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -36,7 +36,10 @@ impl ChronicleTracker {
         format!("{}{}", trimmed, ellipsis)
     }
 
-    pub fn extract_file_path_from_tool(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+    pub fn extract_file_path_from_tool(
+        tool_name: &str,
+        args: &serde_json::Value,
+    ) -> Option<String> {
         let recognized_tools = [
             "replace_string_in_file",
             "multi_replace_string_in_file",
@@ -55,12 +58,21 @@ impl ChronicleTracker {
             return None;
         }
 
-        if let Some(fp) = args.get("filePath").or_else(|| args.get("file_path")).or_else(|| args.get("path")).and_then(|v| v.as_str()) {
+        if let Some(fp) = args
+            .get("filePath")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("path"))
+            .and_then(|v| v.as_str())
+        {
             return Some(fp.to_string());
         }
 
         if tool_name == "apply_patch" {
-            if let Some(patch_text) = args.get("input").or_else(|| args.get("patch")).and_then(|v| v.as_str()) {
+            if let Some(patch_text) = args
+                .get("input")
+                .or_else(|| args.get("patch"))
+                .and_then(|v| v.as_str())
+            {
                 let re = Regex::new(r"(?m)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$").ok()?;
                 if let Some(caps) = re.captures(patch_text) {
                     return Some(caps[1].trim().to_string());
@@ -122,7 +134,11 @@ impl ChronicleTracker {
             if let Some(obj) = val.as_object() {
                 if let Some(choices) = obj.get("choices").and_then(|c| c.as_array()) {
                     if let Some(first) = choices.first() {
-                        if let Some(content) = first.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
+                        if let Some(content) = first
+                            .get("message")
+                            .and_then(|m| m.get("content"))
+                            .and_then(|c| c.as_str())
+                        {
                             return Some(content.to_string());
                         }
                     }

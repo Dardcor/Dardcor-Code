@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 mod chat_panel;
+mod config;
 mod debug_panel;
 mod document;
 mod explorer;
@@ -41,7 +42,7 @@ pub fn run_with_router(
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Dardcor Code")
             .with_decorations(false)
-            .with_inner_size([1360., 840.])
+            .with_inner_size([1440., 900.])
             .with_min_inner_size([640., 420.])
             .with_icon(icon),
         multisampling: 0,

@@ -4,8 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 use std::{ops::Range, path::Path};
 pub mod catalog;
+pub mod install;
+pub mod snippets;
 pub mod wasm;
 pub use catalog::{LANGUAGES, THEMES};
+pub use install::{
+    activation_matches, extension_id, install_from_bytes, install_from_vsix, parse_manifest,
+    range_satisfies, scan_extensions, uninstall_extension, validate_manifest, ExtensionCommand,
+    ExtensionLanguage, ExtensionManifest, ExtensionTheme, InstalledExtension,
+};
+pub use snippets::{
+    expand as expand_snippet, ExpandedSnippet, Snippet, SnippetContext, SnippetRegistry, TabStop,
+};
 
 pub struct Language {
     pub id: &'static str,
@@ -136,10 +146,11 @@ pub fn language(path: &Path) -> Option<&'static Language> {
     {
         return Some(found);
     }
-    if let Some(found) = LANGUAGES
-        .iter()
-        .find(|l| l.filename_patterns.iter().any(|pat| match_pattern(pat, name)))
-    {
+    if let Some(found) = LANGUAGES.iter().find(|l| {
+        l.filename_patterns
+            .iter()
+            .any(|pat| match_pattern(pat, name))
+    }) {
         return Some(found);
     }
     LANGUAGES
@@ -397,8 +408,9 @@ mod tests {
         assert_eq!(dardcor.tab_inactive, "#000000");
         assert_eq!(dardcor.focus_border, "#7C4DFF");
         assert_eq!(dardcor.cursor, "#7C4DFF");
-        assert_eq!(dardcor.statusbar_remote, "#651FFF");
-        assert_eq!(dardcor.statusbar_debug, "#CC6633");
+        assert_eq!(dardcor.statusbar_remote, "#7C4DFF");
+        assert_eq!(dardcor.statusbar_debug, "#651FFF");
+        assert_eq!(dardcor.statusbar_fg, "#FFFFFF");
 
         let dark_modern = find("Dark Modern");
         assert_eq!(dark_modern.tab_inactive, "#2B2B2B");
@@ -473,10 +485,22 @@ mod tests {
         assert_eq!(migrate_theme_id("Default Light+"), "Light+");
         assert_eq!(migrate_theme_id("Dardcor Code Dark"), "Dark 2026");
         assert_eq!(migrate_theme_id("Dardcor Code Light"), "Light 2026");
-        assert_eq!(migrate_theme_id("Visual Studio Dark"), "Dark (Dardcor Classic)");
-        assert_eq!(migrate_theme_id("Visual Studio Light"), "Light (Dardcor Classic)");
-        assert_eq!(migrate_theme_id("Dark High Contrast"), "Default High Contrast");
-        assert_eq!(migrate_theme_id("Light High Contrast"), "Default High Contrast Light");
+        assert_eq!(
+            migrate_theme_id("Visual Studio Dark"),
+            "Dark (Dardcor Classic)"
+        );
+        assert_eq!(
+            migrate_theme_id("Visual Studio Light"),
+            "Light (Dardcor Classic)"
+        );
+        assert_eq!(
+            migrate_theme_id("Dark High Contrast"),
+            "Default High Contrast"
+        );
+        assert_eq!(
+            migrate_theme_id("Light High Contrast"),
+            "Default High Contrast Light"
+        );
         assert_eq!(migrate_theme_id("Monokai"), "Monokai");
 
         assert_eq!(FileIconTheme::ALL.len(), 3);

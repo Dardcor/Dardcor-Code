@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -97,10 +97,17 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
 
             if let Some(buckets) = remote.get("buckets").and_then(|v| v.as_array()) {
                 for b in buckets {
-                    if let Some(frac) = val_f64(b.get("remainingFraction").or_else(|| b.get("remaining_fraction"))) {
+                    if let Some(frac) = val_f64(
+                        b.get("remainingFraction")
+                            .or_else(|| b.get("remaining_fraction")),
+                    ) {
                         let pct = (frac * 100.0).clamp(0.0, 100.0);
-                        let label = val_str(b.get("modelId").or_else(|| b.get("model_id")).or_else(|| b.get("tokenType")))
-                            .unwrap_or_else(|| "Model Bucket".to_string());
+                        let label = val_str(
+                            b.get("modelId")
+                                .or_else(|| b.get("model_id"))
+                                .or_else(|| b.get("tokenType")),
+                        )
+                        .unwrap_or_else(|| "Model Bucket".to_string());
                         let reset = val_str(b.get("resetTime").or_else(|| b.get("reset_time")));
                         if min_pct.map(|m| pct < m).unwrap_or(true) {
                             min_pct = Some(pct);
@@ -112,7 +119,10 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
             } else if let Some(models) = remote.get("models").and_then(|v| v.as_object()) {
                 for (model_id, info) in models {
                     let qi = info.get("quotaInfo").unwrap_or(info);
-                    if let Some(frac) = val_f64(qi.get("remainingFraction").or_else(|| qi.get("remaining_fraction"))) {
+                    if let Some(frac) = val_f64(
+                        qi.get("remainingFraction")
+                            .or_else(|| qi.get("remaining_fraction")),
+                    ) {
                         let pct = (frac * 100.0).clamp(0.0, 100.0);
                         let reset = val_str(qi.get("resetTime").or_else(|| qi.get("reset_time")));
                         if min_pct.map(|m| pct < m).unwrap_or(true) {
@@ -149,7 +159,14 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
             ] {
                 if let Some(win) = remote.get(key) {
                     if let Some(util) = val_f64(win.get("utilization")) {
-                        let pct = if util <= 1.0 && util > 0.0 && win.get("utilization").and_then(|v| v.as_f64()).map(|x| x < 1.0).unwrap_or(false) {
+                        let pct = if util <= 1.0
+                            && util > 0.0
+                            && win
+                                .get("utilization")
+                                .and_then(|v| v.as_f64())
+                                .map(|x| x < 1.0)
+                                .unwrap_or(false)
+                        {
                             (1.0 - util) * 100.0
                         } else {
                             (100.0 - util).clamp(0.0, 100.0)
@@ -185,7 +202,9 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                 ("secondary_window", "Weekly Window"),
             ] {
                 if let Some(win) = rl.get(key) {
-                    if let Some(used_pct) = val_f64(win.get("used_percent").or_else(|| win.get("usedPercent"))) {
+                    if let Some(used_pct) =
+                        val_f64(win.get("used_percent").or_else(|| win.get("usedPercent")))
+                    {
                         let pct = (100.0 - used_pct).clamp(0.0, 100.0);
                         let reset = val_str(
                             win.get("reset_at")
@@ -228,7 +247,10 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     ("completions", "Completions"),
                 ] {
                     if let Some(snap) = snaps.get(key) {
-                        let unlimited = snap.get("unlimited").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let unlimited = snap
+                            .get("unlimited")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                         if unlimited {
                             windows.push(make_window(label, 100.0, None, None, reset.clone()));
                             if primary.is_none() {
@@ -238,12 +260,11 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                         }
                         let rem = val_f64(snap.get("remaining"));
                         let lim = val_f64(snap.get("entitlement"));
-                        let pct = val_f64(snap.get("percent_remaining")).or_else(|| {
-                            match (rem, lim) {
+                        let pct =
+                            val_f64(snap.get("percent_remaining")).or_else(|| match (rem, lim) {
                                 (Some(r), Some(l)) if l > 0.0 => Some((r / l) * 100.0),
                                 _ => None,
-                            }
-                        });
+                            });
                         if let Some(p) = pct {
                             let r = rem.unwrap_or(p);
                             let l = lim.unwrap_or(100.0);
@@ -256,9 +277,7 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                 }
             }
             if let Some((pct, rem, lim)) = primary {
-                return Some(build_normalized_quota(
-                    pct, rem, lim, "req", reset, windows,
-                ));
+                return Some(build_normalized_quota(pct, rem, lim, "req", reset, windows));
             }
         }
         "kiro" => {
@@ -279,9 +298,11 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     if let Some(l) = lim.filter(|&v| v > 0.0) {
                         let rem = (l - used).max(0.0);
                         let pct = ((rem / l) * 100.0).clamp(0.0, 100.0);
-                        let label = val_str(item.get("displayName").or_else(|| item.get("resourceType")))
-                            .unwrap_or_else(|| "Kiro Credits".to_string());
-                        let item_reset = val_str(item.get("nextDateReset")).or_else(|| reset.clone());
+                        let label =
+                            val_str(item.get("displayName").or_else(|| item.get("resourceType")))
+                                .unwrap_or_else(|| "Kiro Credits".to_string());
+                        let item_reset =
+                            val_str(item.get("nextDateReset")).or_else(|| reset.clone());
                         if primary.is_none() {
                             primary = Some((pct, rem, l, item_reset.clone()));
                         }
@@ -290,9 +311,7 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                 }
             }
             if let Some((pct, rem, lim, r)) = primary {
-                return Some(build_normalized_quota(
-                    pct, rem, lim, "credits", r, windows,
-                ));
+                return Some(build_normalized_quota(pct, rem, lim, "credits", r, windows));
             }
         }
         "cursor" => {
@@ -312,13 +331,17 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     if primary.is_none() {
                         primary = Some((pct, rem, lim));
                     }
-                    windows.push(make_window(bucket_name, pct, Some(rem), Some(lim), reset.clone()));
+                    windows.push(make_window(
+                        bucket_name,
+                        pct,
+                        Some(rem),
+                        Some(lim),
+                        reset.clone(),
+                    ));
                 }
             }
             if let Some((pct, rem, lim)) = primary {
-                return Some(build_normalized_quota(
-                    pct, rem, lim, "req", reset, windows,
-                ));
+                return Some(build_normalized_quota(pct, rem, lim, "req", reset, windows));
             }
         }
         "deepseek" => {
@@ -343,7 +366,13 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     limit,
                     &currency,
                     None,
-                    vec![make_window("Account Balance", pct, Some(total), Some(limit), None)],
+                    vec![make_window(
+                        "Account Balance",
+                        pct,
+                        Some(total),
+                        Some(limit),
+                        None,
+                    )],
                 ));
             }
         }
@@ -355,9 +384,16 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
             if let Some(lim) = limit.filter(|&v| v > 0.0) {
                 let rem = remaining.unwrap_or((lim - usage).max(0.0));
                 let pct = ((rem / lim) * 100.0).clamp(0.0, 100.0);
-                let mut windows = vec![make_window("Credit Limit", pct, Some(rem), Some(lim), None)];
+                let mut windows =
+                    vec![make_window("Credit Limit", pct, Some(rem), Some(lim), None)];
                 if let Some(daily) = val_f64(data.get("usage_daily")) {
-                    windows.push(make_window("Daily Usage", pct, Some(daily), Some(lim), None));
+                    windows.push(make_window(
+                        "Daily Usage",
+                        pct,
+                        Some(daily),
+                        Some(lim),
+                        None,
+                    ));
                 }
                 return Some(build_normalized_quota(pct, rem, lim, "USD", None, windows));
             }
@@ -394,14 +430,15 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     let used_pct = val_f64(item.get("percentage"));
                     let rem = val_f64(item.get("remaining"));
                     let total = val_f64(item.get("total").or_else(|| item.get("usage")));
-                    let pct = used_pct
-                        .map(|u| (100.0 - u).clamp(0.0, 100.0))
-                        .or_else(|| match (rem, total) {
+                    let pct = used_pct.map(|u| (100.0 - u).clamp(0.0, 100.0)).or_else(|| {
+                        match (rem, total) {
                             (Some(r), Some(t)) if t > 0.0 => Some((r / t) * 100.0),
                             _ => None,
-                        });
+                        }
+                    });
                     if let Some(p) = pct {
-                        let label = val_str(item.get("type")).unwrap_or_else(|| "Quota".to_string());
+                        let label =
+                            val_str(item.get("type")).unwrap_or_else(|| "Quota".to_string());
                         let reset = val_str(item.get("nextResetTime"));
                         let r = rem.unwrap_or(p);
                         let l = total.unwrap_or(100.0);
@@ -435,7 +472,13 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
                     limit,
                     "CNY",
                     None,
-                    vec![make_window("Available Balance", pct, Some(bal), Some(limit), None)],
+                    vec![make_window(
+                        "Available Balance",
+                        pct,
+                        Some(bal),
+                        Some(limit),
+                        None,
+                    )],
                 ));
             }
         }
@@ -469,7 +512,14 @@ pub fn normalize_remote_quota(provider: &str, remote: &Value) -> Option<Value> {
         let lim = val_f64(remote.get("limit")).unwrap_or(100.0);
         let unit = val_str(remote.get("unit")).unwrap_or_else(|| "%".to_string());
         let reset = val_str(remote.get("resetsAt").or_else(|| remote.get("resets_at")));
-        return Some(build_normalized_quota(pct, rem, lim, &unit, reset, Vec::new()));
+        return Some(build_normalized_quota(
+            pct,
+            rem,
+            lim,
+            &unit,
+            reset,
+            Vec::new(),
+        ));
     }
 
     let rem = val_f64(remote.get("remaining").or_else(|| remote.get("balance")));
@@ -782,15 +832,17 @@ fn parse_since_ms(params: &HashMap<String, String>) -> Option<u64> {
         .get("since_ms")
         .or_else(|| params.get("sinceMs"))
         .and_then(|v| v.parse::<u64>().ok())
-        .or_else(|| match params.get("period").map(|s| s.to_lowercase()).as_deref() {
-            Some("24h") | Some("1d") => Some(now_ms.saturating_sub(86_400_000)),
-            Some("7d") => Some(now_ms.saturating_sub(7 * 86_400_000)),
-            Some("30d") => Some(now_ms.saturating_sub(30 * 86_400_000)),
-            Some("90d") => Some(now_ms.saturating_sub(90 * 86_400_000)),
-            Some("180d") => Some(now_ms.saturating_sub(180 * 86_400_000)),
-            Some("360d") | Some("1y") => Some(now_ms.saturating_sub(360 * 86_400_000)),
-            _ => None,
-        })
+        .or_else(
+            || match params.get("period").map(|s| s.to_lowercase()).as_deref() {
+                Some("24h") | Some("1d") => Some(now_ms.saturating_sub(86_400_000)),
+                Some("7d") => Some(now_ms.saturating_sub(7 * 86_400_000)),
+                Some("30d") => Some(now_ms.saturating_sub(30 * 86_400_000)),
+                Some("90d") => Some(now_ms.saturating_sub(90 * 86_400_000)),
+                Some("180d") => Some(now_ms.saturating_sub(180 * 86_400_000)),
+                Some("360d") | Some("1y") => Some(now_ms.saturating_sub(360 * 86_400_000)),
+                _ => None,
+            },
+        )
 }
 
 pub async fn get_usage_stats(
@@ -807,7 +859,9 @@ pub async fn get_usage_overview(
 ) -> Json<Value> {
     let since_ms = parse_since_ms(&params);
     let stats = state.store.get_usage_stats_for_period(since_ms);
-    let providers = state.store.get_provider_usage_breakdown_for_period(since_ms);
+    let providers = state
+        .store
+        .get_provider_usage_breakdown_for_period(since_ms);
     let active_requests = state.active_requests_snapshot();
     let total_in_flight = state.total_in_flight_count();
     let rtk_stats = state.rtk_stats.snapshot();
@@ -945,7 +999,11 @@ pub async fn get_usage_providers(
     Query(params): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let since_ms = parse_since_ms(&params);
-    Json(state.store.get_provider_usage_breakdown_for_period(since_ms))
+    Json(
+        state
+            .store
+            .get_provider_usage_breakdown_for_period(since_ms),
+    )
 }
 
 pub async fn stream_usage_sse(State(state): State<Arc<AppState>>) -> Response {
@@ -1058,9 +1116,10 @@ mod tests {
         state
             .store
             .mark_account_unavailable("conn-reset-1", 120, "credits exhausted");
-        let resp2 = reset_codex_credits(State(Arc::clone(&state)), Path("conn-reset-1".to_string()))
-            .await
-            .into_response();
+        let resp2 =
+            reset_codex_credits(State(Arc::clone(&state)), Path("conn-reset-1".to_string()))
+                .await
+                .into_response();
         assert_eq!(resp2.status(), StatusCode::OK);
         assert_eq!(state.store.get_available_connections("claude").len(), 1);
     }

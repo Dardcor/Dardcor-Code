@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -70,9 +70,16 @@ pub struct DeviceCodeSession {
 
 #[derive(Debug, Clone)]
 pub enum DeviceCodePollResult {
-    Pending { interval: u64 },
-    SlowDown { interval: u64 },
-    Authorized { provider: String, tokens: TokenResponse },
+    Pending {
+        interval: u64,
+    },
+    SlowDown {
+        interval: u64,
+    },
+    Authorized {
+        provider: String,
+        tokens: TokenResponse,
+    },
     Expired(String),
 }
 
@@ -109,10 +116,17 @@ impl OAuthManager {
         let verifier = URL_SAFE_NO_PAD.encode(random_bytes);
         let hash = digest(&SHA256, verifier.as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(hash.as_ref());
-        PkcePair { verifier, challenge }
+        PkcePair {
+            verifier,
+            challenge,
+        }
     }
 
-    pub fn start_flow(&self, provider: &str, redirect_uri: &str) -> Result<(String, OAuthSession), String> {
+    pub fn start_flow(
+        &self,
+        provider: &str,
+        redirect_uri: &str,
+    ) -> Result<(String, OAuthSession), String> {
         let spec = get_provider_spec(provider)
             .ok_or_else(|| format!("Unsupported OAuth provider: {}", provider))?;
         let pkce = Self::generate_pkce();
@@ -214,9 +228,13 @@ impl OAuthManager {
         Ok(tokens)
     }
 
-    pub async fn refresh_token(&self, provider: &str, refresh_token: &str) -> Result<TokenResponse, String> {
-        let spec = get_provider_spec(provider)
-            .ok_or_else(|| format!("Unknown provider: {}", provider))?;
+    pub async fn refresh_token(
+        &self,
+        provider: &str,
+        refresh_token: &str,
+    ) -> Result<TokenResponse, String> {
+        let spec =
+            get_provider_spec(provider).ok_or_else(|| format!("Unknown provider: {}", provider))?;
 
         let profile = build_refresh_profile(
             spec.id,
@@ -249,7 +267,10 @@ impl OAuthManager {
         if !res.status().is_success() {
             let err_body = res.text().await.unwrap_or_default();
             if is_unrecoverable_refresh_error(status, &err_body) {
-                return Err(format!("Unrecoverable token refresh error ({}): {}", status, err_body));
+                return Err(format!(
+                    "Unrecoverable token refresh error ({}): {}",
+                    status, err_body
+                ));
             }
             return Err(format!("Token refresh failed: {}", err_body));
         }
@@ -261,7 +282,10 @@ impl OAuthManager {
         parse_token_response_value(spec.id, &val)
     }
 
-    pub async fn start_device_code_flow(&self, provider: &str) -> Result<DeviceCodeSession, String> {
+    pub async fn start_device_code_flow(
+        &self,
+        provider: &str,
+    ) -> Result<DeviceCodeSession, String> {
         let spec = get_provider_spec(provider)
             .ok_or_else(|| format!("Unsupported OAuth provider: {}", provider))?;
         let device_url = spec
@@ -478,7 +502,12 @@ impl OAuthManager {
     ) -> Result<(OAuthSession, TokenResponse), String> {
         let trimmed = callback_url.trim();
         let parsed = url::Url::parse(trimmed)
-            .or_else(|_| url::Url::parse(&format!("http://127.0.0.1/cb?{}", trimmed.trim_start_matches('?'))))
+            .or_else(|_| {
+                url::Url::parse(&format!(
+                    "http://127.0.0.1/cb?{}",
+                    trimmed.trim_start_matches('?')
+                ))
+            })
             .map_err(|_| "Invalid callback URL format".to_string())?;
         let mut code = String::new();
         let mut state = String::new();
@@ -490,7 +519,9 @@ impl OAuthManager {
             }
         }
         if code.is_empty() || state.is_empty() {
-            return Err("Callback URL must contain both 'code' and 'state' query parameters".to_string());
+            return Err(
+                "Callback URL must contain both 'code' and 'state' query parameters".to_string(),
+            );
         }
         self.exchange_code_with_session(&state, &code).await
     }
@@ -767,7 +798,9 @@ pub fn auto_import_local_credentials(store: &RouterStore) -> Vec<LocalImportResu
                     "opencode",
                     "OpenCode Local CLI",
                     tok.to_string(),
-                    val.get("refresh_token").and_then(|v| v.as_str()).map(str::to_owned),
+                    val.get("refresh_token")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
                     None,
                     &opencode_path,
                 ));
@@ -1075,7 +1108,10 @@ pub fn build_refresh_profile(
             url: "https://copilot.tencent.com/v2/plugin/auth/token/refresh".to_string(),
             is_json: true,
             headers: vec![
-                ("User-Agent".to_string(), "CLI/2.63.2 CodeBuddy/2.63.2".to_string()),
+                (
+                    "User-Agent".to_string(),
+                    "CLI/2.63.2 CodeBuddy/2.63.2".to_string(),
+                ),
                 ("X-Requested-With".to_string(), "XMLHttpRequest".to_string()),
                 ("X-Domain".to_string(), "copilot.tencent.com".to_string()),
                 ("X-Refresh-Token".to_string(), refresh_token.to_string()),
@@ -1089,7 +1125,10 @@ pub fn build_refresh_profile(
             url: "https://www.codebuddy.ai/v2/plugin/auth/token/refresh".to_string(),
             is_json: true,
             headers: vec![
-                ("User-Agent".to_string(), "IDE/2.63.2 CodeBuddy/2.63.2".to_string()),
+                (
+                    "User-Agent".to_string(),
+                    "IDE/2.63.2 CodeBuddy/2.63.2".to_string(),
+                ),
                 ("X-Requested-With".to_string(), "XMLHttpRequest".to_string()),
                 ("X-Domain".to_string(), "www.codebuddy.ai".to_string()),
                 ("X-Refresh-Token".to_string(), refresh_token.to_string()),
@@ -1238,17 +1277,30 @@ mod tests {
     fn test_oauth_refresh_profiles_and_unrecoverable_errors() {
         let claude = build_refresh_profile("claude", "rt_123", Some("cid"), Some("sec"), None);
         assert!(claude.is_json);
-        assert!(claude.body_json.as_ref().unwrap().get("client_secret").is_none());
+        assert!(claude
+            .body_json
+            .as_ref()
+            .unwrap()
+            .get("client_secret")
+            .is_none());
 
         let opencode = build_refresh_profile("opencode", "rt_oc", Some("opencode-cli"), None, None);
         assert!(opencode.is_json);
-        assert_eq!(opencode.url, "https://opencode.ai/console/auth/device/token");
-        assert!(opencode
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && v == "opencode/stable/2.0.29/cli"));
+        assert_eq!(
+            opencode.url,
+            "https://opencode.ai/console/auth/device/token"
+        );
+        assert!(opencode.headers.iter().any(
+            |(k, v)| k.eq_ignore_ascii_case("user-agent") && v == "opencode/stable/2.0.29/cli"
+        ));
 
-        let iflow = build_refresh_profile("iflow", "rt_if", Some("10009311001"), Some("secret123"), None);
+        let iflow = build_refresh_profile(
+            "iflow",
+            "rt_if",
+            Some("10009311001"),
+            Some("secret123"),
+            None,
+        );
         assert!(!iflow.is_json);
         assert!(iflow
             .headers
@@ -1278,14 +1330,26 @@ mod tests {
         assert_eq!(parsed_trae.refresh_token.as_deref(), Some("trae_rt"));
 
         let cb_cn = build_refresh_profile("codebuddy-cn", "rt_cb", None, None, None);
-        assert_eq!(cb_cn.url, "https://copilot.tencent.com/v2/plugin/auth/token/refresh");
+        assert_eq!(
+            cb_cn.url,
+            "https://copilot.tencent.com/v2/plugin/auth/token/refresh"
+        );
         assert!(cb_cn
             .headers
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("x-refresh-token") && v == "rt_cb"));
 
-        assert!(is_unrecoverable_refresh_error(400, r#"{"error":"invalid_grant"}"#));
-        assert!(is_unrecoverable_refresh_error(401, r#"{"error":"refresh_token_reused"}"#));
-        assert!(!is_unrecoverable_refresh_error(500, "internal server error"));
+        assert!(is_unrecoverable_refresh_error(
+            400,
+            r#"{"error":"invalid_grant"}"#
+        ));
+        assert!(is_unrecoverable_refresh_error(
+            401,
+            r#"{"error":"refresh_token_reused"}"#
+        ));
+        assert!(!is_unrecoverable_refresh_error(
+            500,
+            "internal server error"
+        ));
     }
 }

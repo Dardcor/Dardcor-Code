@@ -62,7 +62,14 @@ impl LaunchTarget {
         match self {
             Self::Check => &["check", "--workspace"],
             Self::Test => &["test", "--workspace"],
-            Self::Clippy => &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            Self::Clippy => &[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
             Self::BuildRelease => &["build", "--release"],
             Self::Run => &["run"],
             Self::NpmBuild => &["run", "build"],
@@ -120,12 +127,14 @@ pub struct BreakpointEntry {
 }
 
 pub enum DebugPanelAction {
+    Configure,
     RunLaunch(LaunchTarget),
     RunCustom(String),
     ShowOutput,
     JumpToBreakpoint { file: PathBuf, line: usize },
     RemoveBreakpoint { file: PathBuf, line: usize },
     ClearBreakpoints,
+    AddBreakpoint { file: PathBuf, line: usize },
     StartLsp,
     StopLsp,
     QueryLsp(&'static str),
@@ -137,6 +146,7 @@ pub enum DebugExtraAction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchConfig {
+    pub raw: serde_json::Value,
     pub name: String,
     pub kind: String,
     pub request: String,
@@ -174,20 +184,12 @@ pub enum DebugParityAction {
     StepOut,
     Restart,
     Stop,
-    RunLaunchConfig(LaunchConfig),
+    Start,
+    Run,
 }
 
 pub fn parse_launch_json(raw: &str) -> Vec<LaunchConfig> {
-    let mut cleaned = String::with_capacity(raw.len());
-    for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        cleaned.push_str(line);
-        cleaned.push('\n');
-    }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+    let Ok(val) = crate::config::parse(raw) else {
         return Vec::new();
     };
     let Some(arr) = val.get("configurations").and_then(|v| v.as_array()) else {
@@ -224,11 +226,9 @@ pub fn parse_launch_json(raw: &str) -> Vec<LaunchConfig> {
                     .collect()
             })
             .unwrap_or_default();
-        let cwd = item
-            .get("cwd")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let cwd = item.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
         out.push(LaunchConfig {
+            raw: item.clone(),
             name,
             kind,
             request,
@@ -255,6 +255,7 @@ pub struct DebugPanelState {
     pub selected_target: LaunchTarget,
     pub custom_cmd: String,
     pub tasks_open: bool,
+    config_check: f64,
     pub breakpoints_open: bool,
     pub lsp_open: bool,
     pub variables_open: bool,
@@ -271,6 +272,10 @@ pub struct DebugPanelState {
     pub breakpoint_conditions: HashMap<(PathBuf, usize), String>,
     pub editing_breakpoint: Option<(PathBuf, usize)>,
     pub condition_draft: String,
+    pub bp_spec_input: String,
+    pub break_on_caught_exceptions: bool,
+    pub break_on_uncaught_exceptions: bool,
+    pub debug_active: bool,
     pub debug_paused: bool,
     extra_actions: Vec<DebugExtraAction>,
     parity_actions: Vec<DebugParityAction>,
@@ -281,9 +286,10 @@ impl DebugPanelState {
         Self {
             selected_target: LaunchTarget::Check,
             custom_cmd: String::new(),
-            tasks_open: true,
+            tasks_open: false,
+            config_check: -1.0,
             breakpoints_open: true,
-            lsp_open: true,
+            lsp_open: false,
             variables_open: true,
             watch_open: true,
             call_stack_open: true,
@@ -298,6 +304,10 @@ impl DebugPanelState {
             breakpoint_conditions: HashMap::new(),
             editing_breakpoint: None,
             condition_draft: String::new(),
+            bp_spec_input: String::new(),
+            break_on_caught_exceptions: false,
+            break_on_uncaught_exceptions: true,
+            debug_active: false,
             debug_paused: false,
             extra_actions: Vec::new(),
             parity_actions: Vec::new(),
@@ -314,7 +324,9 @@ impl DebugPanelState {
     }
 
     pub fn is_breakpoint_enabled(&self, file: &Path, line: usize) -> bool {
-        !self.breakpoint_disabled.contains(&(file.to_path_buf(), line))
+        !self
+            .breakpoint_disabled
+            .contains(&(file.to_path_buf(), line))
     }
 
     pub fn toggle_breakpoint_enabled(&mut self, file: &Path, line: usize) {
@@ -355,6 +367,53 @@ impl DebugPanelState {
         }
     }
 
+    pub fn clear_watches(&mut self) {
+        self.watch_expressions.clear();
+    }
+
+    pub fn format_call_stack(&self, root: &Path) -> String {
+        self.call_stack
+            .iter()
+            .map(|frame| {
+                let rel = frame
+                    .file
+                    .strip_prefix(root)
+                    .unwrap_or(&frame.file)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                format!("{} ({}:{})", frame.name, rel, frame.line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn disable_all_breakpoints(&mut self, breakpoints: &[BreakpointEntry]) {
+        for bp in breakpoints {
+            self.breakpoint_disabled.insert((bp.file.clone(), bp.line));
+        }
+    }
+
+    pub fn enable_all_breakpoints(&mut self) {
+        self.breakpoint_disabled.clear();
+    }
+
+    pub fn try_parse_add_breakpoint_action(
+        &self,
+        root: &Path,
+        spec: &str,
+    ) -> Option<DebugPanelAction> {
+        let (file_raw, line) = crate::workbench::parse_breakpoint_spec(spec)?;
+        if file_raw.is_empty() || line == 0 {
+            return None;
+        }
+        let path = if Path::new(file_raw).is_absolute() {
+            PathBuf::from(file_raw)
+        } else {
+            root.join(file_raw)
+        };
+        Some(DebugPanelAction::AddBreakpoint { file: path, line })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -380,12 +439,19 @@ impl DebugPanelState {
                 self.selected_target = first;
             }
         }
-        if self.launch_loaded_root.as_deref() != Some(root) {
+        if self.launch_loaded_root.as_deref() != Some(root) || time >= self.config_check {
+            let name = self
+                .selected_launch_idx
+                .and_then(|i| self.launch_configs.get(i))
+                .map(|c| c.name.clone());
             self.launch_configs = load_launch_configs(root);
-            self.launch_loaded_root = Some(root.to_path_buf());
-            if !self.launch_configs.is_empty() && self.selected_launch_idx.is_none() {
-                self.selected_launch_idx = Some(0);
-            }
+            self.selected_launch_idx = self
+                .launch_configs
+                .iter()
+                .position(|c| Some(&c.name) == name.as_ref())
+                .or_else(|| (!self.launch_configs.is_empty()).then_some(0));
+            self.launch_loaded_root = Some(root.to_owned());
+            self.config_check = time + 1.0;
         }
 
         let (hdr_rect, _) =
@@ -396,7 +462,11 @@ impl DebugPanelState {
                 ui.label(
                     RichText::new("RUN AND DEBUG")
                         .size(11.0)
-                        .color(if palette.dark { Color32::WHITE } else { palette.text })
+                        .color(if palette.dark {
+                            Color32::WHITE
+                        } else {
+                            palette.text
+                        })
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -430,140 +500,40 @@ impl DebugPanelState {
         egui::Frame::none()
             .inner_margin(egui::Margin::symmetric(12.0, 8.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if is_running {
-                        if icon_button(
-                            ui,
-                            UiIcon::Stop,
-                            Color32::from_rgb(248, 113, 113),
-                            palette.list_hover,
-                            "Stop Running Task",
+                if self.launch_configs.is_empty() && !self.debug_active {
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 26.0],
+                            egui::Button::new(RichText::new("Run and Debug").color(Color32::WHITE))
+                                .fill(palette.button),
                         )
                         .clicked()
-                        {
-                            self.extra_actions.push(DebugExtraAction::CancelRunningTask);
-                        }
-                    } else if icon_button(
-                        ui,
-                        UiIcon::DebugStart,
-                        Color32::from_rgb(74, 222, 128),
-                        palette.list_hover,
-                        "Start Selected Configuration",
-                    )
-                    .clicked()
                     {
-                        actions.push(DebugPanelAction::RunLaunch(self.selected_target));
+                        actions.push(DebugPanelAction::Configure);
                     }
-                    egui::ComboBox::from_id_salt("debug_launch_combo")
-                        .selected_text(
-                            RichText::new(self.selected_target.label())
-                                .size(11.5)
-                                .color(palette.text),
-                        )
-                        .width((ui.available_width() - 6.0).max(120.0))
-                        .show_ui(ui, |ui| {
-                            for target in targets {
-                                ui.selectable_value(
-                                    &mut self.selected_target,
-                                    target,
-                                    target.label(),
-                                );
-                            }
-                        });
-                });
-
-                ui.add_space(6.0);
-                if is_running {
-                    let stop_btn = egui::Button::new(
-                        RichText::new("Stop Running Task")
-                            .size(12.0)
-                            .color(Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(Color32::from_rgb(185, 28, 28))
-                    .min_size(Vec2::new(ui.available_width(), 28.0));
-                    if ui.add(stop_btn).clicked() {
-                        self.extra_actions.push(DebugExtraAction::CancelRunningTask);
-                    }
-                } else {
-                    let run_btn = egui::Button::new(
-                        RichText::new("Run Selected Task")
-                            .size(12.0)
-                            .color(Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(palette.button)
-                    .min_size(Vec2::new(ui.available_width(), 28.0));
-                    if ui.add(run_btn).clicked() {
-                        actions.push(DebugPanelAction::RunLaunch(self.selected_target));
-                    }
-                }
-
-                ui.add_space(6.0);
-                egui::Frame::none()
-                    .fill(palette.elevated)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .rounding(Rounding::same(4.0))
-                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            if self.debug_paused {
-                                if ui.small_button("Continue").on_hover_text("Continue (F5)").clicked() {
-                                    self.debug_paused = false;
-                                    self.parity_actions.push(DebugParityAction::Continue);
-                                }
-                            } else if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Pause").size(10.5)))
-                                .on_hover_text("Pause (F6)")
-                                .clicked()
-                            {
-                                self.debug_paused = true;
-                                self.parity_actions.push(DebugParityAction::Pause);
-                            }
-                            if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Over").size(10.5)))
-                                .on_hover_text("Step Over (F10)")
-                                .clicked()
-                            {
-                                self.parity_actions.push(DebugParityAction::StepOver);
-                            }
-                            if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Into").size(10.5)))
-                                .on_hover_text("Step Into (F11)")
-                                .clicked()
-                            {
-                                self.parity_actions.push(DebugParityAction::StepInto);
-                            }
-                            if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Out").size(10.5)))
-                                .on_hover_text("Step Out (Shift+F11)")
-                                .clicked()
-                            {
-                                self.parity_actions.push(DebugParityAction::StepOut);
-                            }
-                            if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Restart").size(10.5)))
-                                .on_hover_text("Restart (Ctrl+Shift+F5)")
-                                .clicked()
-                            {
-                                self.parity_actions.push(DebugParityAction::Restart);
-                            }
-                            if ui
-                                .add_enabled(is_running, egui::Button::new(RichText::new("Stop").size(10.5)))
-                                .on_hover_text("Stop (Shift+F5)")
-                                .clicked()
-                            {
-                                self.debug_paused = false;
-                                self.parity_actions.push(DebugParityAction::Stop);
-                                self.extra_actions.push(DebugExtraAction::CancelRunningTask);
-                            }
-                        });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("To customize Run and Debug,");
+                        if ui.link("create a launch.json file").clicked() {
+                            actions.push(DebugPanelAction::Configure);
+                        }
                     });
-
+                }
                 if !self.launch_configs.is_empty() {
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
+                        if !self.debug_active
+                            && icon_button(
+                                ui,
+                                UiIcon::DebugStart,
+                                Color32::from_rgb(74, 180, 97),
+                                palette.list_hover,
+                                "Start Debugging (F5)",
+                            )
+                            .clicked()
+                        {
+                            self.parity_actions.push(DebugParityAction::Start);
+                        }
                         let cur_idx = self
                             .selected_launch_idx
                             .unwrap_or(0)
@@ -581,54 +551,108 @@ impl DebugPanelState {
                                     );
                                 }
                             });
-                        if ui.small_button("Launch").clicked() {
-                            let cfg = self.launch_configs[cur_idx].clone();
-                            self.parity_actions
-                                .push(DebugParityAction::RunLaunchConfig(cfg));
+                        if icon_button(
+                            ui,
+                            UiIcon::Gear,
+                            palette.muted,
+                            palette.list_hover,
+                            "Open launch.json",
+                        )
+                        .clicked()
+                        {
+                            actions.push(DebugPanelAction::Configure);
                         }
                     });
                 }
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let input_bg = if palette.dark {
-                        Color32::BLACK
-                    } else {
-                        palette.editor
-                    };
+                if self.debug_active {
+                    ui.add_space(6.0);
                     egui::Frame::none()
-                        .fill(input_bg)
+                        .fill(palette.elevated)
                         .stroke(Stroke::new(1.0_f32, palette.border))
-                        .rounding(Rounding::same(3.0))
-                        .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                        .rounding(Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                         .show(ui, |ui| {
-                            let resp = ui.add(
-                                TextEdit::singleline(&mut self.custom_cmd)
-                                    .hint_text("Custom command (e.g. cargo test -p ...)")
-                                    .frame(false)
-                                    .desired_width((ui.available_width() - 48.0).max(80.0)),
-                            );
-                            if resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                && !self.custom_cmd.trim().is_empty()
-                            {
-                                actions.push(DebugPanelAction::RunCustom(
-                                    self.custom_cmd.trim().to_string(),
-                                ));
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if self.debug_paused {
+                                    if ui
+                                        .small_button("Continue")
+                                        .on_hover_text("Continue (F5)")
+                                        .clicked()
+                                    {
+                                        self.parity_actions.push(DebugParityAction::Continue);
+                                    }
+                                } else if ui
+                                    .add_enabled(
+                                        self.debug_active,
+                                        egui::Button::new(RichText::new("Pause").size(10.5)),
+                                    )
+                                    .on_hover_text("Pause (F6)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::Pause);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.debug_paused,
+                                        egui::Button::new(RichText::new("Over").size(10.5)),
+                                    )
+                                    .on_hover_text("Step Over (F10)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::StepOver);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.debug_paused,
+                                        egui::Button::new(RichText::new("Into").size(10.5)),
+                                    )
+                                    .on_hover_text("Step Into (F11)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::StepInto);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.debug_paused,
+                                        egui::Button::new(RichText::new("Out").size(10.5)),
+                                    )
+                                    .on_hover_text("Step Out (Shift+F11)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::StepOut);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.debug_active,
+                                        egui::Button::new(RichText::new("Restart").size(10.5)),
+                                    )
+                                    .on_hover_text("Restart (Ctrl+Shift+F5)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::Restart);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.debug_active,
+                                        egui::Button::new(RichText::new("Stop").size(10.5)),
+                                    )
+                                    .on_hover_text("Stop (Shift+F5)")
+                                    .clicked()
+                                {
+                                    self.parity_actions.push(DebugParityAction::Stop);
+                                }
+                            });
                         });
-                    if ui.small_button("Run").clicked() && !self.custom_cmd.trim().is_empty() {
-                        actions.push(DebugPanelAction::RunCustom(
-                            self.custom_cmd.trim().to_string(),
-                        ));
-                    }
-                });
+                }
             });
 
         ScrollArea::vertical()
             .id_salt("debug_panel_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if self.debug_active || !self.launch_configs.is_empty() {
                 if section_bar(
                     ui,
                     &format!("VARIABLES ({})", self.variables.len()),
@@ -733,6 +757,9 @@ impl DebugPanelState {
                             if let Some(idx) = remove_idx {
                                 self.remove_watch(idx);
                             }
+                            if !self.watch_expressions.is_empty() && ui.small_button("Clear All Watches").clicked() {
+                                self.clear_watches();
+                            }
                         });
                 }
 
@@ -779,14 +806,98 @@ impl DebugPanelState {
                                         });
                                     }
                                 }
+                                if ui.small_button("Copy Call Stack").clicked() {
+                                    ui.ctx().copy_text(self.format_call_stack(root));
+                                }
                             }
                         });
                 }
 
-                if section_bar(ui, "RUN HISTORY", self.tasks_open, palette) {
+                }
+                if section_bar(ui, "TASKS", self.tasks_open, palette) {
                     self.tasks_open = !self.tasks_open;
                 }
                 if self.tasks_open {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("debug_launch_combo")
+                        .selected_text(
+                            RichText::new(self.selected_target.label())
+                                .size(11.5)
+                                .color(palette.text),
+                        )
+                        .width((ui.available_width() - 6.0).max(120.0))
+                        .show_ui(ui, |ui| {
+                            for target in targets {
+                                ui.selectable_value(
+                                    &mut self.selected_target,
+                                    target,
+                                    target.label(),
+                                );
+                            }
+                        });
+                });
+
+                ui.add_space(6.0);
+                if is_running {
+                    let stop_btn = egui::Button::new(
+                        RichText::new("Stop Running Task")
+                            .size(12.0)
+                            .color(Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(Color32::from_rgb(185, 28, 28))
+                    .min_size(Vec2::new(ui.available_width(), 28.0));
+                    if ui.add(stop_btn).clicked() {
+                        self.extra_actions.push(DebugExtraAction::CancelRunningTask);
+                    }
+                } else {
+                    let run_btn = egui::Button::new(
+                        RichText::new("Run Selected Task")
+                            .size(12.0)
+                            .color(Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(palette.button)
+                    .min_size(Vec2::new(ui.available_width(), 28.0));
+                    if ui.add(run_btn).clicked() {
+                        actions.push(DebugPanelAction::RunLaunch(self.selected_target));
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let input_bg = if palette.dark {
+                        Color32::BLACK
+                    } else {
+                        palette.editor
+                    };
+                    egui::Frame::none()
+                        .fill(input_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border))
+                        .rounding(Rounding::same(3.0))
+                        .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                        .show(ui, |ui| {
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut self.custom_cmd)
+                                    .hint_text("Custom command (e.g. cargo test -p ...)")
+                                    .frame(false)
+                                    .desired_width((ui.available_width() - 48.0).max(80.0)),
+                            );
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && !self.custom_cmd.trim().is_empty()
+                            {
+                                actions.push(DebugPanelAction::RunCustom(
+                                    self.custom_cmd.trim().to_string(),
+                                ));
+                            }
+                        });
+                    if ui.small_button("Run").clicked() && !self.custom_cmd.trim().is_empty() {
+                        actions.push(DebugPanelAction::RunCustom(
+                            self.custom_cmd.trim().to_string(),
+                        ));
+                    }
+                });
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {
@@ -850,6 +961,33 @@ impl DebugPanelState {
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(12.0, 6.0))
                         .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let te = ui.add(
+                                    TextEdit::singleline(&mut self.bp_spec_input)
+                                        .hint_text("file:line (e.g. src/main.rs:42)")
+                                        .desired_width((ui.available_width() - 56.0).max(90.0)),
+                                );
+                                let enter =
+                                    te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if enter || ui.small_button("Add").clicked() {
+                                    if let Some(act) =
+                                        self.try_parse_add_breakpoint_action(root, &self.bp_spec_input)
+                                    {
+                                        actions.push(act);
+                                        self.bp_spec_input.clear();
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut self.break_on_caught_exceptions,
+                                "Caught Exceptions",
+                            );
+                            ui.checkbox(
+                                &mut self.break_on_uncaught_exceptions,
+                                "Uncaught Exceptions",
+                            );
+                            ui.add_space(4.0);
                             if breakpoints.is_empty() {
                                 ui.label(
                                     RichText::new(
@@ -859,6 +997,14 @@ impl DebugPanelState {
                                     .color(palette.muted),
                                 );
                             } else {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Disable All").clicked() {
+                                        self.disable_all_breakpoints(breakpoints);
+                                    }
+                                    if ui.small_button("Enable All").clicked() {
+                                        self.enable_all_breakpoints();
+                                    }
+                                });
                                 for bp in breakpoints {
                                     let rel = bp
                                         .file
@@ -1150,5 +1296,56 @@ mod tests {
         assert_eq!(state.watch_expressions[0].expression, "counter");
         state.remove_watch(0);
         assert!(state.watch_expressions.is_empty());
+    }
+
+    #[test]
+    fn test_debug_panel_clear_watches_call_stack_and_bulk_breakpoints() {
+        let mut state = DebugPanelState::new();
+        state.add_watch("alpha");
+        state.add_watch("beta");
+        assert_eq!(state.watch_expressions.len(), 2);
+        state.clear_watches();
+        assert!(state.watch_expressions.is_empty());
+
+        state.call_stack.push(StackFrame {
+            name: "main".to_string(),
+            file: PathBuf::from("/ws/src/main.rs"),
+            line: 12,
+        });
+        let stack_txt = state.format_call_stack(Path::new("/ws"));
+        assert!(stack_txt.contains("main (src/main.rs:12)"));
+
+        let bps = vec![
+            BreakpointEntry {
+                file: PathBuf::from("/ws/src/a.rs"),
+                line: 5,
+            },
+            BreakpointEntry {
+                file: PathBuf::from("/ws/src/b.rs"),
+                line: 9,
+            },
+        ];
+        state.disable_all_breakpoints(&bps);
+        assert!(!state.is_breakpoint_enabled(&bps[0].file, 5));
+        assert!(!state.is_breakpoint_enabled(&bps[1].file, 9));
+        state.enable_all_breakpoints();
+        assert!(state.is_breakpoint_enabled(&bps[0].file, 5));
+        assert!(state.is_breakpoint_enabled(&bps[1].file, 9));
+    }
+
+    #[test]
+    fn test_debug_panel_add_breakpoint_by_spec() {
+        let state = DebugPanelState::new();
+        let root = Path::new("/ws");
+        assert!(state
+            .try_parse_add_breakpoint_action(root, "invalid")
+            .is_none());
+        let act = state.try_parse_add_breakpoint_action(root, "src/main.rs:42");
+        assert!(matches!(
+            act,
+            Some(DebugPanelAction::AddBreakpoint { file, line: 42 }) if file == root.join("src/main.rs")
+        ));
+        assert!(!state.break_on_caught_exceptions);
+        assert!(state.break_on_uncaught_exceptions);
     }
 }

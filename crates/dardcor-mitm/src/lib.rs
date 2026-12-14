@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -117,7 +117,11 @@ mod tests {
         client.read_to_end(&mut resp).await.unwrap();
         let resp_str = String::from_utf8_lossy(&resp);
         assert!(resp_str.contains("200 OK"), "got: {}", resp_str);
-        assert!(resp_str.contains("\"intercepted\": \"true\""), "got: {}", resp_str);
+        assert!(
+            resp_str.contains("\"intercepted\": \"true\""),
+            "got: {}",
+            resp_str
+        );
         assert_eq!(proxy.stats().intercepted_requests, 1);
         proxy.stop();
     }
@@ -129,7 +133,10 @@ mod tests {
         assert_eq!(leaf.host, "api.openai.com");
         assert!(leaf.cert_pem.contains("BEGIN CERTIFICATE"));
         assert!(leaf.key_pem.contains("BEGIN PRIVATE KEY"));
-        assert!(leaf.cert_der.windows(b"api.openai.com".len()).any(|w| w == b"api.openai.com"));
+        assert!(leaf
+            .cert_der
+            .windows(b"api.openai.com".len())
+            .any(|w| w == b"api.openai.com"));
         assert!(Ed25519KeyPair::from_pkcs8(&leaf.key_der).is_ok());
     }
 
@@ -151,8 +158,12 @@ mod tests {
 
     #[test]
     fn test_hosts_redirect_block_apply_and_remove() {
-        let hosts = vec!["api.openai.com".to_string(), "api.anthropic.com".to_string()];
-        let applied = proxy::apply_hosts_redirect_block("127.0.0.1 localhost\n", &hosts, "127.0.0.1");
+        let hosts = vec![
+            "api.openai.com".to_string(),
+            "api.anthropic.com".to_string(),
+        ];
+        let applied =
+            proxy::apply_hosts_redirect_block("127.0.0.1 localhost\n", &hosts, "127.0.0.1");
         assert!(applied.contains("127.0.0.1 localhost"));
         assert!(applied.contains("127.0.0.1 api.openai.com"));
         assert!(applied.contains("127.0.0.1 api.anthropic.com"));
@@ -205,10 +216,16 @@ mod tests {
         let mut connect_buf = [0u8; 512];
         let n = tcp.read(&mut connect_buf).await.unwrap();
         let connect_resp = String::from_utf8_lossy(&connect_buf[..n]);
-        assert!(connect_resp.contains("200 Connection Established"), "got: {}", connect_resp);
+        assert!(
+            connect_resp.contains("200 Connection Established"),
+            "got: {}",
+            connect_resp
+        );
 
         let mut root_store = rustls::RootCertStore::empty();
-        root_store.add(rustls_pki_types::CertificateDer::from(ca_der)).unwrap();
+        root_store
+            .add(rustls_pki_types::CertificateDer::from(ca_der))
+            .unwrap();
         let client_cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
@@ -217,11 +234,14 @@ mod tests {
         .with_root_certificates(root_store)
         .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client_cfg));
-        let server_name = rustls_pki_types::ServerName::try_from("api.openai.com".to_string()).unwrap();
+        let server_name =
+            rustls_pki_types::ServerName::try_from("api.openai.com".to_string()).unwrap();
         let mut tls_stream = connector.connect(server_name, tcp).await.unwrap();
 
         tls_stream
-            .write_all(b"GET /v1/models HTTP/1.1\r\nHost: api.openai.com\r\nConnection: close\r\n\r\n")
+            .write_all(
+                b"GET /v1/models HTTP/1.1\r\nHost: api.openai.com\r\nConnection: close\r\n\r\n",
+            )
             .await
             .unwrap();
         let mut resp = Vec::new();

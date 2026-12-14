@@ -3,7 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -53,7 +55,10 @@ impl PerplexityWebClient {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(PPLX_USER_AGENT));
         headers.insert(ORIGIN, HeaderValue::from_static(PERPLEXITY_WEB_BASE));
-        headers.insert(REFERER, HeaderValue::from_static("https://www.perplexity.ai/"));
+        headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://www.perplexity.ai/"),
+        );
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         if !session_cookie.is_empty() {
@@ -64,7 +69,12 @@ impl PerplexityWebClient {
         headers
     }
 
-    pub fn build_payload(model: &str, prompt: &str, backend_uuid: Option<&str>, thinking: bool) -> Value {
+    pub fn build_payload(
+        model: &str,
+        prompt: &str,
+        backend_uuid: Option<&str>,
+        thinking: bool,
+    ) -> Value {
         let cfg = Self::resolve_model(model, thinking);
         let mut params = json!({
             "attachments": [],
@@ -79,7 +89,10 @@ impl PerplexityWebClient {
         });
         if let Some(uuid) = backend_uuid.filter(|s| !s.is_empty()) {
             if let Some(obj) = params.as_object_mut() {
-                obj.insert("last_backend_uuid".to_string(), Value::String(uuid.to_string()));
+                obj.insert(
+                    "last_backend_uuid".to_string(),
+                    Value::String(uuid.to_string()),
+                );
             }
         }
         json!({
@@ -130,13 +143,15 @@ mod tests {
             Some(PERPLEXITY_WEB_BASE)
         );
 
-        let payload = PerplexityWebClient::build_payload("pplx-auto", "What is Rust?", Some("uuid-1"), false);
+        let payload =
+            PerplexityWebClient::build_payload("pplx-auto", "What is Rust?", Some("uuid-1"), false);
         assert_eq!(payload["query_str"], "What is Rust?");
         assert_eq!(payload["params"]["mode"], "concise");
         assert_eq!(payload["params"]["model_preference"], "pplx_pro");
         assert_eq!(payload["params"]["last_backend_uuid"], "uuid-1");
 
-        let parsed = PerplexityWebClient::parse_sse_line("data: {\"answer\":\"Rust is fast\"}").unwrap();
+        let parsed =
+            PerplexityWebClient::parse_sse_line("data: {\"answer\":\"Rust is fast\"}").unwrap();
         assert_eq!(parsed, "Rust is fast");
     }
 }

@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -38,19 +38,112 @@ fn parse_port(args: &[String]) -> u16 {
         .unwrap_or(25128)
 }
 
-async fn bind_router_listener(preferred_port: u16) -> std::io::Result<(tokio::net::TcpListener, u16)> {
+async fn bind_router_listener(
+    preferred_port: u16,
+) -> std::io::Result<(tokio::net::TcpListener, u16)> {
     let preferred = SocketAddr::from(([127, 0, 0, 1], preferred_port));
     match tokio::net::TcpListener::bind(preferred).await {
         Ok(listener) => {
-            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(preferred_port);
+            let actual = listener
+                .local_addr()
+                .map(|a| a.port())
+                .unwrap_or(preferred_port);
             Ok((listener, actual))
         }
         Err(_) => {
             let fallback = SocketAddr::from(([127, 0, 0, 1], 0));
             let listener = tokio::net::TcpListener::bind(fallback).await?;
-            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(preferred_port);
+            let actual = listener
+                .local_addr()
+                .map(|a| a.port())
+                .unwrap_or(preferred_port);
             Ok((listener, actual))
         }
+    }
+}
+
+fn default_extensions_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("DARDCOR_EXTENSIONS_DIR") {
+        return PathBuf::from(dir);
+    }
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".dardcor-code")
+        .join("extensions")
+}
+
+fn run_extensions_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut dir_override: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--dir" {
+            dir_override = args.get(index + 1).cloned();
+            index += 2;
+        } else {
+            positional.push(args[index].clone());
+            index += 1;
+        }
+    }
+    let root = dir_override
+        .map(PathBuf::from)
+        .unwrap_or_else(default_extensions_dir);
+    let fail =
+        |message: String| -> Box<dyn std::error::Error> { std::io::Error::other(message).into() };
+
+    match positional.first().map(String::as_str).unwrap_or("list") {
+        "list" => {
+            let installed = dardcor_extensions::scan_extensions(&root);
+            if installed.is_empty() {
+                println!(
+                    "[Dardcor Code] No extensions installed in {}",
+                    root.display()
+                );
+            }
+            for extension in installed {
+                let runtime = if extension.manifest.runs_code() {
+                    "runtime"
+                } else {
+                    "declarative"
+                };
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    extension.id,
+                    extension.version,
+                    runtime,
+                    extension.path.display()
+                );
+            }
+            Ok(())
+        }
+        "install" => {
+            let vsix = positional.get(1).ok_or_else(|| {
+                fail("Usage: dardcor-code extensions install <file.vsix> [--dir DIR]".into())
+            })?;
+            let installed =
+                dardcor_extensions::install_from_vsix(std::path::Path::new(vsix), &root)
+                    .map_err(fail)?;
+            println!(
+                "[Dardcor Code] Installed {} {} into {}",
+                installed.id,
+                installed.version,
+                installed.path.display()
+            );
+            Ok(())
+        }
+        "uninstall" | "remove" => {
+            let id = positional.get(1).ok_or_else(|| {
+                fail("Usage: dardcor-code extensions uninstall <publisher.name> [--dir DIR]".into())
+            })?;
+            let removed = dardcor_extensions::uninstall_extension(&root, id).map_err(fail)?;
+            println!("[Dardcor Code] Removed {removed} director(ies) for {id}");
+            Ok(())
+        }
+        other => Err(fail(format!(
+            "Unknown extensions subcommand '{other}'. Use list, install or uninstall."
+        ))),
     }
 }
 
@@ -70,16 +163,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Usage: dardcor-code [FILE|DIRECTORY] or dardcor-code [OPTIONS] [COMMAND]");
         println!();
         println!("Commands:");
-        println!("  router                    Run the native 143-provider AI router on port 25128");
+        println!("  router                    Run the native 148-provider AI router on port 25128");
         println!("  mitm                      Run the transparent AI MITM proxy + X.509 CA");
         println!("  smart-edit <f> <s> <r>    Perform 9-layer fuzzy replacement on a file");
         println!("  grep <dir> <pattern>      Search text recursively across files");
         println!("  checkpoint create <msg>   Create a git plumbing workspace snapshot");
         println!("  checkpoint restore <id>   Restore workspace to a saved checkpoint");
         println!("  swarm <p> [a] [b]         Arbitrate multi-model swarm consensus");
-        println!("  review [diff_file]        Perform automated AI code review on git diff or patch");
-        println!("  diagnose <error_file>     Parse compiler diagnostics and generate repair prompt");
-        println!("  commit                    Generate Conventional Commit message from staged git diff");
+        println!(
+            "  review [diff_file]        Perform automated AI code review on git diff or patch"
+        );
+        println!(
+            "  diagnose <error_file>     Parse compiler diagnostics and generate repair prompt"
+        );
+        println!(
+            "  commit                    Generate Conventional Commit message from staged git diff"
+        );
         println!("  tunnel <cloudflare|tail>  Start native background secure tunnel");
         println!("  rules [dir]               Discover and format workspace rules");
         println!("  search <query> [limit]    Run BM25 search across workspace files");
@@ -89,8 +188,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  patch <file>              Parse and apply unified diff patch to target file");
         println!("  guard <command>           Analyze shell command for destructive security risk");
         println!("  blocks <file>             Extract fenced markdown code blocks from a file");
-        println!("  chunks <file>             Extract sliding-window code chunks with line offsets");
-        println!("  prompt-parse <file>       Parse YAML front matter in prompt/agent/instruction file");
+        println!(
+            "  chunks <file>             Extract sliding-window code chunks with line offsets"
+        );
+        println!(
+            "  prompt-parse <file>       Parse YAML front matter in prompt/agent/instruction file"
+        );
+        println!("  extensions list           List installed VSIX extensions");
+        println!("  extensions install <vsix> Install an extension package into the local extensions directory");
+        println!("  extensions uninstall <id> Remove an installed extension by publisher.name");
         println!();
         println!("Options:");
         println!("  --router, --server        Start embedded AI router only");
@@ -116,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rt.block_on(async {
             let listener = tokio::net::TcpListener::bind(addr).await?;
             println!(
-                "[Dardcor Code] Native Rust AI Router (143 providers) listening on http://{}",
+                "[Dardcor Code] Native Rust AI Router (148 providers) listening on http://{}",
                 addr
             );
             axum::serve(listener, app).await?;
@@ -136,7 +242,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let proxy = Arc::new(MitmProxy::new(cfg));
         rt.block_on(async {
             let bound = proxy.serve_background().await?;
-            println!("[Dardcor Code] MITM Proxy listening on http://{} -> 127.0.0.1:{}", bound, port);
+            println!(
+                "[Dardcor Code] MITM Proxy listening on http://{} -> 127.0.0.1:{}",
+                bound, port
+            );
             println!("[Dardcor Code] Local CA written to {}", ca_dir.display());
             tokio::signal::ctrl_c().await?;
             proxy.stop();
@@ -152,7 +261,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let read_res = FsTools::read_file(std::path::Path::new(file_path), None, None, None)?;
         let opts = SmartEditOptions::default();
         let edit_res = SmartEditor::replace(&read_res.content, target, replacement, &opts)?;
-        FsTools::write_file(std::path::Path::new(file_path), &edit_res.new_content, true, false)?;
+        FsTools::write_file(
+            std::path::Path::new(file_path),
+            &edit_res.new_content,
+            true,
+            false,
+        )?;
         println!(
             "[Dardcor Code] Smart edit succeeded: layer {} ({} replacements)",
             edit_res.layer_matched, edit_res.replacements_count
@@ -266,7 +380,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut index = WorkspaceIndex::new();
         let entries = FsTools::list_directory(".", true, 3).unwrap_or_default();
         for entry in entries {
-            if !entry.is_dir && (entry.path.ends_with(".rs") || entry.path.ends_with(".ts") || entry.path.ends_with(".json") || entry.path.ends_with(".md")) {
+            if !entry.is_dir
+                && (entry.path.ends_with(".rs")
+                    || entry.path.ends_with(".ts")
+                    || entry.path.ends_with(".json")
+                    || entry.path.ends_with(".md"))
+            {
                 if let Ok(content) = std::fs::read_to_string(&entry.path) {
                     index.index_file(&entry.path, &content);
                 }
@@ -292,7 +411,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if args.len() >= 2 && args[1] == "git-inspect" {
         let cwd = env::current_dir()?;
-        let branch = GitInspector::get_current_branch(&cwd).unwrap_or_else(|_| "unknown".to_string());
+        let branch =
+            GitInspector::get_current_branch(&cwd).unwrap_or_else(|_| "unknown".to_string());
         let status = GitInspector::get_status(&cwd).unwrap_or_default();
         let diff = GitInspector::get_diff(&cwd, false).unwrap_or_default();
         let conflicts = GitInspector::scan_merge_conflicts(&diff);
@@ -351,9 +471,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() >= 3 && args[1] == "chunks" {
         let file_path = &args[2];
         let content = std::fs::read_to_string(file_path)?;
-        let chunks = WorkspaceChunkIndexer::chunk_source(file_path, &content, &ChunkingConfig::default());
+        let chunks =
+            WorkspaceChunkIndexer::chunk_source(file_path, &content, &ChunkingConfig::default());
         println!("{}", serde_json::to_string_pretty(&chunks)?);
         return Ok(());
+    }
+
+    if args.len() >= 2 && args[1] == "extensions" {
+        return run_extensions_command(&args[2..]);
     }
 
     if args.len() >= 3 && args[1] == "prompt-parse" {
@@ -371,8 +496,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     if args.get(1).is_some_and(|arg| arg == "--web") {
-        let root = args.get(2).filter(|arg| !arg.starts_with('-')).map(PathBuf::from).unwrap_or(env::current_dir()?);
-        return rt.block_on(DardcorApp::new(WindowConfig::default(), port).with_workspace(root).run_blocking());
+        let root = args
+            .get(2)
+            .filter(|arg| !arg.starts_with('-'))
+            .map(PathBuf::from)
+            .unwrap_or(env::current_dir()?);
+        return rt.block_on(
+            DardcorApp::new(WindowConfig::default(), port)
+                .with_workspace(root)
+                .run_blocking(),
+        );
     }
 
     let router_state = AppState::open_default();

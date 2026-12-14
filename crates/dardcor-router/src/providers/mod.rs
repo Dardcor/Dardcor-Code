@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -116,7 +116,10 @@ impl ProviderRegistry {
         alias_to_id.insert("google".to_string(), "gemini".to_string());
         alias_to_id.insert("azure-openai".to_string(), "azure".to_string());
         alias_to_id.insert("github-models".to_string(), "github".to_string());
-        alias_to_id.insert("cloudflare-workers-ai".to_string(), "cloudflare-ai".to_string());
+        alias_to_id.insert(
+            "cloudflare-workers-ai".to_string(),
+            "cloudflare-ai".to_string(),
+        );
 
         for (idx, p) in providers.iter().enumerate() {
             let id_lower = p.id.to_lowercase();
@@ -227,7 +230,11 @@ mod tests {
         assert!(reg.get("synthetic").is_some());
         assert!(reg.get("trae").is_some());
         assert!(reg.get("windsurf").is_some());
-        assert!(reg.total_model_count() >= 1000, "expected >= 1000 models, got {}", reg.total_model_count());
+        assert!(
+            reg.total_model_count() >= 1000,
+            "expected >= 1000 models, got {}",
+            reg.total_model_count()
+        );
     }
 
     #[test]
@@ -253,7 +260,10 @@ mod tests {
         );
         assert_eq!(
             parse_model_ref("openrouter/anthropic/claude-3.5-sonnet"),
-            (Some("openrouter".to_string()), "anthropic/claude-3.5-sonnet".to_string())
+            (
+                Some("openrouter".to_string()),
+                "anthropic/claude-3.5-sonnet".to_string()
+            )
         );
         assert_eq!(parse_model_ref("gpt-4o"), (None, "gpt-4o".to_string()));
     }

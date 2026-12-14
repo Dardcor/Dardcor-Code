@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -36,7 +36,11 @@ impl PieceTree {
         Self {
             original_buffer: initial_text.to_string(),
             add_buffer: String::new(),
-            pieces: if initial_text.is_empty() { vec![] } else { vec![piece] },
+            pieces: if initial_text.is_empty() {
+                vec![]
+            } else {
+                vec![piece]
+            },
         }
     }
 

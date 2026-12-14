@@ -22,6 +22,8 @@ dardcor-tools = { path = "../dardcor-tools" }
 dardcor-pty = { path = "../dardcor-pty" }
 dardcor-storage = { path = "../dardcor-storage" }
 dardcor-mitm = { path = "../dardcor-mitm" }
+dardcor-extensions = { path = "../dardcor-extensions" }
 
 [dev-dependencies]
 tempfile = "3"
+crc32fast = "1"

@@ -2,6 +2,7 @@
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+use dardcor_buffer::encoding::{self, Encoding, LineEnding};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -34,7 +35,8 @@ pub struct Document {
     #[allow(dead_code)]
     pub inline_diff_hunks: Vec<InlineDiffHunk>,
     fingerprint: Option<[u8; 32]>,
-    bom: bool,
+    encoding: Encoding,
+    saved_encoding: Encoding,
     line_ending: &'static str,
     saved_snapshot: String,
     saved_line_ending: &'static str,
@@ -52,9 +54,9 @@ fn comment_syntax_for(lang_id: &str) -> CommentSyntax {
     let norm = lang_id.trim().trim_start_matches('.').to_ascii_lowercase();
     match norm.as_str() {
         "python" | "py" | "toml" | "yaml" | "yml" | "shellscript" | "shell script" | "sh"
-        | "bash" | "zsh" | "fish" | "powershell" | "ps1" | "ruby" | "rb" | "perl" | "pl"
-        | "r" | "dockerfile" | "docker" | "makefile" | "dotenv" | "ignore" | "properties"
-        | "ini" | "coffeescript" | "julia" | "jl" => CommentSyntax::Line("#"),
+        | "bash" | "zsh" | "fish" | "powershell" | "ps1" | "ruby" | "rb" | "perl" | "pl" | "r"
+        | "dockerfile" | "docker" | "makefile" | "dotenv" | "ignore" | "properties" | "ini"
+        | "coffeescript" | "julia" | "jl" => CommentSyntax::Line("#"),
         "sql" | "ms sql" | "dsql" | "lua" | "haskell" | "hs" => CommentSyntax::Line("--"),
         "css" => CommentSyntax::Wrap(concat!("/", "*"), concat!("*", "/")),
         "html" | "htm" | "xml" | "svg" | "markdown" | "md" => CommentSyntax::Wrap("<!--", "-->"),
@@ -243,7 +245,8 @@ impl Document {
             ghost_text: None,
             inline_diff_hunks: Vec::new(),
             fingerprint: None,
-            bom: false,
+            encoding: Encoding::Utf8,
+            saved_encoding: Encoding::Utf8,
             line_ending,
             saved_snapshot: String::new(),
             saved_line_ending: line_ending,
@@ -257,21 +260,16 @@ impl Document {
         let path = crate::explorer::canonical_clean(path)?;
         let bytes = Self::read(&path)?;
         let fingerprint = Some(Sha256::digest(&bytes).into());
-        let mut text = String::from_utf8(bytes)
-            .map_err(|_| io::Error::other("This file is not UTF-8 text"))?;
-        if text.contains('\0') {
+        let decoded = encoding::decode(&bytes).map_err(io::Error::other)?;
+        if decoded.text.contains('\0') {
             return Err(io::Error::other("Cannot edit a binary file"));
         }
-        let bom = text.starts_with('\u{feff}');
-        if bom {
-            text.drain(..'\u{feff}'.len_utf8());
-        }
-        let crlf_count = text.matches("\r\n").count();
-        let lf_count = text.matches('\n').count() - crlf_count;
-        let line_ending = if crlf_count > lf_count { "\r\n" } else { "\n" };
-        if text.contains("\r\n") {
-            text = text.replace("\r\n", "\n");
-        }
+        let line_ending = decoded.line_ending.sequence();
+        let text = if decoded.text.contains('\r') {
+            encoding::convert_line_endings(&decoded.text, LineEnding::Lf)
+        } else {
+            decoded.text
+        };
         let saved_snapshot = text.clone();
         Ok(Self {
             path,
@@ -283,7 +281,8 @@ impl Document {
             ghost_text: None,
             inline_diff_hunks: Vec::new(),
             fingerprint,
-            bom,
+            encoding: decoded.encoding,
+            saved_encoding: decoded.encoding,
             line_ending,
             saved_snapshot,
             saved_line_ending: line_ending,
@@ -296,6 +295,7 @@ impl Document {
     fn refresh_dirty(&mut self) {
         self.dirty = !self.has_saved_on_disk
             || self.text != self.saved_snapshot
+            || self.encoding != self.saved_encoding
             || self.line_ending != self.saved_line_ending;
     }
 
@@ -364,11 +364,23 @@ impl Document {
         !self.redo_stack.is_empty()
     }
 
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        if self.encoding != encoding {
+            self.encoding = encoding;
+            self.version = self.version.wrapping_add(1);
+            self.refresh_dirty();
+        }
+    }
+
     pub fn line_ending_label(&self) -> &'static str {
-        if self.line_ending == "\r\n" {
-            "CRLF"
-        } else {
-            "LF"
+        match self.line_ending {
+            "\r\n" => "CRLF",
+            "\r" => "CR",
+            _ => "LF",
         }
     }
 
@@ -554,10 +566,8 @@ impl Document {
                         continue;
                     }
                     if all_commented {
-                        let indent_chars = line
-                            .chars()
-                            .take_while(|&c| c == ' ' || c == '\t')
-                            .count();
+                        let indent_chars =
+                            line.chars().take_while(|&c| c == ' ' || c == '\t').count();
                         let indent_byte = char_to_byte(line, indent_chars);
                         let after = &line[indent_byte..];
                         let stripped = after.strip_prefix(prefix).unwrap_or(after);
@@ -612,10 +622,7 @@ impl Document {
                         out_lines.push((*line).to_string());
                         continue;
                     }
-                    let indent_chars = line
-                        .chars()
-                        .take_while(|&c| c == ' ' || c == '\t')
-                        .count();
+                    let indent_chars = line.chars().take_while(|&c| c == ' ' || c == '\t').count();
                     let indent_byte = char_to_byte(line, indent_chars);
                     let body = line[indent_byte..].trim_end();
                     let trail = &line[indent_byte + body.len()..];
@@ -631,14 +638,22 @@ impl Document {
                             .strip_suffix(' ')
                             .unwrap_or(inner);
                         let rebuilt = format!("{}{}{}", &line[..indent_byte], inner, trail);
-                        let delta = (line.chars().count() as isize) - (rebuilt.chars().count() as isize);
+                        let delta =
+                            (line.chars().count() as isize) - (rebuilt.chars().count() as isize);
                         out_lines.push(rebuilt);
                         if idx == first {
                             new_start -= (open_chars + 1).min(delta.max(0) as usize) as isize;
                         }
                         new_end -= delta;
                     } else {
-                        let rebuilt = format!("{}{} {} {}{}", &line[..indent_byte], open, body, close, trail);
+                        let rebuilt = format!(
+                            "{}{} {} {}{}",
+                            &line[..indent_byte],
+                            open,
+                            body,
+                            close,
+                            trail
+                        );
                         let added_front = (open_chars + 1) as isize;
                         let added_total = (open_chars + close_chars + 2) as isize;
                         out_lines.push(rebuilt);
@@ -691,7 +706,10 @@ impl Document {
                 next.push('\n');
             }
             self.set_text_with_undo(next);
-            (sel_start.saturating_sub(shift), sel_end.saturating_sub(shift))
+            (
+                sel_start.saturating_sub(shift),
+                sel_end.saturating_sub(shift),
+            )
         } else {
             if last + 1 >= lines.len() {
                 return (sel_start, sel_end);
@@ -843,11 +861,7 @@ impl Document {
             .iter()
             .copied()
             .find(|&(os, oe)| os >= last_end && !is_taken(os, oe))
-            .or_else(|| {
-                occs.iter()
-                    .copied()
-                    .find(|&(os, oe)| !is_taken(os, oe))
-            })?;
+            .or_else(|| occs.iter().copied().find(|&(os, oe)| !is_taken(os, oe)))?;
         self.multi_cursors.push(next_occ);
         self.multi_cursors.sort_unstable();
         self.multi_cursors.dedup();
@@ -962,7 +976,7 @@ impl Document {
         let mut merged: Vec<(usize, usize, bool)> = Vec::with_capacity(ranges.len());
         for (s, e, is_prim) in ranges {
             if let Some(last) = merged.last_mut() {
-                if s <= last.1 {
+                if s < last.1 || (s == last.0 && e == last.1) {
                     last.1 = last.1.max(e);
                     last.2 |= is_prim;
                     continue;
@@ -1239,7 +1253,8 @@ impl Document {
         let fresh = Self::open(&self.path)?;
         self.text = fresh.text;
         self.fingerprint = fresh.fingerprint;
-        self.bom = fresh.bom;
+        self.encoding = fresh.encoding;
+        self.saved_encoding = fresh.saved_encoding;
         self.line_ending = fresh.line_ending;
         self.saved_snapshot = fresh.saved_snapshot;
         self.saved_line_ending = fresh.saved_line_ending;
@@ -1285,20 +1300,16 @@ impl Document {
                 hash.update(bytes);
                 Ok(())
             };
-            if self.bom {
-                write("\u{feff}".as_bytes())?;
-            }
-            if self.line_ending == "\r\n" {
-                for line in self.text.split_inclusive('\n') {
-                    if let Some(content) = line.strip_suffix('\n') {
-                        write(content.as_bytes())?;
-                        write(b"\r\n")?;
-                    } else {
-                        write(line.as_bytes())?;
-                    }
-                }
-            } else {
+            let eol = match self.line_ending {
+                "\r\n" => LineEnding::Crlf,
+                "\r" => LineEnding::Cr,
+                _ => LineEnding::Lf,
+            };
+            if self.encoding == Encoding::Utf8 && eol == LineEnding::Lf {
                 write(self.text.as_bytes())?;
+            } else {
+                let text = encoding::convert_line_endings(&self.text, eol);
+                write(&encoding::encode(&text, self.encoding))?;
             }
             writer.flush()?;
         }
@@ -1321,6 +1332,7 @@ impl Document {
         }
         self.fingerprint = Some(hash.finalize().into());
         self.saved_snapshot = self.text.clone();
+        self.saved_encoding = self.encoding;
         self.saved_line_ending = self.line_ending;
         self.has_saved_on_disk = true;
         self.dirty = false;
@@ -1330,7 +1342,7 @@ impl Document {
     pub fn save_copy(&self, path: &Path) -> io::Result<()> {
         let mut copy = Self::new(path)?;
         copy.text.clone_from(&self.text);
-        copy.bom = self.bom;
+        copy.encoding = self.encoding;
         copy.line_ending = self.line_ending;
         copy.save()
     }
@@ -1490,10 +1502,7 @@ mod tests {
         assert_eq!((s2, e2), (0, 10));
 
         let (cs, ce) = doc.toggle_line_comment(0, 10, "rust");
-        assert_eq!(
-            doc.text,
-            concat!("/", "/ alpha\n", "/", "/ beta\ngamma")
-        );
+        assert_eq!(doc.text, concat!("/", "/ alpha\n", "/", "/ beta\ngamma"));
         let _ = doc.toggle_line_comment(cs, ce, "rust");
         assert_eq!(doc.text, "alpha\nbeta\ngamma");
 
@@ -1508,10 +1517,7 @@ mod tests {
         assert_eq!(doc.text, "alpha\nbeta\ngamma");
 
         let (ws, we) = doc.toggle_line_comment(0, 4, "css");
-        assert_eq!(
-            doc.text,
-            concat!("/", "* alpha *", "/\nbeta\ngamma")
-        );
+        assert_eq!(doc.text, concat!("/", "* alpha *", "/\nbeta\ngamma"));
         let _ = doc.toggle_line_comment(ws, we, "css");
         assert_eq!(doc.text, "alpha\nbeta\ngamma");
 
@@ -1611,7 +1617,11 @@ mod tests {
     fn test_code_folding_braces_and_indentation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fold.rs");
-        fs::write(&path, "fn main() {\n    if true {\n        let x = 1;\n    }\n}").unwrap();
+        fs::write(
+            &path,
+            "fn main() {\n    if true {\n        let x = 1;\n    }\n}",
+        )
+        .unwrap();
         let mut doc = Document::open(&path).unwrap();
 
         let regions = doc.compute_fold_regions();

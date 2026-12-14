@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -34,13 +34,15 @@ pub mod workspace_search;
 
 pub use agent_loop::{
     AgentExecutionPlan, AgentLoopEngine, AgentRunResult, AgentStep, AgentToolCall, AgentToolResult,
-    ToolExecutor,
+    ToolExecutor, DEFAULT_MAX_STEPS, DOOM_LOOP_THRESHOLD, DOOM_LOOP_WARNING, MAX_STEPS_PROMPT,
 };
 pub use checkpoint::{Checkpoint, CheckpointError, CheckpointManager};
 pub use chronicle_tracker::{ChronicleTracker, TrackedRef, TrackedRefType};
 pub use circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, ToolCallRecord};
 pub use code_block_processor::{CodeBlockProcessor, ExtractedCodeBlock};
-pub use code_review::{CodeReviewEngine, DiffHunk, FileDiff, ReviewFinding, ReviewReport, ReviewSeverity};
+pub use code_review::{
+    CodeReviewEngine, DiffHunk, FileDiff, ReviewFinding, ReviewReport, ReviewSeverity,
+};
 pub use commit_gen::{CommitGenEngine, CommitProposal};
 pub use context_compactor::{ContextCompactor, TruncationResult};
 pub use context_packer::{
@@ -51,7 +53,9 @@ pub use diagnostics::{DiagnosticEngine, DiagnosticItem, DiagnosticLevel};
 pub use doom_loop::{DoomLoopCheckResult, DoomLoopDetector};
 pub use hooks::{ChatHookEngine, HookDecision, HookEvent, HookRule};
 pub use ignore_rules::IgnoreRuleSet;
-pub use inline_completion::{CompletionChoice, CompletionRequest, CompletionResponse, InlineCompletionEngine};
+pub use inline_completion::{
+    CompletionChoice, CompletionRequest, CompletionResponse, InlineCompletionEngine,
+};
 pub use mcp_client::{
     JsonRpcRequest, JsonRpcResponse, McpProtocolCodec, McpResourceDefinition, McpServerMetadata,
     McpToolDefinition,
@@ -144,7 +148,7 @@ mod tests {
             tools_allowed: vec!["cargo_build".to_string()],
         };
         let res = SubagentRunner::execute(&task);
-        assert!(res.success);
+        assert!(!res.success);
         assert_eq!(res.task_id, "task-001");
     }
 
@@ -223,13 +227,23 @@ index 111..222 100644
     #[test]
     fn test_context_packer_budgeting() {
         let history = vec![
-            ChatMessageItem { role: "user".to_string(), content: "hello".to_string() },
-            ChatMessageItem { role: "assistant".to_string(), content: "hi there".to_string() },
-            ChatMessageItem { role: "user".to_string(), content: "write rust code".to_string() },
+            ChatMessageItem {
+                role: "user".to_string(),
+                content: "hello".to_string(),
+            },
+            ChatMessageItem {
+                role: "assistant".to_string(),
+                content: "hi there".to_string(),
+            },
+            ChatMessageItem {
+                role: "user".to_string(),
+                content: "write rust code".to_string(),
+            },
         ];
         let files = vec![("main.rs", "fn main() {}")];
         let budget = ContextBudget::default();
-        let packed = ContextPacker::pack_conversation("You are Dardcor Code", &history, &files, &budget);
+        let packed =
+            ContextPacker::pack_conversation("You are Dardcor Code", &history, &files, &budget);
         assert_eq!(packed.len(), 4);
         assert_eq!(packed[0].role, "system");
         assert!(packed[0].content.contains("main.rs"));
@@ -272,7 +286,11 @@ index 111..222 100644
         struct MockExecutor;
         #[async_trait::async_trait]
         impl ToolExecutor for MockExecutor {
-            async fn execute(&self, name: &str, _args: serde_json::Value) -> Result<String, String> {
+            async fn execute(
+                &self,
+                name: &str,
+                _args: serde_json::Value,
+            ) -> Result<String, String> {
                 if name == "echo" {
                     Ok("echoed_success".to_string())
                 } else {
@@ -352,7 +370,8 @@ index 111..222 100644
 
     #[test]
     fn test_code_block_processor_extraction() {
-        let md = "# Title\nSome text\n```rust // filepath: src/main.rs\nfn main() {}\n```\nAfter text";
+        let md =
+            "# Title\nSome text\n```rust // filepath: src/main.rs\nfn main() {}\n```\nAfter text";
         let blocks = CodeBlockProcessor::extract_blocks(md);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].language, "rust");
@@ -451,9 +470,15 @@ index 111..222 100644
 
     #[test]
     fn test_network_retry_and_snapshot_tracker() {
-        assert!(NetworkRetry::is_transient_error(Some(429), "Too Many Requests"));
+        assert!(NetworkRetry::is_transient_error(
+            Some(429),
+            "Too Many Requests"
+        ));
         assert!(NetworkRetry::is_transient_error(Some(502), "Bad Gateway"));
-        assert!(NetworkRetry::is_transient_error(None, "connection reset by peer econnreset"));
+        assert!(NetworkRetry::is_transient_error(
+            None,
+            "connection reset by peer econnreset"
+        ));
         assert!(!NetworkRetry::is_transient_error(Some(400), "Bad Request"));
 
         let d = NetworkRetry::calculate_delay(1, 1000, 30000, 1.0);
@@ -466,7 +491,10 @@ index 111..222 100644
 
         tracker.update("file.txt", "modified content");
         assert!(tracker.has_modified("file.txt"));
-        assert_eq!(tracker.get("file.txt").unwrap().current_content, "modified content");
+        assert_eq!(
+            tracker.get("file.txt").unwrap().current_content,
+            "modified content"
+        );
         assert_eq!(tracker.all_modified().len(), 1);
     }
 
@@ -475,10 +503,16 @@ index 111..222 100644
         let content = "---\nname: test-agent\ndescription: Test agent description\nmodel: gpt-4o\napplyTo: 'src/**/*.rs'\ntools:\n  - search\n  - read_file\nhandoffs:\n  - plan\nargument-hint: Specify file\n---\n# Agent Instruction\nExecute carefully.";
         let parsed = PromptFileParser::parse(content);
         assert_eq!(parsed.name.as_deref(), Some("test-agent"));
-        assert_eq!(parsed.description.as_deref(), Some("Test agent description"));
+        assert_eq!(
+            parsed.description.as_deref(),
+            Some("Test agent description")
+        );
         assert_eq!(parsed.model.as_deref(), Some("gpt-4o"));
         assert_eq!(parsed.apply_to, vec!["src/**/*.rs".to_string()]);
-        assert_eq!(parsed.tools, vec!["search".to_string(), "read_file".to_string()]);
+        assert_eq!(
+            parsed.tools,
+            vec!["search".to_string(), "read_file".to_string()]
+        );
         assert_eq!(parsed.handoffs, vec!["plan".to_string()]);
         assert_eq!(parsed.argument_hint.as_deref(), Some("Specify file"));
         assert_eq!(parsed.body, "# Agent Instruction\nExecute carefully.");

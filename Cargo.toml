@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/dardcor-debug",
     "crates/dardcor-editor",
     "crates/dardcor-extensions",
     "crates/dardcor-code",

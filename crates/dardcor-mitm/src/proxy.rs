@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -122,9 +122,7 @@ impl MitmProxy {
             return Ok(Arc::clone(existing));
         }
         let cfg = CaManager::build_server_config(&self.ca, &clean_host)?;
-        self.tls_configs
-            .lock()
-            .insert(clean_host, Arc::clone(&cfg));
+        self.tls_configs.lock().insert(clean_host, Arc::clone(&cfg));
         Ok(cfg)
     }
 
@@ -162,7 +160,13 @@ impl MitmProxy {
     }
 
     pub fn list_intercepted_hosts(&self) -> Vec<String> {
-        let mut list: Vec<String> = self.config.lock().intercepted_hosts.iter().cloned().collect();
+        let mut list: Vec<String> = self
+            .config
+            .lock()
+            .intercepted_hosts
+            .iter()
+            .cloned()
+            .collect();
         list.sort();
         list
     }

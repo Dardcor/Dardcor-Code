@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -34,7 +34,7 @@ impl WorkspaceIndex {
     }
 
     pub fn index_file(&mut self, file_path: &str, content: &str) {
-        let lines: Vec<&str> = content.lines().collect();
+        let lines: Vec<&str> = content.split('\n').collect();
         if lines.is_empty() {
             return;
         }
@@ -46,7 +46,10 @@ impl WorkspaceIndex {
         while i < lines.len() {
             let end = (i + chunk_size).min(lines.len());
             let chunk_lines = &lines[i..end];
-            let chunk_text = chunk_lines.join("\n");
+            let mut chunk_text = chunk_lines.join("\n");
+            if end == lines.len() && content.ends_with('\n') && !chunk_text.ends_with('\n') {
+                chunk_text.push('\n');
+            }
             let chunk = SearchChunk {
                 file_path: file_path.to_string(),
                 start_line: i + 1,
@@ -76,7 +79,10 @@ impl WorkspaceIndex {
         self.doc_lengths.push(len);
         self.chunks.push(chunk);
 
-        let total_len: usize = self.doc_lengths.iter().sum();
+        let total_len: usize = self
+            .doc_lengths
+            .iter()
+            .fold(0usize, |total, length| total.saturating_add(*length));
         self.avg_doc_length = if !self.doc_lengths.is_empty() {
             total_len as f64 / self.doc_lengths.len() as f64
         } else {
@@ -106,8 +112,8 @@ impl WorkspaceIndex {
                     let tf = doc_tokens.iter().filter(|&t| t == q_tok).count() as f64;
                     let doc_len = self.doc_lengths[doc_idx] as f64;
 
-                    let tf_norm =
-                        tf * (k1 + 1.0) / (tf + k1 * (1.0 - b + b * (doc_len / self.avg_doc_length.max(1.0))));
+                    let tf_norm = tf * (k1 + 1.0)
+                        / (tf + k1 * (1.0 - b + b * (doc_len / self.avg_doc_length.max(1.0))));
                     let term_score = idf * tf_norm;
 
                     *scores.entry(doc_idx).or_insert(0.0) += term_score;
@@ -123,7 +129,11 @@ impl WorkspaceIndex {
             })
             .collect();
 
-        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         results.truncate(top_k);
         results
     }
@@ -140,5 +150,19 @@ impl WorkspaceIndex {
             }
         }
         tokens
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn indexing_preserves_final_empty_line_as_reference_lines_split() {
+        let mut index = WorkspaceIndex::new();
+        index.index_file("trailing.rs", "fn main() {}\n");
+
+        assert_eq!(index.chunk_count(), 1);
+        assert_eq!(index.search("main", 1)[0].chunk.text, "fn main() {}\n");
     }
 }

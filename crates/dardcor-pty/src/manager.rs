@@ -1,13 +1,13 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use crate::session::{PtySize, SpawnConfig, TerminalSession};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
-use crate::session::{PtySize, SpawnConfig, TerminalSession};
 
 pub struct PtyManager {
     sessions: Mutex<HashMap<String, Arc<TerminalSession>>>,
@@ -35,7 +35,10 @@ impl PtyManager {
         session
     }
 
-    pub async fn spawn_process(&self, config: SpawnConfig) -> std::io::Result<Arc<TerminalSession>> {
+    pub async fn spawn_process(
+        &self,
+        config: SpawnConfig,
+    ) -> std::io::Result<Arc<TerminalSession>> {
         let id = format!("term_{}", Uuid::new_v4().simple());
         let session = TerminalSession::spawn(&id, config, self.default_buffer_capacity).await?;
         let mut lock = self.sessions.lock();

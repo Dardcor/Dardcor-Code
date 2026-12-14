@@ -1,4 +1,4 @@
-﻿/*---------------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
@@ -17,7 +17,7 @@ use dardcor_buffer::FastDiff;
 use dardcor_pty::{PtyManager, SpawnConfig};
 use dardcor_router::{create_router_with_state, AppState};
 use dardcor_storage::StorageDatabase;
-use dardcor_tools::FsTools;
+use dardcor_tools::{FsTools, GitInspector};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
@@ -63,7 +63,7 @@ button:hover{opacity:0.9}
 <body>
 <header>
   <div><strong>Dardcor Code</strong> · Native Rust IDE v1.0.1 <span id="ws-path" style="color:#8896b3;margin-left:10px"></span></div>
-  <div><a href="/" target="_blank">Router Dashboard (143 Providers)</a></div>
+  <div><a href="/" target="_blank">Router Dashboard (148 Providers)</a></div>
 </header>
 <div class="main">
   <div class="sidebar">
@@ -179,12 +179,23 @@ pub struct WorkbenchState {
     pub pty_manager: Arc<PtyManager>,
     pub storage: StorageDatabase,
     pub router_state: Arc<AppState>,
+    pub extensions_root: PathBuf,
+}
+
+fn default_extensions_root() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".dardcor-code")
+        .join("extensions")
 }
 
 impl WorkbenchState {
     pub fn open(workspace_root: PathBuf) -> Self {
         let storage = StorageDatabase::open_in_memory().expect("Failed to open storage DB");
         Self {
+            extensions_root: default_extensions_root(),
             workspace_root,
             pty_manager: Arc::new(PtyManager::new(131072)),
             storage,
@@ -194,11 +205,13 @@ impl WorkbenchState {
 
     pub fn in_memory(workspace_root: PathBuf) -> Self {
         let storage = StorageDatabase::open_in_memory().expect("Failed to open storage DB");
+        let extensions_root = workspace_root.join(".dardcor-code").join("extensions");
         Self {
             workspace_root,
             pty_manager: Arc::new(PtyManager::new(131072)),
             storage,
             router_state: AppState::in_memory(),
+            extensions_root,
         }
     }
 }
@@ -214,7 +227,10 @@ fn safe_resolve_path(root: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
     }
 
     for comp in candidate.components() {
-        if matches!(comp, Component::ParentDir | Component::Prefix(_) | Component::RootDir) {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir
+        ) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -319,6 +335,43 @@ struct ReviewDiffReq {
     diff: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct BranchCreateReq {
+    name: String,
+    #[serde(default)]
+    checkout: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct BranchCheckoutReq {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BranchDeleteReq {
+    name: String,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct HunkApplyReq {
+    path: String,
+    indices: Vec<usize>,
+    #[serde(default)]
+    unstage: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallExtensionReq {
+    vsix: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UninstallExtensionReq {
+    id: String,
+}
+
 async fn serve_ide() -> Html<&'static str> {
     Html(IDE_HTML)
 }
@@ -361,7 +414,10 @@ async fn handle_list_files(
                 .collect();
             (StatusCode::OK, Json(json!({ "entries": normalized })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -374,8 +430,14 @@ async fn handle_read_file(
         Err(code) => return (code, Json(json!({ "error": "Path outside workspace" }))),
     };
     match FsTools::read_file(&target, req.start_line, req.end_line, Some(512_000)) {
-        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap_or_else(|_| json!({})))),
-        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))),
+        Ok(res) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))),
+        ),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -388,8 +450,14 @@ async fn handle_write_file(
         Err(code) => return (code, Json(json!({ "error": "Path outside workspace" }))),
     };
     match FsTools::write_file(&target, &req.content, true, false) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "saved": true, "path": req.path }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "saved": true, "path": req.path })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -403,7 +471,12 @@ async fn handle_file_smart_edit(
     };
     let read = match FsTools::read_file(&target, None, None, None) {
         Ok(r) => r,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))),
+        Err(e) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
     };
     let opts = SmartEditOptions {
         allow_multiple: req.replace_all,
@@ -412,7 +485,10 @@ async fn handle_file_smart_edit(
     match SmartEditor::replace(&read.content, &req.target, &req.replacement, &opts) {
         Ok(edited) => {
             if let Err(e) = FsTools::write_file(&target, &edited.new_content, true, false) {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                );
             }
             (
                 StatusCode::OK,
@@ -423,7 +499,10 @@ async fn handle_file_smart_edit(
                 })),
             )
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "success": false, "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "success": false, "error": e.to_string() })),
+        ),
     }
 }
 
@@ -454,7 +533,10 @@ async fn handle_grep(
                 .collect();
             (StatusCode::OK, Json(json!({ "matches": normalized })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -483,11 +565,17 @@ async fn handle_terminal_input(
     Json(req): Json<TermInputReq>,
 ) -> impl IntoResponse {
     let Some(sess) = state.pty_manager.get_session(&id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Terminal session not found" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Terminal session not found" })),
+        );
     };
     match sess.write_input(req.data.as_bytes()).await {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -496,7 +584,10 @@ async fn handle_terminal_output(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     let Some(sess) = state.pty_manager.get_session(&id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Terminal session not found" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Terminal session not found" })),
+        );
     };
     let output = String::from_utf8_lossy(&sess.read_output()).to_string();
     (
@@ -541,7 +632,10 @@ async fn handle_diagnostics_run(
         Err(e) => format!("Execution failed: {}", e),
     };
     let diags = dardcor_agent_engine::DiagnosticEngine::parse_compiler_output(&out);
-    (StatusCode::OK, Json(json!({ "command": cmd, "raw_output": out, "diagnostics": diags })))
+    (
+        StatusCode::OK,
+        Json(json!({ "command": cmd, "raw_output": out, "diagnostics": diags })),
+    )
 }
 
 async fn handle_git_commit_proposal(
@@ -551,17 +645,26 @@ async fn handle_git_commit_proposal(
     let diff = if let Some(d) = req.diff {
         d
     } else {
-        let run_res = dardcor_tools::CommandRunner::execute("git diff --cached", &state.workspace_root, 5000).await;
+        let run_res =
+            dardcor_tools::CommandRunner::execute("git diff --cached", &state.workspace_root, 5000)
+                .await;
         run_res.map(|r| r.stdout).unwrap_or_default()
     };
     let files = if req.files.is_empty() {
-        let status_res = dardcor_tools::CommandRunner::execute("git status --porcelain", &state.workspace_root, 5000).await;
-        status_res.map(|r| {
-            r.stdout
-                .lines()
-                .filter_map(|l| l.get(3..).map(|s| s.trim().to_string()))
-                .collect()
-        }).unwrap_or_default()
+        let status_res = dardcor_tools::CommandRunner::execute(
+            "git status --porcelain",
+            &state.workspace_root,
+            5000,
+        )
+        .await;
+        status_res
+            .map(|r| {
+                r.stdout
+                    .lines()
+                    .filter_map(|l| l.get(3..).map(|s| s.trim().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
         req.files
     };
@@ -572,6 +675,138 @@ async fn handle_git_commit_proposal(
 async fn handle_review_diff(Json(req): Json<ReviewDiffReq>) -> impl IntoResponse {
     let report = dardcor_agent_engine::CodeReviewEngine::analyze_diff(&req.diff);
     (StatusCode::OK, Json(json!(report)))
+}
+
+async fn handle_git_status(State(state): State<Arc<WorkbenchState>>) -> impl IntoResponse {
+    let root = &state.workspace_root;
+    let branch = GitInspector::get_current_branch(root).unwrap_or_else(|_| "unknown".into());
+    let files = GitInspector::get_status(root);
+    match files {
+        Ok(files) => (
+            StatusCode::OK,
+            Json(json!({ "branch": branch, "files": files })),
+        ),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_git_branches(State(state): State<Arc<WorkbenchState>>) -> impl IntoResponse {
+    match GitInspector::list_branches(&state.workspace_root) {
+        Ok(branches) => (StatusCode::OK, Json(json!({ "branches": branches }))),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_git_branch_create(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<BranchCreateReq>,
+) -> impl IntoResponse {
+    match GitInspector::create_branch(&state.workspace_root, &req.name, req.checkout) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "branch": req.name, "checked_out": req.checkout })),
+        ),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_git_checkout(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<BranchCheckoutReq>,
+) -> impl IntoResponse {
+    match GitInspector::checkout_branch(&state.workspace_root, &req.name) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "branch": req.name }))),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_git_branch_delete(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<BranchDeleteReq>,
+) -> impl IntoResponse {
+    match GitInspector::delete_branch(&state.workspace_root, &req.name, req.force) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": req.name }))),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_git_apply_hunks(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<HunkApplyReq>,
+) -> impl IntoResponse {
+    match GitInspector::apply_file_hunks(
+        &state.workspace_root,
+        &req.path,
+        &req.indices,
+        req.unstage,
+    ) {
+        Ok(count) => (
+            StatusCode::OK,
+            Json(json!({ "applied": count, "unstage": req.unstage })),
+        ),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+fn extension_summary(extension: &dardcor_extensions::InstalledExtension) -> Value {
+    json!({
+        "id": extension.id,
+        "version": extension.version,
+        "display_name": extension.display_name,
+        "description": extension.manifest.description,
+        "publisher": extension.manifest.publisher,
+        "name": extension.manifest.name,
+        "path": extension.path.to_string_lossy(),
+        "has_runtime": extension.manifest.runs_code(),
+        "activation_events": extension.manifest.activation_events,
+        "commands": extension.manifest.commands(),
+        "languages": extension.manifest.languages(),
+        "themes": extension.manifest.themes(),
+    })
+}
+
+async fn handle_list_extensions(State(state): State<Arc<WorkbenchState>>) -> Json<Value> {
+    let extensions: Vec<Value> = dardcor_extensions::scan_extensions(&state.extensions_root)
+        .iter()
+        .map(extension_summary)
+        .collect();
+    Json(json!({
+        "extensions_root": state.extensions_root.to_string_lossy(),
+        "extensions": extensions,
+    }))
+}
+
+async fn handle_install_extension(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<InstallExtensionReq>,
+) -> impl IntoResponse {
+    let vsix = PathBuf::from(req.vsix.trim());
+    if !vsix.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "VSIX file does not exist" })),
+        );
+    }
+    match dardcor_extensions::install_from_vsix(&vsix, &state.extensions_root) {
+        Ok(installed) => (
+            StatusCode::OK,
+            Json(json!({ "installed": extension_summary(&installed) })),
+        ),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
+    }
+}
+
+async fn handle_uninstall_extension(
+    State(state): State<Arc<WorkbenchState>>,
+    Json(req): Json<UninstallExtensionReq>,
+) -> impl IntoResponse {
+    match dardcor_extensions::uninstall_extension(&state.extensions_root, req.id.trim()) {
+        Ok(removed) => (
+            StatusCode::OK,
+            Json(json!({ "uninstalled": removed, "id": req.id })),
+        ),
+        Err(error) => (StatusCode::NOT_FOUND, Json(json!({ "error": error }))),
+    }
 }
 
 pub fn create_unified_app(state: WorkbenchState) -> Router {
@@ -597,8 +832,32 @@ pub fn create_unified_app(state: WorkbenchState) -> Router {
         .route("/ide/api/terminal/{id}/close", post(handle_terminal_close))
         .route("/ide/api/swarm/arbitrate", post(handle_swarm))
         .route("/ide/api/diagnostics/run", post(handle_diagnostics_run))
-        .route("/ide/api/git/commit-proposal", post(handle_git_commit_proposal))
+        .route(
+            "/ide/api/git/commit-proposal",
+            post(handle_git_commit_proposal),
+        )
         .route("/ide/api/review/diff", post(handle_review_diff))
+        .route("/ide/api/git/status", get(handle_git_status))
+        .route("/ide/api/git/branches", get(handle_git_branches))
+        .route(
+            "/ide/api/git/branches/create",
+            post(handle_git_branch_create),
+        )
+        .route(
+            "/ide/api/git/branches/delete",
+            post(handle_git_branch_delete),
+        )
+        .route("/ide/api/git/checkout", post(handle_git_checkout))
+        .route("/ide/api/git/hunks", post(handle_git_apply_hunks))
+        .route("/ide/api/extensions", get(handle_list_extensions))
+        .route(
+            "/ide/api/extensions/install",
+            post(handle_install_extension),
+        )
+        .route(
+            "/ide/api/extensions/uninstall",
+            post(handle_uninstall_extension),
+        )
         .layer(cors)
         .with_state(wb_state);
 

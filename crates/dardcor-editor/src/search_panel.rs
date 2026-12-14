@@ -29,6 +29,11 @@ pub enum SearchExtraAction {
         replace: String,
     },
     DismissFile(PathBuf),
+    CopyResults(String),
+    OpenSearchEditor {
+        title: String,
+        body: String,
+    },
 }
 
 pub struct SearchPanelState {
@@ -42,6 +47,9 @@ pub struct SearchPanelState {
     pub use_ignore_files: bool,
     pub search_open_editors_only: bool,
     pub show_all_results: bool,
+    pub limit: usize,
+    pub focus_requested: bool,
+    pending_query: Option<(String, f64)>,
     pub dismissed_hits: HashSet<(PathBuf, u64)>,
     pub query_history: Vec<String>,
     pub history_index: Option<usize>,
@@ -61,6 +69,9 @@ impl SearchPanelState {
             use_ignore_files: true,
             search_open_editors_only: false,
             show_all_results: false,
+            limit: 20_000,
+            focus_requested: false,
+            pending_query: None,
             dismissed_hits: HashSet::new(),
             query_history: Vec::new(),
             history_index: None,
@@ -148,7 +159,11 @@ impl SearchPanelState {
                 ui.label(
                     RichText::new("SEARCH")
                         .size(11.0)
-                        .color(if palette.dark { Color32::WHITE } else { palette.text })
+                        .color(if palette.dark {
+                            Color32::WHITE
+                        } else {
+                            palette.text
+                        })
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -192,6 +207,36 @@ impl SearchPanelState {
                         self.show_all_results = false;
                         self.reset_dismissed();
                         actions.push(SearchPanelAction::ClearResults);
+                    }
+                    if !hits.is_empty()
+                        && icon_button(
+                            ui,
+                            UiIcon::GoToFile,
+                            palette.muted,
+                            palette.list_hover,
+                            "Open Results in Editor",
+                        )
+                        .clicked()
+                    {
+                        self.extra_actions
+                            .push(SearchExtraAction::OpenSearchEditor {
+                                title: format!("Search: {}", self.query),
+                                body: format_search_editor_document(root, &self.query, hits),
+                            });
+                    }
+                    if !hits.is_empty()
+                        && icon_button(
+                            ui,
+                            UiIcon::Copy,
+                            palette.muted,
+                            palette.list_hover,
+                            "Copy All Search Results",
+                        )
+                        .clicked()
+                    {
+                        self.extra_actions.push(SearchExtraAction::CopyResults(
+                            format_copy_all_hits(root, hits),
+                        ));
                     }
                     if icon_button(
                         ui,
@@ -273,7 +318,11 @@ impl SearchPanelState {
                                             .frame(false)
                                             .desired_width(edit_w),
                                     );
-                                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                                    if std::mem::take(&mut self.focus_requested) {
+                                        resp.request_focus();
+                                    }
+                                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowUp))
+                                    {
                                         self.recall_history_up();
                                     }
                                     if resp.has_focus()
@@ -385,18 +434,8 @@ impl SearchPanelState {
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let find_btn = egui::Button::new(
-                        RichText::new(if searching { "Searching..." } else { "Search" })
-                            .size(11.5)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(palette.button)
-                    .min_size(Vec2::new(72.0, 22.0));
-                    if ui.add(find_btn).clicked() && !self.query.is_empty() {
-                        let q_copy = self.query.clone();
-                        self.record_query_history(&q_copy);
-                        self.reset_dismissed();
-                        actions.push(SearchPanelAction::RunSearch);
+                    if searching {
+                        ui.spinner();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(
@@ -419,7 +458,11 @@ impl SearchPanelState {
 
                 if self.details_open {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("files to include").size(10.5).color(palette.muted));
+                    ui.label(
+                        RichText::new("files to include")
+                            .size(10.5)
+                            .color(palette.muted),
+                    );
                     egui::Frame::none()
                         .fill(input_bg)
                         .stroke(Stroke::new(1.0_f32, palette.border))
@@ -434,7 +477,11 @@ impl SearchPanelState {
                             );
                         });
                     ui.add_space(3.0);
-                    ui.label(RichText::new("files to exclude").size(10.5).color(palette.muted));
+                    ui.label(
+                        RichText::new("files to exclude")
+                            .size(10.5)
+                            .color(palette.muted),
+                    );
                     egui::Frame::none()
                         .fill(input_bg)
                         .stroke(Stroke::new(1.0_f32, palette.border))
@@ -516,7 +563,7 @@ impl SearchPanelState {
             if self.is_hit_dismissed(&h.path, h.line) {
                 continue;
             }
-            if !self.show_all_results && visible_count >= 500 {
+            if !self.show_all_results && visible_count >= self.limit {
                 break;
             }
             grouped.entry(h.path.clone()).or_default().push(h);
@@ -533,11 +580,11 @@ impl SearchPanelState {
                 };
                 ui.label(RichText::new(summary).size(11.0).color(palette.muted));
             });
-            if !searching && hits.len() >= 500 && !self.show_all_results {
+            if !searching && hits.len() > self.limit && !self.show_all_results {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Result limit (500) reached.")
+                        RichText::new(format!("Result limit ({}) reached.", self.limit))
                             .size(10.2)
                             .color(Color32::from_rgb(245, 158, 11)),
                     );
@@ -562,22 +609,16 @@ impl SearchPanelState {
         let add_bg = Color32::from_rgba_unmultiplied(46, 160, 67, 82);
 
         ScrollArea::vertical()
-            .id_salt("search_grouped_scroll")
+            .id_salt((
+                "search_grouped_scroll",
+                &self.query,
+                &self.options.include_filter,
+                &self.options.exclude_filter,
+            ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if !searched && !searching {
-                    egui::Frame::none()
-                        .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Type a search term above and press Enter. Toggle Case, Whole Word, or Regex options inline.",
-                                )
-                                .size(11.5)
-                                .color(palette.muted),
-                            );
-                        });
                     return;
                 }
                 if grouped.is_empty() && !searching {
@@ -624,7 +665,11 @@ impl SearchPanelState {
                         palette.muted,
                         0.76,
                     );
-                    paint_file_icon(&painter, Pos2::new(rect.left() + 26.0, rect.center().y), fname);
+                    paint_file_icon(
+                        &painter,
+                        Pos2::new(rect.left() + 26.0, rect.center().y),
+                        fname,
+                    );
 
                     let mut file_action_hit = false;
                     let cnt_str = file_hits.len().to_string();
@@ -649,11 +694,16 @@ impl SearchPanelState {
                             Vec2::splat(16.0),
                         );
                         let dr = ui
-                            .interact(dis_r, ui.make_persistent_id(("srch_dis", &path)), Sense::click())
+                            .interact(
+                                dis_r,
+                                ui.make_persistent_id(("srch_dis", &path)),
+                                Sense::click(),
+                            )
                             .on_hover_text("Dismiss file results");
                         paint_ui_icon(&painter, dis_r.center(), UiIcon::Close, palette.text, 0.72);
                         if dr.clicked() {
-                            self.extra_actions.push(SearchExtraAction::DismissFile(path.clone()));
+                            self.extra_actions
+                                .push(SearchExtraAction::DismissFile(path.clone()));
                             file_action_hit = true;
                         }
                         max_text_x -= 20.0;
@@ -664,7 +714,11 @@ impl SearchPanelState {
                                 Vec2::splat(16.0),
                             );
                             let rr = ui
-                                .interact(rep_r, ui.make_persistent_id(("srch_rep", &path)), Sense::click())
+                                .interact(
+                                    rep_r,
+                                    ui.make_persistent_id(("srch_rep", &path)),
+                                    Sense::click(),
+                                )
                                 .on_hover_text("Replace all matches in this file");
                             paint_ui_icon(
                                 &painter,
@@ -688,7 +742,11 @@ impl SearchPanelState {
                     let name_galley = painter.layout_no_wrap(
                         fname.to_string(),
                         egui::FontId::proportional(11.8),
-                        if palette.dark { Color32::WHITE } else { palette.text },
+                        if palette.dark {
+                            Color32::WHITE
+                        } else {
+                            palette.text
+                        },
                     );
                     let name_x = rect.left() + 36.0;
                     let name_w = name_galley.size().x;
@@ -822,7 +880,11 @@ impl SearchPanelState {
                                 let dr = ui
                                     .interact(
                                         dis_r,
-                                        ui.make_persistent_id(("srch_hit_dis", &hit.path, hit.line)),
+                                        ui.make_persistent_id((
+                                            "srch_hit_dis",
+                                            &hit.path,
+                                            hit.line,
+                                        )),
                                         Sense::click(),
                                     )
                                     .on_hover_text("Dismiss");
@@ -849,8 +911,83 @@ impl SearchPanelState {
                 }
             });
 
+        let requested = actions.iter().any(|a| {
+            matches!(
+                a,
+                SearchPanelAction::RunSearch | SearchPanelAction::ClearResults
+            )
+        });
+        let query_id = ui.make_persistent_id("search_last_query");
+        let changed = ui.data_mut(|data| {
+            let old = data.get_temp::<String>(query_id).unwrap_or_default();
+            let signature = format!(
+                "{:?}",
+                (
+                    &self.query,
+                    &self.options.include_filter,
+                    &self.options.exclude_filter
+                )
+            );
+            data.insert_temp(query_id, signature.clone());
+            old != signature && !(old.is_empty() && self.query.is_empty())
+        });
+        if changed {
+            self.show_all_results = false;
+            self.reset_dismissed();
+            self.pending_query = Some((self.query.clone(), time + 0.25));
+        }
+        if requested {
+            self.pending_query = None;
+        } else if let Some((query, deadline)) = &self.pending_query {
+            if query.is_empty() || time >= *deadline {
+                actions.push(if query.is_empty() {
+                    SearchPanelAction::ClearResults
+                } else {
+                    SearchPanelAction::RunSearch
+                });
+                self.pending_query = None;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(*deadline - time));
+            }
+        }
         actions
     }
+}
+
+pub fn format_search_editor_document(root: &Path, query: &str, hits: &[Hit]) -> String {
+    let header = crate::workbench::format_search_editor_header(query, hits.len());
+    let body = format_copy_all_hits(root, hits);
+    if body.is_empty() {
+        header
+    } else {
+        format!("{header}\n\n{body}")
+    }
+}
+
+pub fn format_copy_all_hits(workspace_root: &Path, hits: &[Hit]) -> String {
+    let mut grouped: BTreeMap<String, Vec<&Hit>> = BTreeMap::new();
+    for hit in hits {
+        let rel = hit
+            .path
+            .strip_prefix(workspace_root)
+            .unwrap_or(&hit.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        grouped.entry(rel).or_default().push(hit);
+    }
+    let mut out = String::new();
+    for (file, file_hits) in grouped {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&file);
+        out.push('\n');
+        for h in file_hits {
+            out.push_str(&format!("  {}: {}\n", h.line, h.preview.trim()));
+        }
+    }
+    out
 }
 
 fn toggle_option_btn(
@@ -871,9 +1008,13 @@ fn toggle_option_btn(
         96,
     );
     if active {
-        ui.painter().rect_filled(rect, Rounding::same(3.0), active_bg);
         ui.painter()
-            .rect_stroke(rect, Rounding::same(3.0), Stroke::new(1.0_f32, palette.accent));
+            .rect_filled(rect, Rounding::same(3.0), active_bg);
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(3.0),
+            Stroke::new(1.0_f32, palette.accent),
+        );
     } else if resp.hovered() {
         ui.painter()
             .rect_filled(rect, Rounding::same(3.0), palette.list_hover);
@@ -914,9 +1055,13 @@ fn toggle_text_btn(
         96,
     );
     if active {
-        ui.painter().rect_filled(rect, Rounding::same(3.0), active_bg);
         ui.painter()
-            .rect_stroke(rect, Rounding::same(3.0), Stroke::new(1.0_f32, palette.accent));
+            .rect_filled(rect, Rounding::same(3.0), active_bg);
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(3.0),
+            Stroke::new(1.0_f32, palette.accent),
+        );
     } else if resp.hovered() {
         ui.painter()
             .rect_filled(rect, Rounding::same(3.0), palette.list_hover);
@@ -979,5 +1124,50 @@ mod tests {
         assert!(!state.is_hit_dismissed(&p, 13));
         state.reset_dismissed();
         assert!(!state.is_hit_dismissed(&p, 12));
+    }
+
+    #[test]
+    fn test_format_copy_all_hits_output() {
+        let root = Path::new("/ws");
+        let hits = vec![
+            Hit {
+                path: PathBuf::from("/ws/src/main.rs"),
+                line: 10,
+                preview: "fn main() {}".to_string(),
+            },
+            Hit {
+                path: PathBuf::from("/ws/src/lib.rs"),
+                line: 4,
+                preview: "  pub mod api;".to_string(),
+            },
+        ];
+        let out = format_copy_all_hits(root, &hits);
+        assert!(out.contains("src/main.rs"));
+        assert!(out.contains("10: fn main() {}"));
+        assert!(out.contains("src/lib.rs"));
+        assert!(out.contains("4: pub mod api;"));
+    }
+
+    #[test]
+    fn test_format_search_editor_document() {
+        let root = Path::new("/ws");
+        let hits = vec![
+            Hit {
+                path: PathBuf::from("/ws/src/main.rs"),
+                line: 10,
+                preview: "fn main() {}".to_string(),
+            },
+            Hit {
+                path: PathBuf::from("/ws/src/lib.rs"),
+                line: 4,
+                preview: "pub mod api;".to_string(),
+            },
+        ];
+        let doc = format_search_editor_document(root, "Workbench", &hits);
+        assert!(doc.starts_with("# Search: Workbench (2 results)"));
+        assert!(doc.contains("src/main.rs"));
+        assert!(doc.contains("10: fn main() {}"));
+        assert!(doc.contains("src/lib.rs"));
+        assert!(doc.contains("4: pub mod api;"));
     }
 }

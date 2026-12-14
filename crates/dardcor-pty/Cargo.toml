@@ -17,3 +17,4 @@ anyhow = "1.0"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v4", "serde"] }
 bytes = "1"
+portable-pty = "0.9"
