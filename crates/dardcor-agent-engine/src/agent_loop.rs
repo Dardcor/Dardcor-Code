@@ -67,6 +67,190 @@ pub const DOOM_LOOP_THRESHOLD: usize = 3;
 pub const MAX_STEPS_PROMPT: &str = "You have reached the maximum step limit for this interaction. Do not invoke further tools. Summarize your progress, what was completed, and what remains to be done.";
 pub const DOOM_LOOP_WARNING: &str = "Repetitive tool invocation detected. You have called this tool with identical arguments multiple times without progressing. Please inspect previous outputs, alter your approach, or summarize your findings.";
 
+impl Default for AgentLoopEngine {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_STEPS)
+    }
+}
+
+impl AgentLoopEngine {
+    pub fn new(max_steps: usize) -> Self {
+        Self::with_doom_loop_threshold(max_steps, DOOM_LOOP_THRESHOLD)
+    }
+
+    pub fn with_doom_loop_threshold(max_steps: usize, doom_loop_threshold: usize) -> Self {
+        Self {
+            max_steps,
+            current_step: 0,
+            snapshot_tracker: SnapshotTracker::new(),
+            doom_loop_threshold,
+            recent_tool_calls: Vec::new(),
+        }
+    }
+
+    pub fn current_step(&self) -> usize {
+        self.current_step
+    }
+
+    pub fn increment_step(&mut self) -> usize {
+        self.current_step = self.current_step.saturating_add(1);
+        self.current_step
+    }
+
+    pub fn is_max_steps_reached(&self) -> bool {
+        self.current_step >= self.max_steps
+    }
+
+    pub fn reset(&mut self) {
+        self.current_step = 0;
+        self.recent_tool_calls.clear();
+        self.snapshot_tracker.clear();
+    }
+
+    pub fn record_tool_call(&mut self, tool_name: &str, arguments: &Value) -> bool {
+        let arguments_json = match arguments {
+            Value::String(value) => value.clone(),
+            Value::Null | Value::Bool(false) | Value::Number(_) => "{}".to_owned(),
+            _ => serde_json::to_string(arguments).unwrap_or_else(|_| arguments.to_string()),
+        };
+        self.recent_tool_calls
+            .push((tool_name.to_owned(), arguments_json.clone()));
+        if self.recent_tool_calls.len() > 20 {
+            self.recent_tool_calls.remove(0);
+        }
+        self.check_doom_loop(tool_name, &arguments_json)
+    }
+
+    pub fn check_doom_loop(&self, tool_name: &str, arguments_json: &str) -> bool {
+        if self.recent_tool_calls.len() > 20 {
+            return false;
+        }
+        if self.recent_tool_calls.len() < self.doom_loop_threshold {
+            return false;
+        }
+        self.recent_tool_calls
+            .iter()
+            .rev()
+            .take(self.doom_loop_threshold)
+            .all(|(name, args)| name == tool_name && args == arguments_json)
+    }
+
+    pub fn truncate_output(
+        content: &str,
+        max_chars: Option<usize>,
+        max_lines: Option<usize>,
+    ) -> String {
+        ContextCompactor::truncate_tool_output(content, max_chars, max_lines).text
+    }
+
+    pub fn snapshot_tracker(&self) -> &SnapshotTracker {
+        &self.snapshot_tracker
+    }
+
+    pub fn snapshot_tracker_mut(&mut self) -> &mut SnapshotTracker {
+        &mut self.snapshot_tracker
+    }
+
+    pub fn doom_loop_threshold(&self) -> usize {
+        self.doom_loop_threshold
+    }
+
+    pub async fn run_turn<E: ToolExecutor>(
+        &mut self,
+        _user_prompt: &str,
+        executor: Arc<E>,
+        step_generator: impl Fn(
+            usize,
+            &[AgentStep],
+        ) -> Option<(Option<String>, Vec<AgentToolCall>, Option<String>)>,
+    ) -> AgentRunResult {
+        self.reset();
+        if self.max_steps == 0 {
+            return AgentRunResult {
+                completed: false,
+                iterations: 0,
+                steps: Vec::new(),
+                final_text: String::new(),
+                error: Some("Agent loop is configured with zero maximum steps".into()),
+            };
+        }
+        let mut steps = Vec::new();
+        let mut final_text = String::new();
+        let mut completed = false;
+        let mut error = None;
+
+        for step_idx in 0..self.max_steps {
+            self.current_step = step_idx.saturating_add(1);
+            let Some((thought, tool_calls, resp_text)) = step_generator(step_idx, &steps) else {
+                completed = true;
+                break;
+            };
+
+            let mut step = AgentStep {
+                step_index: step_idx,
+                thought,
+                tool_calls: tool_calls.clone(),
+                tool_results: Vec::new(),
+                response: resp_text.clone(),
+            };
+
+            if let Some(txt) = resp_text {
+                final_text = txt;
+            }
+
+            if tool_calls.is_empty() {
+                completed = true;
+                steps.push(step);
+                break;
+            }
+
+            for call in &tool_calls {
+                if self.record_tool_call(&call.name, &call.arguments) {
+                    error = Some(format!(
+                        "{} Doom loop detected: The tool '{}' was invoked with identical arguments {} times consecutively without making progress. Execution halted to protect workspace and conserve token budget.",
+                        DOOM_LOOP_WARNING, call.name, self.doom_loop_threshold
+                    ));
+                    completed = false;
+                    steps.push(step);
+                    return AgentRunResult {
+                        completed,
+                        iterations: step_idx.saturating_add(1),
+                        steps,
+                        final_text,
+                        error,
+                    };
+                }
+
+                let (output, is_error) =
+                    match executor.execute(&call.name, call.arguments.clone()).await {
+                        Ok(out) => (out, false),
+                        Err(err) => (err, true),
+                    };
+
+                step.tool_results.push(AgentToolResult {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    output,
+                    is_error,
+                });
+            }
+
+            steps.push(step);
+        }
+
+        if !completed && error.is_none() && self.is_max_steps_reached() {
+            error = Some(MAX_STEPS_PROMPT.to_owned());
+        }
+        AgentRunResult {
+            completed,
+            iterations: steps.len(),
+            steps,
+            final_text,
+            error,
+        }
+    }
+}
+
 #[cfg(test)]
 mod validation_tests {
     use super::*;
@@ -314,189 +498,5 @@ mod validation_tests {
         assert_eq!(result.iterations, 1);
         assert!(!result.completed);
         assert_eq!(result.error.as_deref(), Some(MAX_STEPS_PROMPT));
-    }
-}
-
-impl Default for AgentLoopEngine {
-    fn default() -> Self {
-        Self::new(DEFAULT_MAX_STEPS)
-    }
-}
-
-impl AgentLoopEngine {
-    pub fn new(max_steps: usize) -> Self {
-        Self::with_doom_loop_threshold(max_steps, DOOM_LOOP_THRESHOLD)
-    }
-
-    pub fn with_doom_loop_threshold(max_steps: usize, doom_loop_threshold: usize) -> Self {
-        Self {
-            max_steps,
-            current_step: 0,
-            snapshot_tracker: SnapshotTracker::new(),
-            doom_loop_threshold,
-            recent_tool_calls: Vec::new(),
-        }
-    }
-
-    pub fn current_step(&self) -> usize {
-        self.current_step
-    }
-
-    pub fn increment_step(&mut self) -> usize {
-        self.current_step = self.current_step.saturating_add(1);
-        self.current_step
-    }
-
-    pub fn is_max_steps_reached(&self) -> bool {
-        self.current_step >= self.max_steps
-    }
-
-    pub fn reset(&mut self) {
-        self.current_step = 0;
-        self.recent_tool_calls.clear();
-        self.snapshot_tracker.clear();
-    }
-
-    pub fn record_tool_call(&mut self, tool_name: &str, arguments: &Value) -> bool {
-        let arguments_json = match arguments {
-            Value::String(value) => value.clone(),
-            Value::Null | Value::Bool(false) | Value::Number(_) => "{}".to_owned(),
-            _ => serde_json::to_string(arguments).unwrap_or_else(|_| arguments.to_string()),
-        };
-        self.recent_tool_calls
-            .push((tool_name.to_owned(), arguments_json.clone()));
-        if self.recent_tool_calls.len() > 20 {
-            self.recent_tool_calls.remove(0);
-        }
-        self.check_doom_loop(tool_name, &arguments_json)
-    }
-
-    pub fn check_doom_loop(&self, tool_name: &str, arguments_json: &str) -> bool {
-        if self.recent_tool_calls.len() > 20 {
-            return false;
-        }
-        if self.recent_tool_calls.len() < self.doom_loop_threshold {
-            return false;
-        }
-        self.recent_tool_calls
-            .iter()
-            .rev()
-            .take(self.doom_loop_threshold)
-            .all(|(name, args)| name == tool_name && args == arguments_json)
-    }
-
-    pub fn truncate_output(
-        content: &str,
-        max_chars: Option<usize>,
-        max_lines: Option<usize>,
-    ) -> String {
-        ContextCompactor::truncate_tool_output(content, max_chars, max_lines).text
-    }
-
-    pub fn snapshot_tracker(&self) -> &SnapshotTracker {
-        &self.snapshot_tracker
-    }
-
-    pub fn snapshot_tracker_mut(&mut self) -> &mut SnapshotTracker {
-        &mut self.snapshot_tracker
-    }
-
-    pub fn doom_loop_threshold(&self) -> usize {
-        self.doom_loop_threshold
-    }
-
-    pub async fn run_turn<E: ToolExecutor>(
-        &mut self,
-        _user_prompt: &str,
-        executor: Arc<E>,
-        step_generator: impl Fn(
-            usize,
-            &[AgentStep],
-        ) -> Option<(Option<String>, Vec<AgentToolCall>, Option<String>)>,
-    ) -> AgentRunResult {
-        self.reset();
-        if self.max_steps == 0 {
-            return AgentRunResult {
-                completed: false,
-                iterations: 0,
-                steps: Vec::new(),
-                final_text: String::new(),
-                error: Some("Agent loop is configured with zero maximum steps".into()),
-            };
-        }
-        let mut steps = Vec::new();
-        let mut final_text = String::new();
-        let mut completed = false;
-        let mut error = None;
-
-        for step_idx in 0..self.max_steps {
-            self.current_step = step_idx.saturating_add(1);
-            let Some((thought, tool_calls, resp_text)) = step_generator(step_idx, &steps) else {
-                completed = true;
-                break;
-            };
-
-            let mut step = AgentStep {
-                step_index: step_idx,
-                thought,
-                tool_calls: tool_calls.clone(),
-                tool_results: Vec::new(),
-                response: resp_text.clone(),
-            };
-
-            if let Some(txt) = resp_text {
-                final_text = txt;
-            }
-
-            if tool_calls.is_empty() {
-                completed = true;
-                steps.push(step);
-                break;
-            }
-
-            for call in &tool_calls {
-                if self.record_tool_call(&call.name, &call.arguments) {
-                    error = Some(format!(
-                        "{} Doom loop detected: The tool '{}' was invoked with identical arguments {} times consecutively without making progress. Execution halted to protect workspace and conserve token budget.",
-                        DOOM_LOOP_WARNING, call.name, self.doom_loop_threshold
-                    ));
-                    completed = false;
-                    steps.push(step);
-                    return AgentRunResult {
-                        completed,
-                        iterations: step_idx.saturating_add(1),
-                        steps,
-                        final_text,
-                        error,
-                    };
-                }
-
-                let (output, is_error) =
-                    match executor.execute(&call.name, call.arguments.clone()).await {
-                        Ok(out) => (out, false),
-                        Err(err) => (err, true),
-                    };
-
-                step.tool_results.push(AgentToolResult {
-                    call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    output,
-                    is_error,
-                });
-            }
-
-            steps.push(step);
-        }
-
-        if !completed && error.is_none() && self.is_max_steps_reached() {
-            error = Some(MAX_STEPS_PROMPT.to_owned());
-        }
-        AgentRunResult {
-            completed,
-            iterations: steps.len(),
-            steps,
-            final_text,
-            error,
-        }
     }
 }

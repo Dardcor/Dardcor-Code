@@ -23153,9 +23153,7 @@ mod tests {
                 150.0
             };
             let max_left = (screen_w * 0.36).clamp(180.0, 520.0);
-            let effective_max_left = if screen_w < 760.0 {
-                (screen_w - activity_w - left_panel_w - right_w - center_min).max(0.0)
-            } else if screen_w < 900.0 {
+            let effective_max_left = if screen_w < 900.0 {
                 (screen_w - activity_w - left_panel_w - right_w - center_min).max(0.0)
             } else {
                 (screen_w - activity_w - left_panel_w - right_w - center_min).clamp(150.0, max_left)
@@ -25775,7 +25773,7 @@ mod tests {
         let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
         let bin_path = root.path().join("app.icns");
-        std::fs::write(&bin_path, &[0x00, 0xFF, 0xFE, 0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(&bin_path, [0x00, 0xFF, 0xFE, 0x89, b'P', b'N', b'G']).unwrap();
 
         let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
         app.open_file(&bin_path)
