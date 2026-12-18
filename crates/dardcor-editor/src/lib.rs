@@ -2,6 +2,9 @@
  *  Copyright (c) Dardcor Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+mod acp_agents;
+mod acp_client;
+mod agents_page;
 mod chat_panel;
 mod debug_panel;
 mod document;
@@ -10,7 +13,6 @@ mod extensions_panel;
 mod icons;
 mod language_server;
 mod overlays;
-mod router_view;
 mod scm;
 mod search;
 mod search_panel;
@@ -18,24 +20,14 @@ mod terminal;
 mod theme;
 mod workbench;
 
-use dardcor_router::AppState;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 pub fn run(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    run_with_router(path, AppState::open_default(), 25128)
-}
-
-pub fn run_with_router(
-    path: Option<PathBuf>,
-    router_state: Arc<AppState>,
-    router_port: u16,
-) -> Result<(), Box<dyn std::error::Error>> {
     let path = match path {
         Some(p) => p,
         None => std::env::current_dir()?,
     };
-    let mut editor = workbench::Workbench::open_with_state(&path, router_state, router_port)?;
+    let mut editor = workbench::Workbench::open_with_state(&path)?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/code-192.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

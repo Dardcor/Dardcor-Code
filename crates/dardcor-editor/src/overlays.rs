@@ -30,7 +30,7 @@ pub enum PaletteAction {
     ToggleSidebar,
     ToggleChat,
     ToggleTerminal,
-    OpenRouterDashboard,
+    OpenAgentsDashboard,
     OpenFile,
     NewFile,
     SaveFile,
@@ -171,9 +171,9 @@ struct PaletteCommandEntry {
 const BUILTIN_COMMANDS: &[PaletteCommandEntry] = &[
     PaletteCommandEntry {
         id: "router.openDashboard",
-        label: "Open Model (Dardcor Router)",
+        label: "Open Agents (ACP)",
         shortcut: "Ctrl+Shift+R",
-        action: Some(PaletteAction::OpenRouterDashboard),
+        action: Some(PaletteAction::OpenAgentsDashboard),
         extended: None,
         parity: None,
     },

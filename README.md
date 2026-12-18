@@ -1,12 +1,12 @@
 # Dardcor Code v1.0.1 · High-Performance Native Rust Core
 
-**Dardcor Code** is an open-source desktop code editor (rebranded VS Code OSS) equipped with a high-performance **Native Rust AI Engine & Router** (`dardcor-code`).
+**Dardcor Code** is an open-source desktop code editor (rebranded VS Code OSS) with a local **ACP agent client** (`dardcor-code`). The editor spawns detected local ACP agents as child processes — including OpenCode, Antigravity (`agy`), Codex via the `codex-acp` adapter, Claude Code via `claude-agent-acp`, and Gemini CLI — and supports custom agents configured in `~/.dardcor/agents.json`.
 
 To run the application:
 ```sh
 npm start
 ```
-`npm start` launches **Dardcor Code** with the native Rust AI Router running automatically in the background on port `25128` (ultra-lightweight ~15 MB RAM, supporting 143 AI providers, web cookies, and the full Next.js Dashboard UI).
+`npm start` runs `cargo run --release -p dardcor-code -- .` and launches the native desktop GUI.
 
 You can also run the unified native binary directly:
 ```sh
@@ -17,11 +17,11 @@ cargo run --release -p dardcor-code -- .
 
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d0017,40:1a0033,80:2d0055,100:3d006e&height=240&section=header&text=DARDCOR%20CODE&fontSize=72&fontColor=d4b8ff&animation=fadeIn&fontAlignY=42&desc=Desktop%20Code%20Editor%20with%20Local%20AI%20Routing%20Engine&descAlignY=64&descSize=22&fontStyle=bold" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d0017,40:1a0033,80:2d0055,100:3d006e&height=240&section=header&text=DARDCOR%20CODE&fontSize=72&fontColor=d4b8ff&animation=fadeIn&fontAlignY=42&desc=Desktop%20Code%20Editor%20with%20Local%20ACP%20Agents&descAlignY=64&descSize=22&fontStyle=bold" width="100%"/>
 
 <br/>
 
-**Desktop Code Editor Powered by Electron, Monaco Editor & Local AI Routing**
+**Desktop Code Editor Powered by Electron, Monaco Editor & Local ACP Agents**
 
 [![License: MIT](public/badges/license.svg)](LICENSE.txt)
 [![Latest Release](public/badges/release.svg)](https://github.com/Dardcor/Dardcor-Code/releases/latest)
@@ -29,7 +29,7 @@ cargo run --release -p dardcor-code -- .
 [![TypeScript](public/badges/typescript.svg)](https://typescriptlang.org)
 [![Electron](public/badges/electron.svg)](https://electronjs.org)
 
-**Monaco Code Engine · Local AI Router · Native PTY Terminal · Git Integration · Multi-OS**
+**Monaco Code Engine · Local ACP Agents · Native PTY Terminal · Git Integration · Multi-OS**
 
 <br/>
 
@@ -41,26 +41,23 @@ cargo run --release -p dardcor-code -- .
 
 ## Overview
 
-**Dardcor Code** (`v1.0.1`) is an ultra-lightweight, open-source desktop code editor and development environment built **100% in Rust** (`eframe`/`egui`, `syntect`, `portable-pty`, `axum`, `tokio`). It integrates GPU-accelerated code editing, a native ConPTY terminal host, Git source control, sandboxed WASM extensions, and a unified local AI routing engine (`127.0.0.1:25128`) into a single native executable (`dardcor-code.exe`) consuming ~25–45 MB RAM.
+**Dardcor Code** (`v1.0.1`) is an ultra-lightweight, open-source desktop code editor and development environment built **100% in Rust** (`eframe`/`egui`, `syntect`, `portable-pty`). It integrates GPU-accelerated code editing, a native ConPTY terminal host, Git source control, sandboxed WASM extensions, and local ACP agents spawned by the editor into a single native executable (`dardcor-code.exe`) consuming ~25–45 MB RAM.
 
-The editor is designed for developers who want a fast, customizable editor with direct control over their AI providers, local models, and developer tooling without Electron memory bloat or remote lock-in.
+The editor is designed for developers who want a fast, customizable editor with direct control over the local ACP agents they launch and their developer tooling without Electron memory bloat or remote lock-in.
 
 ---
 
-## AI Architecture & Local Router
+## AI Architecture & Local ACP Agents
 
-Dardcor Code embeds the complete **AI Router (143 Providers)** natively inside the application in Rust. Instead of routing completions through external relays or separate Node.js servers, the built-in router runs directly inside `dardcor-code` on loopback (`127.0.0.1:25128`) and renders its live Usage Topology, API Key manager, Combo failover, and Provider catalog natively inside the IDE (`Ctrl+Shift+R`).
-
-<div align="center">
-  <img src="public/router.png" alt="Dardcor Code AI Infrastructure Management" width="100%" />
-</div>
+Dardcor Code does not embed its own AI provider service. Instead, the editor spawns a detected local ACP agent as a child process and talks to it over stdio JSON-RPC. Each agent runs as its own process with its own session; the editor serves the agent's filesystem and terminal requests, and permission requests for edits and commands are presented for approval in the editor.
 
 ### AI Capabilities
-- **Multi-Provider Connectivity (143 Providers)**: Connect to OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Grok, Ollama, or any custom OpenAI-compatible API endpoint via API Key, OAuth PKCE, or Web Cookies.
-- **Local Model Routing**: Point completions and agent tasks directly to local inference runtimes like Ollama or vLLM running on your local network.
-- **Visual Topology & Analytics**: Monitor token consumption, cost estimates, active connections, and routing graph live inside Dardcor Code.
-- **Privacy-First Credentials**: API tokens and model configurations are stored strictly on your local disk (`~/.dardcor/provider/`). No telemetry relays or third-party credential proxies.
-- **Context-Aware AI Chat Sidebar**: Integrated right-hand `CHAT` sidebar (`Ctrl+Alt+I`) with active file context (`{/}`), file attachments, code block extraction/insertion, and multi-mode (`Agent`, `Ask`, `Edit`) support.
+- **Local ACP agents spawned by the editor**: Detected agents include OpenCode (`opencode acp`), Antigravity (`agy acp`), Codex via the `codex-acp` adapter, Claude Code via `claude-agent-acp`, and Gemini CLI. Custom agents can be configured in `~/.dardcor/agents.json`.
+- **Pick an agent in chat**: Use the agent picker popup in the chat to choose which spawned agent processes the conversation. The View menu's **Agents (ACP)** item opens the Agents page.
+- **Permission approval in the editor**: Edits and commands requested by an agent require approval in the editor, and filesystem/terminal requests from the agent are served by the editor.
+- **No built-in fallback agent**: The previous built-in fallback has been removed; chat runs against a spawned external ACP agent process.
+- **Credentials belong to each agent**: Dardcor Code does not store provider API keys. Each external agent manages its own sign-in and credentials in its own storage.
+- **Context-Aware AI Chat Sidebar**: Integrated right-hand `CHAT` sidebar with active file context, file attachments, and code block extraction/insertion.
 
 ---
 
@@ -100,13 +97,9 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
 ## Quick Start (Build From Source)
 
 ### Prerequisites
-- **Node.js**: v20.x or later (v24.x supported)
-- **npm**: v10.x or later
-- **Python**: 3.9+ (required for native node-gyp bindings like `node-pty`)
-- **C/C++ Build Tools**:
-  - Windows: Visual Studio C++ Build Tools
-  - Linux: `build-essential` and `libsecret-1-dev`
-  - macOS: Xcode Command Line Tools
+- **Rust**: stable toolchain with Cargo
+- **Node.js / npm**: only to run the `npm` wrapper scripts below (`npm start` and `npm run build` invoke Cargo)
+- **Git**: source code version control
 
 ### Setup Instructions
 
@@ -116,26 +109,17 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
    cd Dardcor-Code
    ```
 
-2. **Install dependencies:**
+2. **Build the application:**
    ```bash
-   npm install
+   npm run build
    ```
+   (`npm run build` runs `cargo build --release -p dardcor-code`.)
 
-3. **Compile the full application (client, Dardcor chat extension & local router):**
-   ```bash
-   npm run compile
-   ```
-   *To compile individual components:*
-   ```bash
-   npm run compile-client   # Compiles workbench and Monaco editor
-   npm run compile-dardcor-chat  # Compiles the Dardcor chat extension
-   npm run compile-router   # Builds local AI Router standalone bundle
-   ```
-
-4. **Launch Dardcor Code:**
+3. **Launch Dardcor Code:**
    ```bash
    npm start
    ```
+   (`npm start` runs `cargo run --release -p dardcor-code -- .`.)
 
 ---
 
@@ -164,20 +148,19 @@ Automatic updates are managed via `updater.json` with SHA-256 hash verification 
 
 | Layer | Component | Function |
 |-------|-----------|----------|
-| **Application Runtime** | Electron & Node.js | Cross-platform desktop shell, IPC communication, and OS lifecycle management |
-| **Workbench & UI** | TypeScript & HTML5 | Main window layout, dockable views, activity bar, and editor orchestration |
-| **Code Editor** | Monaco Editor | High-performance text buffer, tokenization, language services, and minimap |
-| **Terminal Host** | xterm.js + PtyHost (`node-pty`) | Native pseudo-terminal process spawning and ANSI stream rendering |
-| **AI Routing Service** | Next.js Standalone (`.dardcor-router`) | Local port 25128 proxy for multi-provider API calls and model parameter dispatching |
-| **Build Pipeline** | Gulp, esbuild, TypeScript | Incremental build orchestration, bundling, and distribution packaging |
+| **GUI / Workbench** | `eframe`/`egui` (Rust) | Native desktop window, layout, chat, and Agents page |
+| **Code Editor** | Own text buffer + `syntect` highlighting | Editing and syntax highlighting |
+| **Terminal** | `portable-pty` + `vt100` (as library crates) | Integrated terminal process host and screen rendering |
+| **Agents** | ACP over stdio JSON-RPC to external processes | The editor spawns detected local agents, serves their filesystem/terminal requests, and asks for permission approval |
+| **Build Pipeline** | Cargo workspace | `npm start` / `npm run build` / `npm test` wrap the Cargo commands for `dardcor-code` |
 
 ---
 
 ## Security
 
-Dardcor Code enforces local credential isolation:
-- AI provider tokens and custom endpoints remain exclusively on your local machine.
-- Loopback-only communication prevents external network tampering with the AI router.
+Dardcor Code enforces a local-only agent posture:
+- Provider credentials are managed by each spawned ACP agent in its own storage; Dardcor Code does not store provider API keys.
+- No server listens for agents: the editor spawns local agent processes, serves their filesystem/terminal requests, and asks for approval before edits and commands.
 - Full security disclosures and reporting instructions are detailed in [SECURITY.md](SECURITY.md).
 
 ---

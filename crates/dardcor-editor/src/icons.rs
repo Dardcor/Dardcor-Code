@@ -597,11 +597,11 @@ pub fn icon_button(
 pub fn folder_icon_color(palette: &ThemePalette, expanded: bool, selected: bool) -> Color32 {
     if palette.name == "Dardcor Code Default" || palette.name.contains("Dardcor") {
         if selected {
-            Color32::from_rgb(209, 196, 233)
+            Color32::from_rgb(228, 228, 231)
         } else if expanded {
-            Color32::from_rgb(179, 136, 255)
+            Color32::from_rgb(161, 161, 170)
         } else {
-            Color32::from_rgb(167, 123, 255)
+            Color32::from_rgb(142, 142, 150)
         }
     } else if selected {
         palette.accent_bright
@@ -961,15 +961,15 @@ mod tests {
     }
 
     #[test]
-    fn folder_icon_color_uses_vibrant_purple_on_dardcor_default() {
+    fn folder_icon_color_uses_neutral_gray_on_dardcor_default() {
         let def = ThemePalette::dardcor_default();
         assert_eq!(
             folder_icon_color(&def, false, false),
-            Color32::from_rgb(167, 123, 255)
+            Color32::from_rgb(142, 142, 150)
         );
         assert_eq!(
             folder_icon_color(&def, true, false),
-            Color32::from_rgb(179, 136, 255)
+            Color32::from_rgb(161, 161, 170)
         );
         assert_eq!(ui_icon_glyph(UiIcon::Search), "\u{ea6d}");
         assert_eq!(ui_icon_glyph(UiIcon::SplitVertical), "\u{eb57}");

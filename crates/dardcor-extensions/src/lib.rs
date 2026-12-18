@@ -386,7 +386,7 @@ mod tests {
             .find(|t| t.name == "Dardcor Code Default")
             .unwrap();
         assert!(dardcor.dark);
-        assert_eq!(dardcor.accent, "#7C4DFF");
+        assert_eq!(dardcor.accent, "#52525B");
         assert!(THEMES.iter().any(|t| !t.dark && t.name == "Light Modern"));
     }
 
@@ -394,10 +394,10 @@ mod tests {
     fn themes_include_v1_tab_inactive_and_focus_border() {
         let find = |name: &str| THEMES.iter().find(|t| t.name == name).unwrap();
         let dardcor = find("Dardcor Code Default");
-        assert_eq!(dardcor.tab_inactive, "#000000");
-        assert_eq!(dardcor.focus_border, "#7C4DFF");
-        assert_eq!(dardcor.cursor, "#7C4DFF");
-        assert_eq!(dardcor.statusbar_remote, "#651FFF");
+        assert_eq!(dardcor.tab_inactive, "#0A0A0B");
+        assert_eq!(dardcor.focus_border, "#8E8E96");
+        assert_eq!(dardcor.cursor, "#FAFAFA");
+        assert_eq!(dardcor.statusbar_remote, "#27272A");
         assert_eq!(dardcor.statusbar_debug, "#CC6633");
 
         let dark_modern = find("Dark Modern");

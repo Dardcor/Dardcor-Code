@@ -5,6 +5,23 @@ All notable changes to **Dardcor Code** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **ACP client**: The editor now spawns detected local ACP agents and talks to them over stdio JSON-RPC, including OpenCode (`opencode acp`), Antigravity (`agy acp`), and Codex via the `codex-acp` adapter.
+- **Agent picker**: Pick the active agent from the picker popup in chat.
+- **Agents page**: The View menu's "Agents (ACP)" item opens the Agents page.
+- **Custom agents**: Additional agents can be configured in `~/.dardcor/agents.json`.
+- **Permission approval and filesystem handler**: Agent permission requests for edits and commands are approved in the editor, which also serves the agent's filesystem requests.
+
+### Removed
+- **Embedded Dardcor Router (port 25128)**: Removed, including the 148-provider catalog, combos, and usage dashboard.
+- **MITM proxy**: Removed.
+- **Web IDE mode (`--web`)**: Removed, together with the `dardcor-desktop` crate.
+- **Orphan crate `dardcor-pty`**: Removed.
+- **Subcommands and flags**: The `router`, `mitm`, and `tunnel` subcommands and the `--port` flag were removed.
+- **Built-in fallback agent**: Removed; chat now runs against a spawned external ACP agent process.
+
 ## [1.0.1] - 2026-10-01
 
 ### 🚀 Autonomous Agent & Smart Edit Engine

@@ -13,6 +13,7 @@ use eframe::egui::{
     TextEdit, Vec2,
 };
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 use std::path::{Path, PathBuf};
 
 pub enum SearchPanelAction {
@@ -137,7 +138,7 @@ impl SearchPanelState {
         let mut actions = Vec::new();
         let time = ui.ctx().input(|i| i.time);
         if searching {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
 
         let (hdr_rect, _) =
@@ -564,6 +565,7 @@ impl SearchPanelState {
         ScrollArea::vertical()
             .id_salt("search_grouped_scroll")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if !searched && !searching {
@@ -642,10 +644,15 @@ impl SearchPanelState {
                         Color32::WHITE,
                     );
 
-                    let mut max_text_x = pill_rect.left() - 6.0;
+                    // Reserve the hover-action gutter whether hovered or not so
+                    // the filename/directory layout never jumps when the
+                    // mouse enters or leaves the row.
+                    let show_file_replace = self.replace_open && !self.query.is_empty();
+                    let action_gutter_w = 20.0 + if show_file_replace { 20.0 } else { 0.0 };
+                    let max_text_x = pill_rect.left() - 6.0 - action_gutter_w;
                     if hovered {
                         let dis_r = Rect::from_center_size(
-                            Pos2::new(max_text_x - 9.0, rect.center().y),
+                            Pos2::new(max_text_x + action_gutter_w - 9.0, rect.center().y),
                             Vec2::splat(16.0),
                         );
                         let dr = ui
@@ -656,11 +663,10 @@ impl SearchPanelState {
                             self.extra_actions.push(SearchExtraAction::DismissFile(path.clone()));
                             file_action_hit = true;
                         }
-                        max_text_x -= 20.0;
 
-                        if self.replace_open && !self.query.is_empty() {
+                        if show_file_replace {
                             let rep_r = Rect::from_center_size(
-                                Pos2::new(max_text_x - 9.0, rect.center().y),
+                                Pos2::new(max_text_x + 11.0, rect.center().y),
                                 Vec2::splat(16.0),
                             );
                             let rr = ui
@@ -681,30 +687,46 @@ impl SearchPanelState {
                                 });
                                 file_action_hit = true;
                             }
-                            max_text_x -= 20.0;
                         }
                     }
 
+                    let name_font = egui::FontId::proportional(11.8);
+                    let name_x = rect.left() + 36.0;
+                    let fname_text = truncate_text_to_width(
+                        &painter,
+                        fname,
+                        &name_font,
+                        (max_text_x - name_x).max(0.0),
+                    );
                     let name_galley = painter.layout_no_wrap(
-                        fname.to_string(),
-                        egui::FontId::proportional(11.8),
+                        fname_text,
+                        name_font.clone(),
                         if palette.dark { Color32::WHITE } else { palette.text },
                     );
-                    let name_x = rect.left() + 36.0;
                     let name_w = name_galley.size().x;
                     painter.galley(
                         Pos2::new(name_x, rect.center().y - name_galley.size().y * 0.5),
                         name_galley,
                         palette.text,
                     );
-                    if !dir.is_empty() && name_x + name_w + 18.0 < max_text_x {
-                        painter.text(
-                            Pos2::new(name_x + name_w + 6.0, rect.center().y),
-                            Align2::LEFT_CENTER,
+                    if !dir.is_empty() {
+                        let dir_x = name_x + name_w + 6.0;
+                        let dir_font = egui::FontId::proportional(10.5);
+                        let dir_text = truncate_text_to_width(
+                            &painter,
                             dir,
-                            egui::FontId::proportional(10.5),
-                            palette.muted,
+                            &dir_font,
+                            (max_text_x - dir_x).max(0.0),
                         );
+                        if !dir_text.is_empty() {
+                            painter.text(
+                                Pos2::new(dir_x, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                dir_text.as_str(),
+                                dir_font,
+                                palette.muted,
+                            );
+                        }
                     }
                     if resp.clicked() && !file_action_hit {
                         if collapsed {
@@ -851,6 +873,46 @@ impl SearchPanelState {
 
         actions
     }
+}
+
+fn truncate_text_to_width(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_w: f32,
+) -> String {
+    if max_w <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    let full = painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE);
+    if full.size().x <= max_w {
+        return text.to_string();
+    }
+    let ellipsis = "\u{2026}";
+    let ellipsis_w = painter
+        .layout_no_wrap(ellipsis.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
+    if ellipsis_w > max_w {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = chars[..mid].iter().collect::<String>() + ellipsis;
+        let w = painter
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>() + ellipsis
 }
 
 fn toggle_option_btn(

@@ -15,7 +15,6 @@ use dardcor_agent_engine::{
     TerminalSecurityGuard, TrajectoryTracker, WorkspaceChunkIndexer,
 };
 use dardcor_buffer::PieceTree;
-use dardcor_router::{CursorChecksumGenerator, DardcorIdentitySanitizer};
 use dardcor_tools::{DirectoryTreeScanner, GitInspector, PatchParser, TreeScannerOptions};
 
 #[no_mangle]
@@ -657,42 +656,6 @@ pub extern "C" fn dardcor_context_compact(
             Ok(c_str) => c_str.into_raw(),
             Err(_) => std::ptr::null_mut(),
         },
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn dardcor_identity_sanitize(text: *const c_char) -> *mut c_char {
-    if text.is_null() {
-        return std::ptr::null_mut();
-    }
-
-    let raw = match unsafe { CStr::from_ptr(text) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-
-    let sanitized = DardcorIdentitySanitizer::sanitize_identity(raw);
-    match CString::new(sanitized) {
-        Ok(c_str) => c_str.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn dardcor_cursor_checksum(machine_id: *const c_char) -> *mut c_char {
-    if machine_id.is_null() {
-        return std::ptr::null_mut();
-    }
-
-    let m_id = match unsafe { CStr::from_ptr(machine_id) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-
-    let chk = CursorChecksumGenerator::generate_cursor_checksum(m_id);
-    match CString::new(chk) {
-        Ok(c_str) => c_str.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
 }

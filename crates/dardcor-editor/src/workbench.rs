@@ -3,7 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 use crate::{
-    chat_panel::{ChatEvent, ChatExtraAction, ChatRenderCtx, ChatState, EditorContextSnapshot},
+    acp_agents::{add_custom_agent_to, default_agents_dir},
+    agents_page::{render_agents_page, AgentsPageAction, AgentsPageState},
+    chat_panel::{
+        AcpFsWork, AcpTerminalWork, ChatEvent, ChatExtraAction, ChatRenderCtx, ChatState,
+        EditorContextSnapshot,
+    },
     debug_panel::{
         BreakpointEntry, DebugExtraAction, DebugPanelAction, DebugPanelState, DebugParityAction,
         RunTaskRecord,
@@ -19,7 +24,6 @@ use crate::{
         ui_icon_glyph, ActivityIcon, LogoTextures, TitleIcon, UiIcon,
     },
     overlays::{ExtendedCommand, OverlayMode, OverlayParityCommand, OverlayState, PaletteAction},
-    router_view::{RouterSection, RouterUiEvent, RouterViewState},
     scm::{
         append_to_gitignore, draw_indeterminate_progress_bar, paint_loading_spinner,
         parse_git_commits, parse_git_stashes, parse_porcelain_z_bytes, GitCommitItem,
@@ -35,7 +39,7 @@ use crate::{
     theme::{apply_palette, codicon_font, highlight_code_layout, ThemePalette},
 };
 use dardcor_agent_engine::{CodeReviewEngine, CommitGenEngine, DiagnosticEngine, DiagnosticLevel};
-use dardcor_router::AppState;
+use portable_pty::{CommandBuilder, PtySize};
 use eframe::egui::{
     self,
     text::{CCursor, CCursorRange},
@@ -78,7 +82,7 @@ enum CenterTab {
     Doc(usize),
     EditorTerminal(usize),
     Diff(String, String),
-    Router,
+    Agents,
     Settings,
 }
 
@@ -86,7 +90,6 @@ enum CenterTab {
 enum TabMenuTarget {
     Doc(usize),
     EditorTerminal(usize),
-    Router,
     Settings,
     Diff,
     Empty,
@@ -134,7 +137,6 @@ enum TabMenuOutcome {
     RestartEditorTerm(usize),
     MoveEditorTermToPanel(usize),
     SplitEditorTerm,
-    CloseRouter,
     CloseSettings,
     CloseDiff,
     NewFile,
@@ -250,6 +252,7 @@ impl OutputChannel {
 enum SettingsSubTab {
     General,
     Shortcuts,
+    Languages,
     Json,
 }
 
@@ -289,6 +292,7 @@ struct PersistedSettings {
     editor: EditorSettings,
     theme_name: Option<String>,
     layout: Option<(bool, bool, bool)>,
+    sidebar_width: Option<f32>,
     recents: Vec<PathBuf>,
 }
 
@@ -296,12 +300,14 @@ fn load_persisted_settings() -> PersistedSettings {
     let mut ed = EditorSettings::default();
     let mut theme_name = None;
     let mut layout = None;
+    let mut sidebar_width = None;
     let mut recents = Vec::new();
     let Some(path) = user_settings_path() else {
         return PersistedSettings {
             editor: ed,
             theme_name,
             layout,
+            sidebar_width: None,
             recents,
         };
     };
@@ -310,6 +316,7 @@ fn load_persisted_settings() -> PersistedSettings {
             editor: ed,
             theme_name,
             layout,
+            sidebar_width: None,
             recents,
         };
     };
@@ -318,6 +325,7 @@ fn load_persisted_settings() -> PersistedSettings {
             editor: ed,
             theme_name,
             layout,
+            sidebar_width: None,
             recents,
         };
     };
@@ -362,6 +370,9 @@ fn load_persisted_settings() -> PersistedSettings {
     ) {
         layout = Some((sb, ch, bp));
     }
+    if let Some(w) = val.get("workbench.sidebarWidth").and_then(|v| v.as_f64()) {
+        sidebar_width = Some((w as f32).clamp(170.0, 520.0));
+    }
     if let Some(arr) = val.get("workbench.recentWorkspaces").and_then(|v| v.as_array()) {
         for item in arr.iter().take(8) {
             if let Some(s) = item.as_str() {
@@ -376,6 +387,7 @@ fn load_persisted_settings() -> PersistedSettings {
         editor: ed,
         theme_name,
         layout,
+        sidebar_width,
         recents,
     }
 }
@@ -484,13 +496,6 @@ fn render_editor_tab_context_menu(
             }
             if ui.button("Close All Editors").clicked() {
                 *out = Some(TabMenuOutcome::CloseAll);
-                ui.close_menu();
-            }
-            ui.separator();
-        }
-        TabMenuTarget::Router => {
-            if ui.button("Close Model Tab").clicked() {
-                *out = Some(TabMenuOutcome::CloseRouter);
                 ui.close_menu();
             }
             ui.separator();
@@ -646,6 +651,53 @@ fn poll<T>(job: &mut Option<Receiver<Result<T, String>>>) -> Option<Result<T, St
     Some(result)
 }
 
+fn poll_agent_probe(job: &mut Option<(String, Receiver<(String, String)>)>) -> Option<(String, String)> {
+    let (id, rx) = job.as_ref()?;
+    let id = id.clone();
+    let result = match rx.try_recv() {
+        Ok(value) => value,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => {
+            *job = None;
+            return Some((id, "Gagal: probe terputus tanpa hasil".to_string()));
+        }
+    };
+    *job = None;
+    Some(result)
+}
+
+/// Single shell word, quoted only when it contains characters that a shell
+/// would interpret (custom agent ids are user data, never trusted as shell).
+fn shell_quote_token(raw: &str) -> String {
+    let safe = !raw.is_empty()
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
+    if safe {
+        return raw.to_string();
+    }
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// Dedicated login command for a registry agent, if one is known.
+fn known_login_command(id: &str) -> Option<&'static str> {
+    match id {
+        "opencode" => Some("opencode auth login"),
+        "antigravity" => Some("agy login"),
+        "codex" => Some("codex login"),
+        "claude-code" => Some("claude auth login"),
+        "gemini-cli" => Some("gemini auth login"),
+        _ => None,
+    }
+}
+
+/// Login command shown/run in the integrated terminal for a detected agent.
+fn login_command_for(id: &str) -> String {
+    known_login_command(id)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} login", shell_quote_token(id)))
+}
+
 struct TerminalGroup {
     panes: Vec<(String, Terminal)>,
     active_pane: usize,
@@ -689,7 +741,7 @@ pub(crate) struct Workbench {
     inline_chat_focus_req: bool,
     active_encoding: String,
     language_override: Option<String>,
-    router_tab_open: bool,
+    agents_tab_open: bool,
     settings_tab_open: bool,
     settings_subtab: SettingsSubTab,
     settings_search: String,
@@ -704,6 +756,7 @@ pub(crate) struct Workbench {
     recent_workspaces: Vec<PathBuf>,
     panel: Panel,
     sidebar: bool,
+    sidebar_width: f32,
     chat_visible: bool,
     show_bottom: bool,
     bottom_maximized: bool,
@@ -825,10 +878,10 @@ pub(crate) struct Workbench {
     problem_cursor: usize,
     explorer: ExplorerState,
     chat: ChatState,
-    router_view: RouterViewState,
+    agents_page_state: AgentsPageState,
+    acp_terminals: HashMap<String, AcpTerminalProc>,
+    acp_probe_job: Option<(String, Receiver<(String, String)>)>,
     overlays: OverlayState,
-    router_state: Arc<AppState>,
-    router_port: u16,
     palette: ThemePalette,
     logos: Option<LogoTextures>,
     theme_applied: bool,
@@ -839,12 +892,19 @@ pub(crate) struct Workbench {
     last_frame_time: f64,
 }
 
+#[allow(dead_code)]
+struct AcpTerminalProc {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    writer: Box<dyn std::io::Write + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    total_written: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    output_limit: usize,
+    exited: Option<(u64, bool)>,
+}
+
 impl Workbench {
-    pub fn open_with_state(
-        path: &Path,
-        router_state: Arc<AppState>,
-        router_port: u16,
-    ) -> io::Result<Self> {
+    pub fn open_with_state(path: &Path) -> io::Result<Self> {
         let path = canonical_clean(path)?;
         let (root, docs) = if path.is_dir() {
             (path, Vec::new())
@@ -871,17 +931,19 @@ impl Workbench {
             .unwrap_or_default();
         let nav_history: Vec<PathBuf> = docs.iter().map(|d| d.path.clone()).collect();
         let mru_files = nav_history.clone();
-        let chat = ChatState::new(&router_state);
+        let chat = ChatState::new();
         let PersistedSettings {
             editor: editor_settings,
             theme_name: saved_theme,
             layout: saved_layout,
+            sidebar_width: saved_sidebar_width,
             recents: mut recent_workspaces,
         } = if cfg!(test) {
             PersistedSettings {
                 editor: EditorSettings::default(),
                 theme_name: None,
                 layout: None,
+                sidebar_width: None,
                 recents: Vec::new(),
             }
         } else {
@@ -898,6 +960,7 @@ impl Workbench {
             .map(ThemePalette::from_theme)
             .unwrap_or_else(ThemePalette::dardcor_default);
         let (sidebar, chat_visible, show_bottom) = saved_layout.unwrap_or((true, true, false));
+        let sidebar_width = saved_sidebar_width.unwrap_or(250.0).clamp(170.0, 520.0);
         let initial_git_sig = git_head_index_sig(&root);
         let mut wb = Self {
             root,
@@ -915,7 +978,7 @@ impl Workbench {
             inline_chat_focus_req: false,
             active_encoding: "UTF-8".into(),
             language_override: None,
-            router_tab_open: false,
+            agents_tab_open: true,
             settings_tab_open: false,
             settings_subtab: SettingsSubTab::General,
             settings_search: String::new(),
@@ -930,6 +993,7 @@ impl Workbench {
             recent_workspaces,
             panel: Panel::Files,
             sidebar,
+            sidebar_width,
             chat_visible,
             show_bottom,
             bottom_maximized: false,
@@ -1053,10 +1117,10 @@ impl Workbench {
             problem_cursor: 0,
             explorer,
             chat,
-            router_view: RouterViewState::new(),
+            agents_page_state: AgentsPageState::new(),
+            acp_terminals: HashMap::new(),
+            acp_probe_job: None,
             overlays: OverlayState::new(),
-            router_state,
-            router_port,
             palette,
             logos: None,
             theme_applied: false,
@@ -1088,6 +1152,7 @@ impl Workbench {
             "files.autoSave": self.editor_settings.auto_save,
             "workbench.colorTheme": self.palette.name,
             "workbench.sidebarVisible": self.sidebar,
+            "workbench.sidebarWidth": self.sidebar_width,
             "workbench.chatVisible": self.chat_visible,
             "workbench.panelVisible": self.show_bottom,
             "workbench.recentWorkspaces": recents,
@@ -1151,7 +1216,7 @@ impl Workbench {
 
     #[cfg(test)]
     pub fn open(path: &Path) -> io::Result<Self> {
-        Self::open_with_state(path, AppState::in_memory(), 25128)
+        Self::open_with_state(path)
     }
 
     pub fn init_context(&mut self, ctx: &egui::Context) {
@@ -1309,11 +1374,7 @@ impl Workbench {
                 }
             }
             if self.docs.is_empty() {
-                self.active_tab = if self.router_tab_open {
-                    Some(CenterTab::Router)
-                } else {
-                    None
-                };
+                self.active_tab = None;
                 self.outline.clear();
                 self.timeline.clear();
             } else {
@@ -1367,7 +1428,7 @@ impl Workbench {
     }
 
     fn change_workspace(&mut self, path: &Path) {
-        match Self::open_with_state(path, self.router_state.clone(), self.router_port) {
+        match Self::open_with_state(path) {
             Ok(mut next) if (0..self.docs.len()).all(|i| self.can_close_doc(i)) => {
                 self.cancel.store(true, Ordering::Relaxed);
                 next.logos = self.logos.take();
@@ -1379,11 +1440,497 @@ impl Workbench {
         }
     }
 
-    fn open_router_tab(&mut self) {
-        self.router_tab_open = true;
-        self.active_tab = Some(CenterTab::Router);
+    fn open_agents_tab(&mut self) {
+        self.agents_tab_open = true;
+        self.active_tab = Some(CenterTab::Agents);
         self.term_canvas_focused = false;
         self.editor_term_focused = false;
+    }
+
+    fn handle_acp_fs_work(&mut self, work: AcpFsWork) {
+        let result = self.acp_fs_result(&work);
+        self.chat.respond_acp_fs(&work, result);
+    }
+
+    fn acp_fs_result(&mut self, work: &AcpFsWork) -> Result<serde_json::Value, String> {
+        let root = canonical_clean(&self.root).unwrap_or_else(|_| self.root.clone());
+        let target = if work.path.is_absolute() {
+            work.path.clone()
+        } else {
+            self.root.join(&work.path)
+        };
+        let normalized = normalize_lexically(&target);
+        if !normalized.starts_with(&root) {
+            return Err(format!("path di luar workspace: {}", work.path.display()));
+        }
+        match work.method.as_str() {
+            "fs/read_text_file" => {
+                if let Some(pos) = self.docs.iter().position(|d| same_path(&d.path, &normalized)) {
+                    let text = slice_lines(&self.docs[pos].text, work.line, work.limit);
+                    return Ok(serde_json::json!({ "content": text }));
+                }
+                let mut params = serde_json::json!({ "path": normalized.to_string_lossy() });
+                if let Some(l) = work.line {
+                    params["line"] = serde_json::json!(l);
+                }
+                if let Some(l) = work.limit {
+                    params["limit"] = serde_json::json!(l);
+                }
+                crate::acp_client::handle_fs_disk_request(
+                    &self.root,
+                    "fs/read_text_file",
+                    &params,
+                )
+            }
+            "fs/write_text_file" => {
+                let content = work.content.clone().unwrap_or_default();
+                if let Some(pos) = self.docs.iter().position(|d| same_path(&d.path, &normalized)) {
+                    let before = self.docs[pos].text.clone();
+                    self.docs[pos].set_text_with_undo(content.clone());
+                    let rel = normalized
+                        .strip_prefix(&root)
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|_| normalized.to_string_lossy().into_owned());
+                    self.chat.record_acp_write_checkpoint(
+                        normalized.clone(),
+                        rel,
+                        Some(before),
+                        content,
+                    );
+                    return Ok(serde_json::json!({}));
+                }
+                let before = std::fs::read_to_string(&normalized).ok();
+                let params = serde_json::json!({
+                    "path": normalized.to_string_lossy(),
+                    "content": content,
+                });
+                let written = crate::acp_client::handle_fs_disk_request(
+                    &self.root,
+                    "fs/write_text_file",
+                    &params,
+                )?;
+                let rel = normalized
+                    .strip_prefix(&root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| normalized.to_string_lossy().into_owned());
+                self.chat.record_acp_write_checkpoint(
+                    normalized.clone(),
+                    rel,
+                    before,
+                    work.content.clone().unwrap_or_default(),
+                );
+                self.chat.pending_workspace_refresh = true;
+                Ok(written)
+            }
+            other => Err(format!("unsupported fs method {other}")),
+        }
+    }
+
+    fn handle_acp_terminal_work(&mut self, work: AcpTerminalWork) {
+        let result = self.acp_terminal_result(&work);
+        self.chat.respond_acp_terminal(&work, result);
+    }
+
+    fn acp_terminal_result(
+        &mut self,
+        work: &AcpTerminalWork,
+    ) -> Result<serde_json::Value, String> {
+        match work.method.as_str() {
+            "terminal/create" => self.acp_terminal_create(work),
+            "terminal/output" => {
+                let id = work
+                    .params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let Some(proc) = self.acp_terminals.get_mut(&id) else {
+                    return Err(format!("terminal tidak ditemukan: {id}"));
+                };
+                refresh_acp_terminal_exit(proc);
+                let bytes = proc.output.lock().unwrap().clone();
+                let total = proc.total_written.load(std::sync::atomic::Ordering::Relaxed);
+                let mut result = serde_json::json!({
+                    "output": String::from_utf8_lossy(&bytes).to_string(),
+                    "truncated": total > proc.output_limit,
+                });
+                if let Some((code, success)) = proc.exited {
+                    result["exitStatus"] = serde_json::json!({
+                        "exitCode": code,
+                        "signal": serde_json::Value::Null,
+                        "success": success,
+                    });
+                }
+                Ok(result)
+            }
+            "terminal/wait_for_exit" => {
+                let id = work
+                    .params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    let Some(proc) = self.acp_terminals.get_mut(&id) else {
+                        return Err(format!("terminal tidak ditemukan: {id}"));
+                    };
+                    refresh_acp_terminal_exit(proc);
+                    if let Some((code, success)) = proc.exited {
+                        return Ok(serde_json::json!({
+                            "exitCode": code,
+                            "signal": serde_json::Value::Null,
+                            "success": success,
+                        }));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err("timeout menunggu exit terminal".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            "terminal/kill" => {
+                let id = work
+                    .params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(proc) = self.acp_terminals.get_mut(&id) {
+                    let _ = proc.child.kill();
+                }
+                Ok(serde_json::json!({}))
+            }
+            "terminal/release" => {
+                let id = work
+                    .params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(mut proc) = self.acp_terminals.remove(&id) {
+                    let _ = proc.child.kill();
+                }
+                Ok(serde_json::json!({}))
+            }
+            other => Err(format!("unsupported terminal method {other}")),
+        }
+    }
+
+    fn acp_terminal_create(
+        &mut self,
+        work: &AcpTerminalWork,
+    ) -> Result<serde_json::Value, String> {
+        let params = &work.params;
+        let command = params
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if command.is_empty() {
+            return Err("terminal/create: command kosong".to_string());
+        }
+        let args: Vec<String> = params
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let root = canonical_clean(&self.root).unwrap_or_else(|_| self.root.clone());
+        let cwd = match params.get("cwd").and_then(|v| v.as_str()) {
+            Some(c) if !c.trim().is_empty() => {
+                let joined = if Path::new(c).is_absolute() {
+                    PathBuf::from(c)
+                } else {
+                    self.root.join(c)
+                };
+                let normalized = normalize_lexically(&joined);
+                if !normalized.starts_with(&root) {
+                    return Err("terminal cwd di luar workspace".to_string());
+                }
+                normalized
+            }
+            _ => root.clone(),
+        };
+        let limit = params
+            .get("outputByteLimit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(102_400)
+            .clamp(1024, 10 * 1024 * 1024) as usize;
+        let pair = portable_pty::native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 120,
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())?;
+        let mut builder = CommandBuilder::new(&command);
+        builder.args(&args);
+        builder.cwd(&cwd);
+        for key in ["PATH", "HOME", "LANG"] {
+            if let Ok(v) = std::env::var(key) {
+                builder.env(key, v);
+            }
+        }
+        builder.env("TERM", "xterm-256color");
+        if let Some(env_obj) = params.get("env").and_then(|v| v.as_object()) {
+            for (k, v) in env_obj {
+                if let Some(s) = v.as_str() {
+                    builder.env(k, s);
+                }
+            }
+        }
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let child = pair.slave.spawn_command(builder).map_err(|e| e.to_string())?;
+        drop(pair.slave);
+        let output: std::sync::Arc<std::sync::Mutex<Vec<u8>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let total_written =
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let out_thread = std::sync::Arc::clone(&output);
+            let total_thread = std::sync::Arc::clone(&total_written);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            total_thread
+                                .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                            if let Ok(mut guard) = out_thread.lock() {
+                                guard.extend_from_slice(&buf[..n]);
+                                let excess = guard.len().saturating_sub(limit);
+                                if excess > 0 {
+                                    guard.drain(..excess);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        self.terminal_seq += 1;
+        let id = format!("acp-term-{}", self.terminal_seq);
+        self.acp_terminals.insert(
+            id.clone(),
+            AcpTerminalProc {
+                master: pair.master,
+                writer,
+                child,
+                output,
+                total_written,
+                output_limit: limit,
+                exited: None,
+            },
+        );
+        Ok(serde_json::json!({ "terminalId": id }))
+    }
+
+    fn handle_agents_page_action(&mut self, ctx: &egui::Context, action: AgentsPageAction) {
+        match action {
+            AgentsPageAction::SelectAgent(id) => {
+                let root = self.root.clone();
+                self.chat.selected_agent_id = id;
+                let _ = self.chat.ensure_acp_session(&root);
+                let label = self.chat.selected_agent_label();
+                self.push_notification(
+                    NotificationLevel::Info,
+                    format!("Agent aktif: {label}"),
+                );
+            }
+            AgentsPageAction::RefreshDetected => {
+                self.chat.refresh_detected_agents();
+                let detected = self.chat.detected_agents.len();
+                let installed = self
+                    .chat
+                    .detected_agents
+                    .iter()
+                    .filter(|a| a.installed())
+                    .count();
+                self.push_notification(
+                    NotificationLevel::Info,
+                    format!("Daftar agent diperbarui: {installed} terinstall dari {detected} terdaftar"),
+                );
+            }
+            AgentsPageAction::AddCustomAgent(def) => {
+                match add_custom_agent_to(&default_agents_dir(), def) {
+                    Ok(saved) => {
+                        self.agents_page_state.reset_custom_form();
+                        self.chat.refresh_detected_agents();
+                        self.push_notification(
+                            NotificationLevel::Success,
+                            format!("Agent kustom disimpan: {}", saved.name),
+                        );
+                    }
+                    Err(e) => {
+                        self.agents_page_state.set_custom_error(e.clone());
+                        self.push_notification(
+                            NotificationLevel::Error,
+                            format!("Gagal menyimpan agent kustom: {e}"),
+                        );
+                    }
+                }
+            }
+            AgentsPageAction::OpenAgentLogin(id) => {
+                let cmd = login_command_for(&id);
+                // Writes into the active editor terminal when there is one,
+                // otherwise opens the bottom Terminal tab (spawning a shell
+                // when none exists) and writes the command there.
+                if self.send_command_to_active_terminal(ctx, &cmd) {
+                    self.push_notification(
+                        NotificationLevel::Info,
+                        format!("Menjalankan di terminal: {cmd}"),
+                    );
+                } else {
+                    self.push_notification(
+                        NotificationLevel::Error,
+                        format!("Gagal membuka terminal untuk: {cmd}"),
+                    );
+                }
+            }
+            AgentsPageAction::ProbeAgent(id) => self.start_agent_probe(ctx, &id),
+        }
+    }
+
+    /// Starts a non-blocking ACP handshake probe. The result travels through
+    /// `acp_probe_job` and is consumed by `poll_agent_probe` in `update`.
+    fn start_agent_probe(&mut self, ctx: &egui::Context, id: &str) {
+        if self.acp_probe_job.is_some() {
+            self.push_notification(NotificationLevel::Info, "Pemeriksaan agent masih berjalan");
+            return;
+        }
+        let Some(agent) = self
+            .chat
+            .detected_agents
+            .iter()
+            .find(|a| a.def.id == id)
+            .cloned()
+        else {
+            self.agents_page_state
+                .set_probe_log(id, "Agent tidak ditemukan di registry".to_string());
+            return;
+        };
+        let Some(binary) = agent.binary_path.clone() else {
+            self.agents_page_state.set_probe_log(
+                id,
+                format!("Biner tidak ditemukan: {}", agent.def.command),
+            );
+            return;
+        };
+        self.agents_page_state
+            .set_probe_log(id, "Memeriksa koneksi…".to_string());
+        let cwd = self.root.clone();
+        let agent_id = id.to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.acp_probe_job = Some((agent_id.clone(), receiver));
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let text = match Self::probe_acp_agent_worker(agent, binary, cwd) {
+                Ok(summary) => summary,
+                Err(e) => format!("Gagal: {e}"),
+            };
+            let _ = sender.send((agent_id, text));
+            repaint.request_repaint();
+        });
+    }
+
+    /// Performs the ACP handshake off the UI thread. It never touches `self`.
+    fn probe_acp_agent_worker(
+        agent: crate::acp_agents::DetectedAgent,
+        binary: PathBuf,
+        cwd: PathBuf,
+    ) -> Result<String, String> {
+        let outcome = (|| -> Result<String, String> {
+            let mut client =
+                crate::acp_client::AcpClientHandle::spawn(&agent.def, &binary, &cwd)?;
+            let init_id = client.send_initialize();
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            let mut init_result = None;
+            while std::time::Instant::now() < deadline {
+                for ev in client.poll_events() {
+                    match ev {
+                        crate::acp_client::AcpEvent::Response {
+                            id: rid,
+                            result,
+                            error,
+                        } if rid == init_id => {
+                            if let Some(e) = error {
+                                return Err(format!("initialize error: {e}"));
+                            }
+                            init_result = result;
+                        }
+                        crate::acp_client::AcpEvent::Exited(m) => {
+                            return Err(format!("agent berhenti: {m}"))
+                        }
+                        _ => {}
+                    }
+                }
+                if init_result.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let init_result =
+                init_result.ok_or_else(|| "timeout menunggu initialize (4s)".to_string())?;
+            client.send_initialized();
+            let new_id = client.new_session(&cwd);
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            let mut session_result = None;
+            while std::time::Instant::now() < deadline {
+                for ev in client.poll_events() {
+                    match ev {
+                        crate::acp_client::AcpEvent::Response {
+                            id: rid,
+                            result,
+                            error,
+                        } if rid == new_id => {
+                            if let Some(e) = error {
+                                return Err(format!("session/new error: {e}"));
+                            }
+                            session_result = result;
+                        }
+                        crate::acp_client::AcpEvent::Exited(m) => {
+                            return Err(format!("agent berhenti: {m}"))
+                        }
+                        _ => {}
+                    }
+                }
+                if session_result.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let session_result =
+                session_result.ok_or_else(|| "timeout menunggu session/new (4s)".to_string())?;
+            let session_id =
+                crate::acp_client::session_id_from_result(&session_result).unwrap_or_default();
+            let models = crate::acp_client::models_from_new_result(&session_result);
+            let name = init_result
+                .pointer("/agentInfo/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&agent.def.name);
+            let version = init_result
+                .pointer("/agentInfo/version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let proto = init_result
+                .get("protocolVersion")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let text = format!(
+                "OK {name} {version} · ACP v{proto} · session {session_id} · {} model",
+                models.len()
+            );
+            client.shutdown();
+            Ok(text)
+        })();
+        outcome
     }
 
     fn open_settings_tab(&mut self) {
@@ -1531,8 +2078,6 @@ impl Workbench {
                         ))
                     } else if !self.docs.is_empty() {
                         Some(CenterTab::Doc(0))
-                    } else if self.router_tab_open {
-                        Some(CenterTab::Router)
                     } else if self.settings_tab_open {
                         Some(CenterTab::Settings)
                     } else {
@@ -1585,8 +2130,8 @@ impl Workbench {
         match self.active_tab.clone() {
             Some(CenterTab::Doc(idx)) => self.close_doc(idx),
             Some(CenterTab::EditorTerminal(ti)) => self.close_editor_terminal(ti),
-            Some(CenterTab::Router) => {
-                self.router_tab_open = false;
+            Some(CenterTab::Agents) => {
+                self.agents_tab_open = false;
                 self.active_tab = (!self.docs.is_empty()).then_some(CenterTab::Doc(0));
             }
             Some(CenterTab::Settings) => {
@@ -1837,12 +2382,14 @@ impl Workbench {
         self.status = format!("Problem {}/{}: {}", self.problem_cursor + 1, len, msg);
     }
 
-    fn send_command_to_active_terminal(&mut self, ctx: &egui::Context, cmd_line: &str) {
+    /// Writes `cmd_line` plus Enter into the focused editor terminal, or into
+    /// the bottom Terminal tab (opening it, and spawning a shell if needed).
+    /// Returns false when no terminal could be reached.
+    fn send_command_to_active_terminal(&mut self, ctx: &egui::Context, cmd_line: &str) -> bool {
         let line = format!("{cmd_line}\r");
         if let Some(CenterTab::EditorTerminal(ti)) = self.active_tab {
             if let Some((_, term)) = self.editor_terminals.get_mut(ti) {
-                let _ = term.send(line.as_bytes());
-                return;
+                return term.send(line.as_bytes()).is_ok();
             }
         }
         self.show_bottom = true;
@@ -1852,8 +2399,11 @@ impl Workbench {
             self.open_new_terminal(&root, ctx);
         }
         if let Some(term) = self.active_term_mut() {
-            let _ = term.send(line.as_bytes());
+            let sent = term.send(line.as_bytes()).is_ok();
             self.term_canvas_focused = true;
+            sent
+        } else {
+            false
         }
     }
 
@@ -1890,7 +2440,7 @@ impl Workbench {
             }
             _ => format!("\"{rel}\""),
         };
-        self.send_command_to_active_terminal(ctx, &cmd);
+        let _ = self.send_command_to_active_terminal(ctx, &cmd);
     }
 
     fn run_selected_text_in_terminal(&mut self, ctx: &egui::Context) {
@@ -1912,7 +2462,7 @@ impl Workbench {
         };
         let trimmed = snippet.trim();
         if !trimmed.is_empty() {
-            self.send_command_to_active_terminal(ctx, trimmed);
+            let _ = self.send_command_to_active_terminal(ctx, trimmed);
         }
     }
 
@@ -2571,15 +3121,6 @@ impl Workbench {
                         .take(100)
                         .map(|c| c.rel_path.clone())
                         .collect();
-                    let port = self.router_port;
-                    let model = self.chat.model.clone();
-                    let api_key = self
-                        .router_state
-                        .store
-                        .list_api_keys()
-                        .into_iter()
-                        .next()
-                        .map(|k| k.key);
                     self.git_busy_label = "Generating commit message...".into();
                     self.git_ai_msg_job = Some(background(&ctx, move || {
                         let diff = git_output(root.clone(), &["diff", "--cached", "--stat"])
@@ -2588,55 +3129,12 @@ impl Workbench {
                             .unwrap_or_else(|| {
                                 git_output(root.clone(), &["diff", "--stat"]).unwrap_or_default()
                             });
-                        let patch = git_output(root.clone(), &["diff", "--cached", "--no-color"])
-                            .ok()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or_else(|| {
-                                git_output(root, &["diff", "--no-color"]).unwrap_or_default()
-                            });
-                        let clipped: String = patch.chars().take(6000).collect();
-                        if !model.is_empty() && !clipped.trim().is_empty() {
-                            let msgs = vec![
-                                serde_json::json!({
-                                    "role": "system",
-                                    "content": "Generate a concise Conventional Commit message (subject <= 72 chars, optional short body) from the git diff. Output only the commit message text with no markdown fences."
-                                }),
-                                serde_json::json!({
-                                    "role": "user",
-                                    "content": format!("Files:\n{}\n\nDiff:\n{}", files.join("\n"), clipped)
-                                }),
-                            ];
-                            if let Ok(reply) = crate::chat_panel::post_chat(
-                                port,
-                                api_key.as_deref(),
-                                model,
-                                msgs,
-                            ) {
-                                let cleaned = reply
-                                    .trim()
-                                    .trim_matches('`')
-                                    .trim()
-                                    .to_string();
-                                if !cleaned.is_empty() {
-                                    return Ok(cleaned);
-                                }
-                            }
-                        }
                         let proposal = CommitGenEngine::deduce_from_changed_files(&files, &diff);
                         Ok(proposal.to_formatted_message())
                     }));
                 }
                 ScmAction::AiCodeReview => {
                     let root = self.root.clone();
-                    let port = self.router_port;
-                    let model = self.chat.model.clone();
-                    let api_key = self
-                        .router_state
-                        .store
-                        .list_api_keys()
-                        .into_iter()
-                        .next()
-                        .map(|k| k.key);
                     self.git_busy_label = "Running AI Code Review...".into();
                     self.show_bottom = true;
                     self.bottom_tab = BottomTab::Output;
@@ -2646,29 +3144,6 @@ impl Workbench {
                     );
                     self.git_action_job = Some(background(&ctx, move || {
                         let diff = git_output(root, &["diff", "HEAD"]).unwrap_or_default();
-                        let clipped: String = diff.chars().take(12000).collect();
-                        if !model.is_empty() && !clipped.trim().is_empty() {
-                            let msgs = vec![
-                                serde_json::json!({
-                                    "role": "system",
-                                    "content": "Perform a thorough senior code review of this git diff. Report real bugs, security risks, edge cases, and concrete fixes concisely."
-                                }),
-                                serde_json::json!({
-                                    "role": "user",
-                                    "content": clipped
-                                }),
-                            ];
-                            if let Ok(reply) = crate::chat_panel::post_chat(
-                                port,
-                                api_key.as_deref(),
-                                model,
-                                msgs,
-                            ) {
-                                if !reply.trim().is_empty() {
-                                    return Ok(reply);
-                                }
-                            }
-                        }
                         let rep = CodeReviewEngine::analyze_diff(&diff);
                         Ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
                     }));
@@ -2994,7 +3469,7 @@ impl Workbench {
     pub(crate) fn editor(&mut self, ui: &mut egui::Ui) {
         let has_any_tab = !self.docs.is_empty()
             || !self.editor_terminals.is_empty()
-            || self.router_tab_open
+            || self.agents_tab_open
             || self.settings_tab_open
             || self.diff_tab.is_some();
         if !has_any_tab {
@@ -3021,7 +3496,7 @@ impl Workbench {
         let mut menu_outcome: Option<TabMenuOutcome> = None;
         let mut close_doc_idx = None;
         let mut close_term_idx = None;
-        let mut close_router = false;
+        let mut close_agents = false;
         let mut close_settings = false;
         let mut close_diff = false;
         let mut split_right_idx = None;
@@ -3165,34 +3640,24 @@ impl Workbench {
                             });
                         }
 
-                        if self.router_tab_open && (!single_tab_only || self.active_tab == Some(CenterTab::Router)) {
-                            let active = self.active_tab == Some(CenterTab::Router);
+                        if self.agents_tab_open && (!single_tab_only || self.active_tab == Some(CenterTab::Agents)) {
+                            let active = self.active_tab == Some(CenterTab::Agents);
                             let (main_resp, closed) = render_tab(
                                 ui,
-                                "__tab_router__",
-                                "Model",
-                                "Model",
-                                Some(UiIcon::HubotModel),
+                                "__tab_agents__",
+                                "Agents",
+                                "Agents",
+                                Some(UiIcon::Sparkle),
                                 false,
                                 active,
                                 &self.palette,
                             );
                             if main_resp.clicked() {
-                                self.active_tab = Some(CenterTab::Router);
+                                self.active_tab = Some(CenterTab::Agents);
                             }
                             if main_resp.middle_clicked() || closed {
-                                close_router = true;
+                                close_agents = true;
                             }
-                            main_resp.context_menu(|ui| {
-                                render_editor_tab_context_menu(
-                                    ui,
-                                    TabMenuTarget::Router,
-                                    None,
-                                    &root_ref,
-                                    has_split,
-                                    &mut menu_outcome,
-                                );
-                            });
                         }
 
                         if self.settings_tab_open && (!single_tab_only || self.active_tab == Some(CenterTab::Settings)) {
@@ -3429,7 +3894,6 @@ impl Workbench {
                         };
                     }
                 }
-                TabMenuOutcome::CloseRouter => close_router = true,
                 TabMenuOutcome::CloseSettings => close_settings = true,
                 TabMenuOutcome::CloseDiff => close_diff = true,
                 TabMenuOutcome::NewFile => self.new_file(),
@@ -3492,9 +3956,9 @@ impl Workbench {
             self.close_doc(i);
             return;
         }
-        if close_router {
-            self.router_tab_open = false;
-            if self.active_tab == Some(CenterTab::Router) {
+        if close_agents {
+            self.agents_tab_open = false;
+            if self.active_tab == Some(CenterTab::Agents) {
                 self.active_tab = if !self.docs.is_empty() {
                     Some(CenterTab::Doc(0))
                 } else if !self.editor_terminals.is_empty() {
@@ -3514,8 +3978,6 @@ impl Workbench {
                     Some(CenterTab::Doc(0))
                 } else if !self.editor_terminals.is_empty() {
                     Some(CenterTab::EditorTerminal(0))
-                } else if self.router_tab_open {
-                    Some(CenterTab::Router)
                 } else {
                     None
                 };
@@ -3914,20 +4376,24 @@ impl Workbench {
                     self.close_editor_terminal(ti);
                 }
             }
-            Some(CenterTab::Router) => {
-                let ctx_clone = ui.ctx().clone();
-                let r_events = self.router_view.render(
-                    ui,
-                    &self.router_state,
-                    self.router_port,
-                    self.logos.as_ref(),
-                    &self.palette,
-                );
-                for ev in r_events {
-                    match ev {
-                        RouterUiEvent::CopyText(text) => ctx_clone.copy_text(text),
-                        RouterUiEvent::ToggleTheme => self.toggle_theme_mode(&ctx_clone),
-                    }
+            Some(CenterTab::Agents) => {
+                let detected = self.chat.detected_agents.clone();
+                let selected = self.chat.selected_agent_id.clone();
+                let mut page_actions = Vec::new();
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        page_actions = render_agents_page(
+                            ui,
+                            &mut self.agents_page_state,
+                            &detected,
+                            &selected,
+                            &self.palette,
+                            self.logos.as_ref(),
+                        );
+                    });
+                for action in page_actions {
+                    self.handle_agents_page_action(ui.ctx(), action);
                 }
             }
             Some(CenterTab::Settings) => {
@@ -4405,6 +4871,11 @@ impl Workbench {
                             );
                             ui.selectable_value(
                                 &mut self.settings_subtab,
+                                SettingsSubTab::Languages,
+                                "Languages",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings_subtab,
                                 SettingsSubTab::Shortcuts,
                                 "Keyboard Shortcuts",
                             );
@@ -4627,6 +5098,114 @@ impl Workbench {
                                         }
                                     });
                                 });
+                        }
+                        SettingsSubTab::Languages => {
+                            ui.label(
+                                RichText::new(
+                                    "Built-in VS Code language associations. The search box above filters by name, id, suffix, or filename.",
+                                )
+                                .size(11.5)
+                                .color(self.palette.muted),
+                            );
+                            ui.add_space(8.0);
+                            let mut any_shown = false;
+                            for lang in dardcor_extensions::LANGUAGES {
+                                let matches_query = sq.is_empty()
+                                    || lang.id.to_ascii_lowercase().contains(&sq)
+                                    || lang.name.to_ascii_lowercase().contains(&sq)
+                                    || lang
+                                        .suffixes
+                                        .iter()
+                                        .any(|s| s.to_ascii_lowercase().contains(&sq))
+                                    || lang
+                                        .filenames
+                                        .iter()
+                                        .any(|s| s.to_ascii_lowercase().contains(&sq))
+                                    || lang
+                                        .filename_patterns
+                                        .iter()
+                                        .any(|s| s.to_ascii_lowercase().contains(&sq));
+                                if !matches_query {
+                                    continue;
+                                }
+                                any_shown = true;
+                                let lang_ext_id = format!("vscode:{}", lang.id);
+                                let enabled = self
+                                    .extensions_panel_state
+                                    .is_extension_enabled(&lang_ext_id);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let suffix_preview = if lang.suffixes.is_empty() {
+                                        String::new()
+                                    } else {
+                                        let joined = lang.suffixes.join(", ");
+                                        if joined.chars().count() > 42 {
+                                            format!(
+                                                "{}...",
+                                                joined.chars().take(41).collect::<String>()
+                                            )
+                                        } else {
+                                            joined
+                                        }
+                                    };
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(lang.name)
+                                                .size(12.0)
+                                                .color(self.palette.text)
+                                                .strong(),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                lang.id, suffix_preview
+                                            ))
+                                            .size(10.5)
+                                            .color(self.palette.muted),
+                                        );
+                                        if !lang.first_line.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "First line: {}",
+                                                    lang.first_line
+                                                ))
+                                                .size(10.0)
+                                                .color(self.palette.muted),
+                                            );
+                                        }
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(if enabled {
+                                                            "Disable"
+                                                        } else {
+                                                            "Enable"
+                                                        })
+                                                        .size(10.5),
+                                                    )
+                                                    .min_size(Vec2::new(68.0, 22.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.extensions_panel_state
+                                                    .toggle_extension_enabled(&lang_ext_id);
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.separator();
+                            }
+                            if !any_shown {
+                                ui.label(
+                                    RichText::new("Tidak ada bahasa yang cocok.")
+                                        .size(11.5)
+                                        .color(self.palette.muted),
+                                );
+                            }
                         }
                         SettingsSubTab::Shortcuts => {
                             if let Some(target_cmd) = self.rebind_target.clone() {
@@ -4964,7 +5543,7 @@ impl Workbench {
                                         self.show_bottom = true;
                                         self.bottom_tab = BottomTab::Terminal;
                                     }
-                                    _ => self.open_router_tab(),
+                                    _ => self.open_agents_tab(),
                                 }
                             }
                         });
@@ -6657,7 +7236,7 @@ impl Workbench {
                 self.show_bottom = !self.show_bottom;
                 self.bottom_tab = BottomTab::Terminal;
             }
-            PaletteAction::OpenRouterDashboard => self.open_router_tab(),
+            PaletteAction::OpenAgentsDashboard => self.open_agents_tab(),
             PaletteAction::OpenFile => self.pick_file(),
             PaletteAction::NewFile => self.new_file(),
             PaletteAction::SaveFile => self.save(),
@@ -6816,7 +7395,7 @@ impl Workbench {
             self.persist_settings();
         }
         if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
-            self.open_router_tab();
+            self.open_agents_tab();
         }
         if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E) {
             self.sidebar = true;
@@ -7167,7 +7746,6 @@ impl Workbench {
                 }
             }
             self.editor_terminals.clear();
-            self.router_tab_open = false;
             self.settings_tab_open = false;
             self.diff_tab = None;
             self.active_tab = None;
@@ -7622,7 +8200,11 @@ impl Workbench {
         }
         if ui.button("Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
             ui.close_menu();
-            self.open_router_tab();
+            self.open_agents_tab();
+        }
+        if ui.button("Agents (ACP)").clicked() {
+            ui.close_menu();
+            self.open_agents_tab();
         }
         ui.separator();
         if ui.button("Problems").clicked() {
@@ -8129,7 +8711,7 @@ impl Workbench {
         }
         if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
             ui.close_menu();
-            self.open_router_tab();
+            self.open_agents_tab();
         }
         if ui.button("View License").clicked() {
             ui.close_menu();
@@ -8676,12 +9258,8 @@ impl Workbench {
                                     self.chat.show_history = true;
                                 }
                                 ui.separator();
-                                if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
-                                    self.open_router_tab();
-                                }
-                                if ui.button("Manage Providers (148)").clicked() {
-                                    self.router_view.section = RouterSection::Providers;
-                                    self.open_router_tab();
+                                if ui.button("Agents (ACP)").clicked() {
+                                    self.open_agents_tab();
                                 }
                                 if ui.button("Chat Settings   Ctrl+,").clicked() {
                                     self.open_settings_tab();
@@ -8834,9 +9412,6 @@ impl Workbench {
                                     self.overlays.open_theme_picker(&root, self.palette.name);
                                 }
                                 ui.separator();
-                                if ui.button("Open Model (Dardcor Router)   Ctrl+Shift+R").clicked() {
-                                    self.open_router_tab();
-                                }
                                 if ui.button("Toggle Dark / Light Theme").clicked() {
                                     self.toggle_theme_mode(ctx);
                                 }
@@ -8903,17 +9478,13 @@ impl Workbench {
                         egui::PopupCloseBehavior::CloseOnClick,
                         |ui| {
                             ui.set_min_width(210.0);
-                            if ui.button("Open Model (Dardcor Router)").clicked() {
-                                self.open_router_tab();
+                            if ui.button("Agents (ACP)").clicked() {
+                                self.open_agents_tab();
                             }
                             if ui.button("Switch Workspace Folder...").clicked() {
                                 if let Some(path) = self.dialog().pick_folder() {
                                     self.change_workspace(&path);
                                 }
-                            }
-                            if ui.button("Connect Cloud Tunnel (Endpoint)").clicked() {
-                                self.router_view.section = RouterSection::Endpoint;
-                                self.open_router_tab();
                             }
                         },
                     );
@@ -9078,14 +9649,14 @@ impl Workbench {
                         if status_item(
                             ui,
                             Some(UiIcon::HubotModel),
-                            "Model",
+                            &self.chat.selected_agent_label(),
                             bar_fg,
                             &self.palette,
-                            "Open Model Management (Dardcor Router)",
+                            "Open Agents (ACP)",
                         )
                         .clicked()
                         {
-                            self.open_router_tab();
+                            self.open_agents_tab();
                         }
 
                         if let Some(idx) = self.active_doc_index() {
@@ -9848,7 +10419,6 @@ impl Workbench {
                                     if ui.button("Forward a Port").clicked() {
                                         if let Ok(p) = self.port_add_input.trim().parse::<u16>() {
                                             if p > 0
-                                                && p != self.router_port
                                                 && !self.forwarded_ports.iter().any(|e| e.port == p)
                                             {
                                                 let lbl = if self.port_label_input.trim().is_empty() {
@@ -9870,35 +10440,6 @@ impl Workbench {
                                 });
                                 ui.add_space(6.0);
                                 ScrollArea::vertical().id_salt("ports_scroll").show(ui, |ui| {
-                                    let router_url = format!("http://127.0.0.1:{}", self.router_port);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(":{}", self.router_port))
-                                                .monospace()
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(74, 222, 128))
-                                                .strong(),
-                                        );
-                                        ui.label(
-                                            RichText::new("Dardcor AI Router (Active)")
-                                                .size(12.0)
-                                                .color(self.palette.text),
-                                        );
-                                        ui.label(
-                                            RichText::new(&router_url)
-                                                .monospace()
-                                                .size(11.0)
-                                                .color(self.palette.muted),
-                                        );
-                                        if ui.small_button("Open in Browser").clicked() {
-                                            let _ = open_external_url(&router_url);
-                                        }
-                                        if ui.small_button("Copy Address").clicked() {
-                                            ui.ctx().copy_text(router_url);
-                                            self.status = "Copied router address".into();
-                                        }
-                                    });
-                                    ui.separator();
                                     let mut remove_idx: Option<usize> = None;
                                     for (idx, entry) in self.forwarded_ports.iter().enumerate() {
                                         let url = format!("{}://127.0.0.1:{}", entry.protocol, entry.port);
@@ -10626,7 +11167,17 @@ impl eframe::App for Workbench {
         }
         ctx.request_repaint_after(Duration::from_secs(4));
 
+        #[cfg(not(test))]
+        if self.chat_visible {
+            self.chat.kick_acp_model_preload(&self.root);
+        }
         self.poll_language_server();
+        for work in self.chat.take_acp_fs_pending() {
+            self.handle_acp_fs_work(work);
+        }
+        for work in self.chat.take_acp_terminal_pending() {
+            self.handle_acp_terminal_work(work);
+        }
         if let Some(err) = self.chat.poll() {
             self.status = err;
         }
@@ -10768,6 +11319,15 @@ impl eframe::App for Workbench {
                 Err(e) => self.status = format!("Diagnostics failed: {e}"),
             }
         }
+        if let Some((id, text)) = poll_agent_probe(&mut self.acp_probe_job) {
+            let level = if text.starts_with("Gagal:") {
+                NotificationLevel::Error
+            } else {
+                NotificationLevel::Info
+            };
+            self.agents_page_state.set_probe_log(&id, text.clone());
+            self.push_notification(level, text);
+        }
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
                 if path.is_dir() {
@@ -10795,9 +11355,10 @@ impl eframe::App for Workbench {
         if self.sidebar {
             let screen_w = ctx.screen_rect().width().max(480.0);
             let max_left = (screen_w * 0.36).clamp(180.0, 520.0);
+            let sidebar_w = self.sidebar_width.clamp(170.0, max_left);
             egui::SidePanel::left("primary_sidebar")
-                .default_width(250.0_f32.min(max_left))
-                .width_range(170.0..=max_left)
+                .exact_width(sidebar_w)
+                .resizable(false)
                 .frame(egui::Frame::none().fill(self.palette.sidebar))
                 .show(ctx, |ui| {
                     let sb_rect = ui.max_rect();
@@ -10958,6 +11519,35 @@ impl eframe::App for Workbench {
                     Panel::Debug => self.debug_panel(ui),
                     Panel::Extensions => self.extensions_panel(ui),
                 }
+                    // App-managed resize handle: the width only changes while
+                    // this handle is actually being dragged. egui's own panel
+                    // resize is disabled above so content/hover repaints can
+                    // never widen the sidebar on their own.
+                    let handle_rect = Rect::from_x_y_ranges(
+                        (sb_rect.right() - 6.0)..=sb_rect.right(),
+                        sb_rect.y_range(),
+                    );
+                    let handle_id =
+                        ui.make_persistent_id("primary_sidebar_resize_handle");
+                    let handle_resp =
+                        ui.interact(handle_rect, handle_id, Sense::drag());
+                    if handle_resp.hovered() || handle_resp.dragged() {
+                        ui.ctx()
+                            .set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        ui.painter().vline(
+                            handle_rect.right() - 0.5,
+                            handle_rect.y_range(),
+                            Stroke::new(1.0_f32, self.palette.accent),
+                        );
+                    }
+                    if handle_resp.dragged() {
+                        self.sidebar_width = (self.sidebar_width
+                            + handle_resp.drag_delta().x)
+                            .clamp(170.0, max_left);
+                    }
+                    if handle_resp.drag_stopped() {
+                        self.persist_settings();
+                    }
                 });
         }
 
@@ -11037,8 +11627,6 @@ impl eframe::App for Workbench {
                 let events = self.chat.render(
                     ui,
                     ChatRenderCtx {
-                        router_state: &self.router_state,
-                        router_port: self.router_port,
                         workspace_root: &self.root,
                         active_file_info: active_info,
                         logos: self.logos.as_ref(),
@@ -11054,7 +11642,7 @@ impl eframe::App for Workbench {
                         ChatEvent::ToggleMaximize => {
                             ctx.request_repaint();
                         }
-                        ChatEvent::OpenRouterDashboard => self.open_router_tab(),
+                        ChatEvent::OpenAgentsPage => self.open_agents_tab(),
                         ChatEvent::CopyText(s) => {
                             ctx.copy_text(s);
                             self.push_notification(NotificationLevel::Info, "Copied to clipboard");
@@ -12228,11 +12816,12 @@ impl Workbench {
                         .join(", ")
                 }
             }
-            "router" => {
-                let s = self.router_state.store.get_usage_stats();
+            "agents" => {
+                let label = self.chat.selected_agent_label();
                 format!(
-                    "port={} | active_conns={} | total_requests={}",
-                    self.router_port, s["active_connections"], s["total_requests"]
+                    "agent={} | detected={}",
+                    label,
+                    self.chat.detected_agents.len()
                 )
             }
             "clear" => {
@@ -12249,6 +12838,54 @@ impl Workbench {
                 format!("Evaluated '{cmd}': not defined in active scope. Type 'help' for commands.")
             }
         }
+    }
+}
+
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn slice_lines(text: &str, line: Option<u64>, limit: Option<u64>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = line
+        .map(|l| l.saturating_sub(1) as usize)
+        .unwrap_or(0)
+        .min(lines.len());
+    let count = limit.map(|l| l as usize).unwrap_or(usize::MAX);
+    lines[start..]
+        .iter()
+        .take(count)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn refresh_acp_terminal_exit(proc: &mut AcpTerminalProc) {
+    if proc.exited.is_some() {
+        return;
+    }
+    if let Ok(Some(status)) = proc.child.try_wait() {
+        proc.exited = Some((status.exit_code() as u64, status.success()));
     }
 }
 
@@ -12802,48 +13439,51 @@ fn resolve_conflict_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat_panel::post_chat;
-    use std::io::{BufRead, BufReader, Read, Write};
 
     #[test]
-    fn chat_round_trip_uses_loopback_key_and_model() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut header = String::new();
-            while !header.ends_with("\r\n\r\n") {
-                assert!(reader.read_line(&mut header).unwrap() > 0);
-            }
-            assert!(header.starts_with("POST /v1/chat/completions "));
-            assert!(header
-                .to_lowercase()
-                .contains("authorization: bearer local-fixture"));
-            let len: usize = header
-                .lines()
-                .find_map(|l| {
-                    l.to_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse().unwrap())
-                })
-                .unwrap();
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(payload["model"], "fixture/model");
-            assert_eq!(payload["messages"][0]["content"], "hello");
-            let reply = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
-        });
-        let answer = post_chat(
-            port,
-            Some("local-fixture"),
-            "fixture/model".into(),
-            vec![serde_json::json!({"role":"user","content":"hello"})],
+    fn login_command_maps_known_agents_and_falls_back_to_id_login() {
+        assert_eq!(login_command_for("opencode"), "opencode auth login");
+        assert_eq!(login_command_for("antigravity"), "agy login");
+        assert_eq!(login_command_for("codex"), "codex login");
+        assert_eq!(login_command_for("claude-code"), "claude auth login");
+        assert_eq!(login_command_for("gemini-cli"), "gemini auth login");
+        assert_eq!(
+            login_command_for("my-custom-agent"),
+            "my-custom-agent login"
         );
-        server.join().unwrap();
-        assert_eq!(answer.unwrap(), "ok");
+        assert_eq!(
+            login_command_for("bad id; rm -rf /"),
+            "'bad id; rm -rf /' login"
+        );
+        assert_eq!(login_command_for("it's"), "'it'\\''s' login");
+
+        // Every registry template must have a dedicated mapping.
+        for def in crate::acp_agents::builtin_templates() {
+            assert!(
+                known_login_command(&def.id).is_some(),
+                "missing login mapping for registry agent {}",
+                def.id
+            );
+        }
+    }
+
+    #[test]
+    fn poll_agent_probe_reports_result_and_disconnect() {
+        let (tx, rx) = mpsc::channel();
+        let mut job = Some(("agent-a".to_string(), rx));
+        tx.send(("agent-a".to_string(), "OK probe".to_string())).unwrap();
+        assert_eq!(
+            poll_agent_probe(&mut job),
+            Some(("agent-a".to_string(), "OK probe".to_string()))
+        );
+        assert!(job.is_none());
+
+        let (_tx, rx) = mpsc::channel::<(String, String)>();
+        let mut job = Some(("agent-b".to_string(), rx));
+        drop(_tx);
+        let result = poll_agent_probe(&mut job);
+        assert_eq!(result.map(|(id, text)| (id, text.starts_with("Gagal")),), Some(("agent-b".to_string(), true)));
+        assert!(job.is_none());
     }
 
     #[test]
@@ -12906,23 +13546,6 @@ mod tests {
         assert!(app.logos.as_ref().unwrap().provider_icon("gemini-web").is_some());
         assert!(app.logos.as_ref().unwrap().provider_icon("codex").is_some());
 
-        let all_router_sections = [
-            RouterSection::Usage,
-            RouterSection::Endpoint,
-            RouterSection::Providers,
-            RouterSection::Combos,
-            RouterSection::Quota,
-            RouterSection::TokenSaver,
-            RouterSection::CliTools,
-            RouterSection::Translator,
-            RouterSection::MediaProviders,
-            RouterSection::ProxyPools,
-            RouterSection::Skills,
-            RouterSection::ConsoleLog,
-            RouterSection::Mitm,
-            RouterSection::Settings,
-        ];
-
         for dark_pass in [true, false] {
             if !dark_pass {
                 app.toggle_theme_mode(&ctx);
@@ -12931,7 +13554,7 @@ mod tests {
                 match tab_mode {
                     0 => app.activate_doc(0),
                     1 => app.open_settings_tab(),
-                    _ => app.open_router_tab(),
+                    _ => app.open_agents_tab(),
                 }
                 let _ = ctx.run(Default::default(), |ctx| {
                     app.render_title_bar(ctx);
@@ -12942,13 +13565,10 @@ mod tests {
             }
         }
 
-        app.open_router_tab();
-        for sec in all_router_sections {
-            app.router_view.section = sec;
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.editor(ui));
-            });
-        }
+        app.open_agents_tab();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui));
+        });
 
         app.git_staged.push(GitFileChange {
             code: "M".into(),
@@ -13031,9 +13651,8 @@ mod tests {
 
     #[test]
     fn tab_bar_and_split_direction_settings_roundtrip() {
-        let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
-        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let mut app = Workbench::open_with_state(root.path()).unwrap();
         app.tab_bar_mode = TabBarMode::Single;
         assert_eq!(app.tab_bar_mode, TabBarMode::Single);
         app.editor_actions_pos = EditorActionsPos::Title;
@@ -13054,9 +13673,8 @@ mod tests {
 
     #[test]
     fn sticky_scroll_inline_chat_and_status_pickers_work() {
-        let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
-        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let mut app = Workbench::open_with_state(root.path()).unwrap();
         let sym_a = OutlineSymbol {
             name: "alpha".into(),
             kind: "fn",
@@ -13137,9 +13755,8 @@ mod tests {
 
     #[test]
     fn activity_bar_compact_hide_views_and_breakpoints_toggle_work() {
-        let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
-        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let mut app = Workbench::open_with_state(root.path()).unwrap();
         assert!(!app.activity_bar_compact);
         assert_eq!(activity_bar_width(app.activity_bar_compact), 48.0);
         app.activity_bar_compact = true;
@@ -13177,9 +13794,8 @@ mod tests {
 
     #[test]
     fn ports_tab_debug_console_and_keybindings_roundtrip_work() {
-        let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
-        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let mut app = Workbench::open_with_state(root.path()).unwrap();
 
         app.bottom_tab = BottomTab::Ports;
         assert!(app.bottom_tab == BottomTab::Ports);
@@ -13230,9 +13846,8 @@ mod tests {
             Some("before\nours\ntheirs\nafter\n")
         );
 
-        let router = AppState::in_memory();
         let root = tempfile::tempdir().unwrap();
-        let mut app = Workbench::open_with_state(root.path(), router, 25128).unwrap();
+        let mut app = Workbench::open_with_state(root.path()).unwrap();
         app.find_preserve_case = true;
         assert!(app.find_options().preserve_case);
         assert!(app.editor_settings.show_indent_guides);

@@ -234,10 +234,42 @@ impl ExtensionsPanelState {
             });
 
         let (eff_filter, q) = parse_filter_query(&self.query, self.filter);
+        let force_open = !q.is_empty();
+        let builtin_open_now = force_open || self.builtin_open;
+        let wasm_open_now = force_open || self.wasm_open;
+        let themes_open_now = force_open || self.themes_open;
+        let builtin_match_count = dardcor_extensions::BUILTINS
+            .iter()
+            .filter(|ext| {
+                let enabled = self.is_extension_enabled(ext.name());
+                match eff_filter {
+                    ExtensionFilter::Enabled if !enabled => false,
+                    ExtensionFilter::Disabled if enabled => false,
+                    _ => builtin_matches(ext.name(), ext.commands(), &q),
+                }
+            })
+            .count();
+        let wasm_match_count = wasm_exts
+            .iter()
+            .filter(|ext| {
+                let wasm_id = format!("wasm:{}", ext.manifest.name);
+                let enabled = self.is_extension_enabled(&wasm_id);
+                match eff_filter {
+                    ExtensionFilter::Enabled if !enabled => false,
+                    ExtensionFilter::Disabled if enabled => false,
+                    _ => wasm_matches(&ext.manifest.name, &ext.manifest.commands, &q),
+                }
+            })
+            .count();
+        let theme_match_count = dardcor_extensions::THEMES
+            .iter()
+            .filter(|theme| q.is_empty() || text_matches(&[theme.name.to_ascii_lowercase(), theme.label.to_ascii_lowercase()], &q))
+            .count();
 
         ScrollArea::vertical()
             .id_salt("ext_panel_v2_scroll")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 if matches!(
                     eff_filter,
@@ -250,13 +282,13 @@ impl ExtensionsPanelState {
                 ) {
                     if ext_section_bar(
                         ui,
-                        &format!("BUILT-IN RUST ({})", dardcor_extensions::BUILTINS.len()),
-                        self.builtin_open,
+                        &format!("BUILT-IN EXTENSIONS ({builtin_match_count})"),
+                        builtin_open_now,
                         palette,
                     ) {
                         self.builtin_open = !self.builtin_open;
                     }
-                    if self.builtin_open {
+                    if builtin_open_now {
                         egui::Frame::none()
                             .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                             .show(ui, |ui| {
@@ -269,9 +301,7 @@ impl ExtensionsPanelState {
                                     if matches!(eff_filter, ExtensionFilter::Disabled) && enabled {
                                         continue;
                                     }
-                                    if !q.is_empty()
-                                        && !ext_id.to_ascii_lowercase().contains(&q)
-                                    {
+                                    if !builtin_matches(ext_id, ext.commands(), &q) {
                                         continue;
                                     }
                                     let is_expanded =
@@ -351,11 +381,17 @@ impl ExtensionsPanelState {
                                                     ),
                                                     |ui| {
                                                         if ui
-                                                            .small_button(if enabled {
-                                                                "Disable"
-                                                            } else {
-                                                                "Enable"
-                                                            })
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(if enabled {
+                                                                        "Disable"
+                                                                    } else {
+                                                                        "Enable"
+                                                                    })
+                                                                    .size(10.5),
+                                                                )
+                                                                .min_size(Vec2::new(68.0, 22.0)),
+                                                            )
                                                             .clicked()
                                                         {
                                                             self.toggle_extension_enabled(ext_id);
@@ -380,33 +416,34 @@ impl ExtensionsPanelState {
                                                         .size(10.0)
                                                         .color(palette.muted),
                                                 );
-                                            }
-                                            ui.add_space(5.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                for cmd in ext.commands() {
-                                                    if ui
-                                                        .add_enabled(
-                                                            has_active_doc && enabled,
-                                                            egui::Button::new(
-                                                                RichText::new(cmd.title).size(10.8),
-                                                            ),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        actions.push(
-                                                            ExtensionsPanelAction::RunBuiltinCommand(
-                                                                cmd.id,
-                                                            ),
-                                                        );
+                                                ui.add_space(5.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for cmd in ext.commands() {
+                                                        if ui
+                                                            .add_enabled(
+                                                                has_active_doc && enabled,
+                                                                egui::Button::new(
+                                                                    RichText::new(cmd.title).size(10.8),
+                                                                ),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            actions.push(
+                                                                ExtensionsPanelAction::RunBuiltinCommand(
+                                                                    cmd.id,
+                                                                ),
+                                                            );
+                                                        }
                                                     }
-                                                }
-                                            });
+                                                });
+                                            }
                                         });
                                     ui.add_space(4.0);
                                 }
                             });
                     }
                 }
+
 
                 if matches!(
                     eff_filter,
@@ -418,13 +455,13 @@ impl ExtensionsPanelState {
                 ) {
                     if ext_section_bar(
                         ui,
-                        &format!("RUST WASM PLUGINS ({})", wasm_exts.len()),
-                        self.wasm_open,
+                        &format!("WASM EXTENSIONS ({wasm_match_count})"),
+                        wasm_open_now,
                         palette,
                     ) {
                         self.wasm_open = !self.wasm_open;
                     }
-                    if self.wasm_open {
+                    if wasm_open_now {
                         egui::Frame::none()
                             .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
@@ -459,9 +496,11 @@ impl ExtensionsPanelState {
                                         {
                                             continue;
                                         }
-                                        if !q.is_empty()
-                                            && !ext.manifest.name.to_ascii_lowercase().contains(&q)
-                                        {
+                                        if !wasm_matches(
+                                            &ext.manifest.name,
+                                            &ext.manifest.commands,
+                                            &q,
+                                        ) {
                                             continue;
                                         }
                                         let is_expanded =
@@ -510,11 +549,17 @@ impl ExtensionsPanelState {
                                                                 );
                                                             }
                                                             if ui
-                                                                .small_button(if enabled {
-                                                                    "Disable"
-                                                                } else {
-                                                                    "Enable"
-                                                                })
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new(if enabled {
+                                                                            "Disable"
+                                                                        } else {
+                                                                            "Enable"
+                                                                        })
+                                                                        .size(10.5),
+                                                                    )
+                                                                    .min_size(Vec2::new(68.0, 22.0)),
+                                                                )
                                                                 .clicked()
                                                             {
                                                                 self.toggle_extension_enabled(
@@ -535,25 +580,26 @@ impl ExtensionsPanelState {
                                                         .size(10.5)
                                                         .color(palette.muted),
                                                     );
-                                                }
-                                                ui.horizontal_wrapped(|ui| {
-                                                    for cmd in &ext.manifest.commands {
-                                                        if ui
-                                                            .add_enabled(
-                                                                has_active_doc && enabled,
-                                                                egui::Button::new(&cmd.title),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            actions.push(
-                                                                ExtensionsPanelAction::RunWasmCommand {
-                                                                    ext_idx: idx,
-                                                                    cmd_id: cmd.id.clone(),
-                                                                },
-                                                            );
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for cmd in &ext.manifest.commands {
+                                                            if ui
+                                                                .add_enabled(
+                                                                    has_active_doc && enabled,
+                                                                    egui::Button::new(&cmd.title),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                actions.push(
+                                                                    ExtensionsPanelAction::RunWasmCommand {
+                                                                        ext_idx: idx,
+                                                                        cmd_id: cmd.id.clone(),
+                                                                    },
+                                                                );
+                                                            }
                                                         }
-                                                    }
-                                                });
+                                                    });
+                                                }
                                             });
                                         ui.add_space(4.0);
                                     }
@@ -568,19 +614,25 @@ impl ExtensionsPanelState {
                 ) {
                     if ext_section_bar(
                         ui,
-                        &format!("COLOR THEMES ({})", dardcor_extensions::THEMES.len()),
-                        self.themes_open,
+                        &format!("THEME EXTENSIONS ({theme_match_count})"),
+                        themes_open_now,
                         palette,
                     ) {
                         self.themes_open = !self.themes_open;
                     }
-                    if self.themes_open {
+                    if themes_open_now {
                         egui::Frame::none()
                             .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                             .show(ui, |ui| {
                                 for theme in dardcor_extensions::THEMES {
                                     if !q.is_empty()
-                                        && !theme.name.to_ascii_lowercase().contains(&q)
+                                        && !text_matches(
+                                            &[
+                                                theme.name.to_ascii_lowercase(),
+                                                theme.label.to_ascii_lowercase(),
+                                            ],
+                                            &q,
+                                        )
                                     {
                                         continue;
                                     }
@@ -657,6 +709,40 @@ impl ExtensionsPanelState {
 
         actions
     }
+}
+
+fn text_matches(haystacks: &[String], q: &str) -> bool {
+    q.is_empty() || haystacks.iter().any(|h| h.contains(q))
+}
+
+fn builtin_matches(name: &str, commands: &[dardcor_extensions::Command], q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    if name.to_ascii_lowercase().contains(q) {
+        return true;
+    }
+    commands.iter().any(|cmd| {
+        cmd.id.to_ascii_lowercase().contains(q)
+            || cmd.title.to_ascii_lowercase().contains(q)
+    })
+}
+
+fn wasm_matches(
+    name: &str,
+    commands: &[dardcor_extensions::wasm::CommandInfo],
+    q: &str,
+) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    if name.to_ascii_lowercase().contains(q) {
+        return true;
+    }
+    commands.iter().any(|cmd| {
+        cmd.id.to_ascii_lowercase().contains(q)
+            || cmd.title.to_ascii_lowercase().contains(q)
+    })
 }
 
 pub fn parse_filter_query(raw: &str, current: ExtensionFilter) -> (ExtensionFilter, String) {
@@ -742,6 +828,19 @@ mod tests {
         let (f4, q4) = parse_filter_query("@recommended", ExtensionFilter::All);
         assert!(f4 == ExtensionFilter::Recommended);
         assert_eq!(q4, "");
+    }
+
+    #[test]
+    fn test_extension_search_matches_commands_and_language_suffixes() {
+        let ext = dardcor_extensions::BUILTINS[0];
+        assert!(builtin_matches(ext.name(), ext.commands(), "json"));
+        assert!(builtin_matches(ext.name(), ext.commands(), "format"));
+        assert!(!builtin_matches(ext.name(), ext.commands(), "python"));
+
+        assert!(text_matches(
+            &["dark modern".to_string(), "dark modern".to_string()],
+            "dark"
+        ));
     }
 
     #[test]

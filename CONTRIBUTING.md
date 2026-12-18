@@ -18,14 +18,13 @@ Before building Dardcor Code locally, ensure you have the following installed:
 
 | Requirement | Recommended Version | Notes |
 |-------------|---------------------|-------|
-| **Node.js** | v20.x or v24.x | Required JavaScript runtime |
-| **npm** | v10.x or later | Package manager bundled with Node.js |
-| **Python** | 3.9+ | Required by `node-gyp` to compile native modules (`node-pty`) |
+| **Rust** | stable, with Cargo | Builds the native desktop application |
+| **Node.js / npm** | v20.x or later / v10.x or later | Only to run the `npm` wrapper scripts, which invoke Cargo |
 | **Git** | 2.30+ | Source code version control |
 
 ### Native Build Tools by OS
-- **Windows**: Install the Visual Studio C++ Build Tools (via `npm install --global --production windows-build-tools` or Visual Studio Installer with the "Desktop development with C++" workload).
-- **Linux (Ubuntu/Debian)**: `sudo apt-get install build-essential libsecret-1-dev libx11-dev libxkbfile-dev`
+- **Windows**: Install the Visual Studio C++ Build Tools (MSVC toolchain used by Rust), via the Visual Studio Installer with the "Desktop development with C++" workload.
+- **Linux (Ubuntu/Debian)**: `sudo apt-get install build-essential` plus the graphics/X11 development libraries required by the native GUI crates.
 - **macOS**: `xcode-select --install`
 
 ---
@@ -38,63 +37,50 @@ Before building Dardcor Code locally, ensure you have the following installed:
    cd Dardcor-Code
    ```
 
-2. **Install project dependencies:**
+2. **Build the project:**
    ```bash
-   npm install
+   npm run build
    ```
+   (`npm run build` runs `cargo build --release -p dardcor-code`.)
 
-3. **Compile the project:**
-   To compile all components (client workbench, copilot extension, and local AI router):
-   ```bash
-   npm run compile
-   ```
-
-4. **Launch Dardcor Code:**
+3. **Launch Dardcor Code:**
    ```bash
    npm start
    ```
+   (`npm start` runs `cargo run --release -p dardcor-code -- .`.)
 
 ---
 
 ## Development Workflow & Scripts
 
-For daily development, you do not need to rebuild the entire application every time. Use the targeted scripts below:
+The `npm` scripts are thin wrappers around Cargo (see `package.json`):
 
-### Compilation Scripts
-- `npm run compile-client` — Compiles the workbench, Monaco editor, and renderer sources.
-- `npm run compile-dardcor-chat` — Compiles the Dardcor chat extension located in `extensions/dardcor/`.
-- `npm run compile-router` — Builds the standalone Next.js AI router application in `.dardcor-router/`.
-- `npm run watch-client` — Starts an incremental file watcher for the client; re-compiles modified files automatically.
-
-### Code Quality & Hygiene
-- `npm run hygiene` — Runs repository-wide hygiene checks (whitespace, copyright headers, disallowed dependencies).
-- `npm run eslint` — Lints TypeScript and JavaScript source files.
-- `npm run stylelint` — Lints CSS and layout styles.
-- `npm run typecheck-client` — Runs TypeScript compiler checks without emitting files.
+### Build & Run
+- `npm start` — Launches the GUI: `cargo run --release -p dardcor-code -- .`
+- `npm run build` — Builds the release binary: `cargo build --release -p dardcor-code`
 
 ### Testing
-- `npm run test-node` — Runs unit tests in a Node.js test environment.
-- `npm run test-browser` — Runs browser/renderer unit tests using Playwright.
-- `npm run smoketest` — Executes end-to-end smoke tests to ensure workbench launch and UI stability.
+- `npm test` — Runs the workspace test suite: `cargo test --workspace`
 
 ---
 
 ## Project Structure Overview
 
+Dardcor Code is a Rust workspace; the main crates under `crates/` are:
+
 ```
 Dardcor-Code/
-├── .dardcor-router/        # Standalone Next.js AI router & visual node interface (port 25128)
-├── build/                  # Build scripts, packaging logic, and Gulp tasks
-├── extensions/             # Built-in extensions (including extensions/dardcor for AI Chat)
-├── public/                 # Static assets, application icons, and preview screenshots
-├── scripts/                # Development startup and maintenance scripts
-├── src/                    # Core application source code
-│   └── dc/
-│       ├── base/           # Common utilities, URI handlers, cancelation tokens, event emitters
-│       ├── platform/       # Service contracts, storage, logging, and environment abstractions
-│       └── workbench/      # Workbench layout, editor groups, terminal host, chat panel, status bar
-├── package.json            # Root dependencies and script definitions
-└── README.md               # Project documentation and showcase
+├── crates/
+│   ├── dardcor-editor/         # GUI workbench and ACP client
+│   ├── dardcor-agent-engine/
+│   ├── dardcor-tools/
+│   ├── dardcor-buffer/
+│   ├── dardcor-storage/
+│   ├── dardcor-extensions/
+│   └── dardcor-code/           # The dardcor-code binary
+├── public/                     # Static assets, application icons, and preview screenshots
+├── package.json                # npm wrappers around the Cargo commands above
+└── README.md                   # Project documentation and showcase
 ```
 
 ---
@@ -133,10 +119,9 @@ Dardcor-Code/
    - `perf: optimize Monaco editor tokenization caching`
 
 3. **Verify Locally Before Opening a PR:**
-   - [ ] Application compiles successfully (`npm run compile-client`).
-   - [ ] Hygiene and linting pass (`npm run hygiene`).
-   - [ ] Relevant tests pass without regression.
-   - [ ] No temporary debug statements (`console.log`) or secrets committed.
+   - [ ] Application builds successfully (`npm run build`).
+   - [ ] Relevant tests pass without regression (`npm test`).
+   - [ ] No temporary debug statements or secrets committed.
 
 4. **Open the Pull Request:**
    - Provide a concise description of the motivation and changes made.

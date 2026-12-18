@@ -3,22 +3,21 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 use crate::{
+    acp_agents::{detect_agents, AgentDef, DetectedAgent, BUILTIN_AGENT_ID},
+    acp_client::{
+        config_options_from_result, current_model_from_new_result, models_from_new_result,
+        session_id_from_result,
+        AcpClientHandle, AcpConfigOption, AcpEvent, AcpModelOption,
+    },
     icons::{icon_button, paint_ui_icon, ui_icon_glyph, LogoTextures, UiIcon},
     scm::draw_indeterminate_progress_bar,
-    search::{path_matches_glob_filter, search_with_options, SearchOptions},
     theme::{codicon_font, ThemePalette},
 };
 use dardcor_agent_engine::{
-    CheckpointManager, CodeBlockProcessor, CodeReviewEngine, ContextCompactor, ContextPacker,
-    DiagnosticEngine, DoomLoopDetector, IgnoreRuleSet, NetworkRetry, PromptFile, PromptFileParser,
-    RetryOptions, RiskLevel, RuleItem, RuleLoader, SafetyConfig, SafetyGuard, SmartEditOptions,
-    SmartEditor, SnapshotTracker, TerminalSecurityGuard, WorkspaceIndex,
+    CodeBlockProcessor, ContextCompactor, ContextPacker, PromptFile, PromptFileParser, RuleItem,
+    RuleLoader, SnapshotTracker,
 };
-use dardcor_router::AppState;
-use dardcor_tools::{
-    DirectoryTreeScanner, FsTools, GitInspector, PatchActionType, PatchParser, TodoItem,
-    TodoListManager, TodoStatus, TreeScannerOptions, WebFetchTool,
-};
+use dardcor_tools::{TodoItem, TodoStatus};
 use eframe::egui::{
     self, text::LayoutJob, Color32, FontId, Key, Modifiers, Pos2, RichText, Rounding, ScrollArea,
     Sense, Stroke, TextFormat, Vec2,
@@ -26,16 +25,12 @@ use eframe::egui::{
 use egui_extras::syntax_highlighting::{highlight, CodeTheme};
 use ignore::WalkBuilder;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::ToSocketAddrs;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, Receiver, Sender, TryRecvError},
-    Arc, Mutex, OnceLock,
+    mpsc::{self, Receiver, Sender},
+    Arc,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,39 +58,7 @@ const BUILTIN_SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/memory", "Inspect or update persistent project memory"),
 ];
 
-const MAX_AGENT_TURNS: usize = 25;
 const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
-const DEFAULT_CMD_TIMEOUT_SECS: u64 = 30;
-const READ_ONLY_TOOL_NAMES: &[&str] = &[
-    "read_file",
-    "list_directory",
-    "find_files",
-    "grep_search",
-    "workspace_search",
-    "read_project_structure",
-    "git_status",
-    "git_diff",
-    "git_log",
-    "get_diagnostics",
-    "search_symbols",
-    "find_test_files",
-    "list_checkpoints",
-    "code_review",
-    "get_terminal_output",
-    "view_image",
-    "list_skills_and_rules",
-    "skill",
-    "dardcor_lsp",
-    "dardcor_getNotebookSummary",
-    "dardcor_reverseDependencyXRay",
-    "dardcor_securitySynthesizer",
-    "dardcor_swarmConsensusMesh",
-    "ask_user",
-    "memory",
-    "manage_todo_list",
-    "run_subagent",
-    "open_file",
-];
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -136,20 +99,8 @@ impl ChatMode {
         }
     }
 
-    pub fn supports_tools(self) -> bool {
-        matches!(self, Self::Agent | Self::Edit)
-    }
-
     pub fn is_read_only(self) -> bool {
         matches!(self, Self::Ask | Self::Plan)
-    }
-
-    pub fn is_tool_allowed(self, tool_name: &str) -> bool {
-        if self.supports_tools() {
-            true
-        } else {
-            READ_ONLY_TOOL_NAMES.contains(&tool_name)
-        }
     }
 }
 
@@ -176,108 +127,6 @@ impl PermissionMode {
             Self::FullAuto => "Auto-approve all safe workspace tools (dangerous commands remain blocked)",
         }
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum ApprovalDecision {
-    Allow,
-    AllowAllSession,
-    AllowAlways,
-    Skip,
-    Reject(String),
-}
-
-pub fn tool_requires_approval(
-    mode: PermissionMode,
-    tool_name: &str,
-    session_auto_approved: bool,
-) -> bool {
-    if READ_ONLY_TOOL_NAMES.contains(&tool_name)
-        || tool_name == "manage_todo_list"
-        || tool_name == "create_checkpoint"
-        || tool_name == "switch_agent"
-    {
-        return false;
-    }
-    if session_auto_approved || mode == PermissionMode::FullAuto {
-        return false;
-    }
-    match mode {
-        PermissionMode::Default => true,
-        PermissionMode::AutoApproveEdits => matches!(
-            tool_name,
-            "delete_file"
-                | "run_command"
-                | "run_tests"
-                | "send_to_terminal"
-                | "kill_terminal"
-                | "restore_checkpoint"
-                | "web_fetch"
-                | "web_search"
-        ),
-        PermissionMode::FullAuto => false,
-    }
-}
-
-#[allow(dead_code)]
-fn tool_call_requires_approval(
-    mode: PermissionMode,
-    tool_name: &str,
-    args: &Value,
-    session_auto_approved: bool,
-    always_allowed: &HashSet<String>,
-) -> bool {
-    tool_call_requires_approval_with_prefixes(
-        mode,
-        tool_name,
-        args,
-        session_auto_approved,
-        always_allowed,
-        &[],
-    )
-}
-
-fn tool_call_requires_approval_with_prefixes(
-    mode: PermissionMode,
-    tool_name: &str,
-    args: &Value,
-    session_auto_approved: bool,
-    always_allowed: &HashSet<String>,
-    always_allowed_command_prefixes: &[String],
-) -> bool {
-    if always_allowed.contains(tool_name) {
-        return false;
-    }
-    if tool_name == "run_command" {
-        let cmd = args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if !cmd.is_empty()
-            && always_allowed_command_prefixes.iter().any(|prefix| {
-                let p = prefix.trim();
-                !p.is_empty()
-                    && (cmd == p
-                        || cmd.starts_with(&format!("{p} "))
-                        || cmd.starts_with(&format!("{p}\t")))
-            })
-        {
-            return false;
-        }
-    }
-    if tool_name == "memory" {
-        let cmd = args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("view")
-            .to_ascii_lowercase();
-        if matches!(cmd.as_str(), "view" | "list") {
-            return false;
-        }
-        return !session_auto_approved && mode == PermissionMode::Default;
-    }
-    tool_requires_approval(mode, tool_name, session_auto_approved)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -400,7 +249,7 @@ pub struct ArchivedSession {
 pub enum ChatEvent {
     CloseSidebar,
     ToggleMaximize,
-    OpenRouterDashboard,
+    OpenAgentsPage,
     InsertCode(String),
     CopyText(String),
     PickContextFile,
@@ -408,138 +257,56 @@ pub enum ChatEvent {
 }
 
 pub struct ChatRenderCtx<'a> {
-    pub router_state: &'a Arc<AppState>,
-    pub router_port: u16,
     pub workspace_root: &'a Path,
     pub active_file_info: Option<(PathBuf, String)>,
     pub logos: Option<&'a LogoTextures>,
     pub palette: &'a ThemePalette,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ToolRiskBadge {
-    Low,
-    Medium,
-    High,
+/// A pending fs/* request from the ACP agent, forwarded to the UI so the
+/// workbench can answer from editor buffers (falling back to confined disk).
+pub type AcpPreloadMessage = (String, Vec<AcpModelOption>, Option<String>, Option<String>, Vec<(String, String)>, Option<String>);
+
+type AcpPreloadOutcome = (
+    Vec<AcpModelOption>,
+    Option<String>,
+    Option<String>,
+    Vec<(String, String)>,
+    Option<String>,
+);
+
+#[derive(Clone, Debug)]
+pub struct AcpFsWork {
+    pub id: u64,
+    pub method: String,
+    pub path: PathBuf,
+    pub content: Option<String>,
+    pub line: Option<u64>,
+    pub limit: Option<u64>,
 }
 
-struct PendingApproval {
-    call_id: String,
-    tool_name: String,
-    summary: String,
-    preview: String,
-    caution: Option<String>,
-    risk: ToolRiskBadge,
-    responder: Sender<ApprovalDecision>,
+/// A pending terminal/* request from the ACP agent, executed by the workbench.
+#[derive(Clone, Debug)]
+pub struct AcpTerminalWork {
+    pub id: u64,
+    pub method: String,
+    pub params: Value,
 }
 
-#[derive(Clone)]
-struct UserQuestionItem {
-    question: String,
-    options: Vec<String>,
-    multi_select: bool,
+/// Last ACP session per (agent, cwd), reused via session/load after a restart.
+#[derive(Clone, Debug)]
+pub struct AcpLastSession {
+    pub agent_id: String,
+    pub cwd: PathBuf,
+    pub session_id: String,
 }
 
-struct PendingUserQuestion {
-    #[allow(dead_code)]
-    call_id: String,
-    questions: Vec<UserQuestionItem>,
-    current_idx: usize,
-    selections: Vec<HashSet<usize>>,
-    custom_answers: Vec<String>,
-    responder: Sender<String>,
-}
-
-impl PendingUserQuestion {
-    fn from_items(
-        call_id: String,
-        questions: Vec<UserQuestionItem>,
-        responder: Sender<String>,
-    ) -> Self {
-        let count = questions.len().max(1);
-        Self {
-            call_id,
-            questions,
-            current_idx: 0,
-            selections: vec![HashSet::new(); count],
-            custom_answers: vec![String::new(); count],
-            responder,
-        }
-    }
-
-    fn toggle_option(&mut self, q_idx: usize, opt_idx: usize) {
-        if let (Some(q), Some(sel)) = (self.questions.get(q_idx), self.selections.get_mut(q_idx)) {
-            if opt_idx < q.options.len() {
-                if q.multi_select {
-                    if !sel.remove(&opt_idx) {
-                        sel.insert(opt_idx);
-                    }
-                } else {
-                    sel.clear();
-                    sel.insert(opt_idx);
-                }
-            }
-        }
-    }
-
-    fn next_question(&mut self) {
-        if self.current_idx + 1 < self.questions.len() {
-            self.current_idx += 1;
-        }
-    }
-
-    fn prev_question(&mut self) {
-        if self.current_idx > 0 {
-            self.current_idx -= 1;
-        }
-    }
-
-    fn format_answers(&self) -> String {
-        if self.questions.len() <= 1 {
-            let mut parts: Vec<String> = Vec::new();
-            if let (Some(q), Some(sel)) = (self.questions.first(), self.selections.first()) {
-                let mut chosen: Vec<String> = sel
-                    .iter()
-                    .copied()
-                    .filter_map(|i| q.options.get(i).cloned())
-                    .collect();
-                chosen.sort();
-                parts.extend(chosen);
-            }
-            if let Some(custom) = self.custom_answers.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                parts.push(custom.to_string());
-            }
-            if parts.is_empty() {
-                return "Skipped".to_string();
-            }
-            return parts.join(", ");
-        }
-        let mut lines = Vec::new();
-        for (idx, q) in self.questions.iter().enumerate() {
-            let mut parts: Vec<String> = self
-                .selections
-                .get(idx)
-                .map(|sel| {
-                    let mut indices: Vec<usize> = sel.iter().copied().collect();
-                    indices.sort_unstable();
-                    indices
-                        .into_iter()
-                        .filter_map(|i| q.options.get(i).cloned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(custom) = self.custom_answers.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                parts.push(custom.to_string());
-            }
-            let ans = if parts.is_empty() {
-                "Skipped".to_string()
-            } else {
-                parts.join(", ")
-            };
-            lines.push(format!("Q{}: {} -> {}", idx + 1, q.question, ans));
-        }
-        lines.join("\n")
-    }
+#[derive(Clone, Debug, Default)]
+struct AcpPermissionInfo {
+    tool_title: String,
+    tool_kind: String,
+    /// (optionId, kind) pairs, e.g. ("opt-1", "allow_once").
+    options: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -582,47 +349,33 @@ impl ContextBreakdown {
     }
 }
 
-enum ChatStreamEvent {
-    Delta(String),
-    ThinkingDelta(String),
-    ToolStart {
-        name: String,
-        args_preview: String,
-        args_full: String,
-        file_path: Option<String>,
-        started_at_ms: u64,
-    },
-    ToolResult {
-        name: String,
-        ok: bool,
-        summary: String,
-        elapsed_ms: u64,
-        added_lines: usize,
-        removed_lines: usize,
-        file_path: Option<String>,
-    },
-    ApprovalRequest(PendingApproval),
-    UserQuestion(PendingUserQuestion),
-    SessionAutoApproved,
-    AlwaysAllowedTool(String),
-    SwitchMode(ChatMode),
-    OpenFile {
-        abs_path: PathBuf,
-        line: Option<usize>,
-    },
-    FileCheckpoint {
-        abs_path: PathBuf,
-        rel_path: String,
-        existed_before: bool,
-        original_content: Option<String>,
-        current_content: Option<String>,
-    },
-    TodoUpdated(Vec<TodoItem>),
-    CommandOutput(String),
-    WorkspaceMutated,
-    Usage(SseUsage),
-    Done,
-    Error(String),
+fn acp_text_from_value(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| acp_text_from_value(Some(i)))
+            .collect::<Vec<_>>()
+            .join(""),
+        Some(obj) => {
+            if let Some(t) = obj.get("text").and_then(|t| t.as_str()) {
+                t.to_string()
+            } else if let Some(c) = obj.get("content") {
+                acp_text_from_value(Some(c))
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    }
+}
+
+fn acp_error_text(v: &Value) -> String {
+    v.get("message")
+        .and_then(|m| m.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| v.to_string())
 }
 
 pub struct ChatState {
@@ -636,13 +389,62 @@ pub struct ChatState {
     pub focus_input: bool,
     pub prompt: String,
     pub model: String,
-    pub model_search: String,
+    pub selected_agent_id: String,
+    pub agent_search: String,
+    pub detected_agents: Vec<DetectedAgent>,
+    // External ACP agent driver state. `acp_phase`: 0 idle, 1 waiting for
+    // initialize, 2 waiting for session/new, 3 ready. While an ACP turn is
+    // in flight `stream_rx` holds a dummy receiver (sender kept in
+    // `acp_stream_tx`) so every existing "is streaming" check (progress bar,
+    // stop button, live message) keeps working unchanged.
+    acp_client: Option<AcpClientHandle>,
+    acp_session_id: Option<String>,
+    acp_phase: u8,
+    acp_init_request_id: u64,
+    acp_new_request_id: u64,
+    acp_prompt_request_id: u64,
+    acp_pending_prompt: Option<String>,
+    acp_models: Vec<AcpModelOption>,
+    acp_models_cache: HashMap<String, Vec<AcpModelOption>>,
+    acp_current_models: HashMap<String, String>,
+    acp_preload_requested: HashSet<String>,
+    acp_preload_rx: Option<mpsc::Receiver<AcpPreloadMessage>>,
+    acp_preload_kicked: bool,
+    acp_model_cache_dirty: bool,
+    acp_effort_option_ids: HashMap<String, String>,
+    acp_permissions: VecDeque<(u64, AcpPermissionInfo)>,
+    acp_fs_pending: VecDeque<AcpFsWork>,
+    acp_terminal_pending: VecDeque<AcpTerminalWork>,
+    acp_current_model: Option<String>,
+    acp_config_options: Vec<AcpConfigOption>,
+    acp_effort_option_id: Option<String>,
+    acp_effort_options: Vec<(String, String)>,
+    acp_effort_value: Option<String>,
+    acp_effort_request_id: u64,
+    acp_effort_prev: Option<String>,
+    acp_effort_defaults: HashMap<String, String>,
+    acp_effort_options_cache: HashMap<String, Vec<(String, String)>>,
+    acp_effort_current_cache: HashMap<String, String>,
+    acp_pending_effort: Option<(String, String)>,
+    acp_pending_model: Option<(String, String)>,
+    models_favorites_only: bool,
+    pinned_models: HashSet<String>,
+    favorite_models: HashSet<String>,
+    pinned_providers: HashSet<String>,
+    collapsed_groups: HashSet<String>,
+    acp_model_request_id: u64,
+    acp_model_fallback_tried: bool,
+    acp_new_is_load: bool,
+    acp_last_session: Option<AcpLastSession>,
+    acp_exit_notice_shown: bool,
+    acp_cwd: PathBuf,
+    acp_commands: Vec<(String, String)>,
+    acp_agent_id: String,
+    acp_stream_tx: Option<Sender<()>>,
+    acp_tool_index: HashMap<String, usize>,
     pub mode: ChatMode,
     pub permission_mode: PermissionMode,
     pub target_env: String,
-    pub disabled_tools: HashSet<String>,
-    pub always_allowed_tools: HashSet<String>,
-    pub always_allowed_command_prefixes: Vec<String>,
     pub include_active_file: bool,
     pub include_selection: bool,
     pub attached_files: Vec<PathBuf>,
@@ -652,10 +454,7 @@ pub struct ChatState {
     pub todo_expanded: bool,
     pub edited_files_expanded: bool,
     confirm_undo_all: bool,
-    tools_search: String,
     popup_selected_idx: usize,
-    reject_feedback: String,
-    ask_user_custom_input: String,
     editing_user_msg_idx: Option<usize>,
     editing_user_msg_text: String,
     renaming_history_id: Option<String>,
@@ -665,11 +464,8 @@ pub struct ChatState {
     edited_files: Vec<FileCheckpointEntry>,
     turn_checkpoints: Vec<TurnCheckpoint>,
     snapshot_tracker: SnapshotTracker,
-    pending_approval: Option<PendingApproval>,
-    pending_question: Option<PendingUserQuestion>,
     session_auto_approved: bool,
     editor_context: EditorContextSnapshot,
-    last_command_output: String,
     inline_notice: Option<String>,
     extra_actions: Vec<ChatExtraAction>,
     cached_rules_root: Option<PathBuf>,
@@ -681,7 +477,7 @@ pub struct ChatState {
     cached_files: Vec<PathBuf>,
     pending_handoffs: Vec<String>,
     sessions_dir_override: Option<PathBuf>,
-    stream_rx: Option<Receiver<ChatStreamEvent>>,
+    stream_rx: Option<Receiver<()>>,
     cancel_flag: Option<Arc<AtomicBool>>,
     pub pending_workspace_refresh: bool,
     pub voice_listening: bool,
@@ -695,12 +491,49 @@ pub struct ChatState {
 }
 
 impl ChatState {
-    pub fn new(router_state: &AppState) -> Self {
-        let default_model = select_initial_model(router_state);
+    pub fn new() -> Self {
+        let default_model = String::new();
+        let detected = detect_agents();
+        let default_agent_id = detected
+            .iter()
+            .find(|a| a.installed())
+            .map(|a| a.def.id.clone())
+            .unwrap_or_else(|| BUILTIN_AGENT_ID.to_string());
+        let model_prefs = load_model_prefs();
+        let disk_model_cache = load_acp_model_disk_cache();
+        let default_cached_models = disk_model_cache
+            .models
+            .get(&default_agent_id)
+            .cloned()
+            .unwrap_or_default();
+        let default_cached_current_model = disk_model_cache
+            .current_models
+            .get(&default_agent_id)
+            .cloned();
+        let default_cached_effort_option_id = disk_model_cache
+            .effort_option_ids
+            .get(&default_agent_id)
+            .cloned();
+        let default_cached_effort_options = disk_model_cache
+            .effort_options
+            .get(&default_agent_id)
+            .cloned()
+            .unwrap_or_default();
+        let default_cached_effort_value = disk_model_cache
+            .effort_current
+            .get(&default_agent_id)
+            .cloned();
+        let AcpDiskModelCache {
+            models: acp_models_cache,
+            current_models: acp_current_models,
+            effort_defaults: acp_effort_defaults,
+            effort_options: acp_effort_options_cache,
+            effort_current: acp_effort_current_cache,
+            effort_option_ids: acp_effort_option_ids,
+        } = disk_model_cache;
         let loaded_history = default_sessions_dir()
             .map(|d| load_sessions_from_dir(&d))
             .unwrap_or_default();
-        let always_allowed = load_always_allowed_tools();
         Self {
             session_id: generate_session_id(),
             thread_title: "NEW CHAT".to_string(),
@@ -712,13 +545,57 @@ impl ChatState {
             focus_input: false,
             prompt: String::new(),
             model: default_model,
-            model_search: String::new(),
+            selected_agent_id: default_agent_id,
+            agent_search: String::new(),
+            detected_agents: detected,
+            acp_client: None,
+            acp_session_id: None,
+            acp_phase: 0,
+            acp_init_request_id: 0,
+            acp_new_request_id: 0,
+            acp_prompt_request_id: 0,
+            acp_pending_prompt: None,
+            acp_models: default_cached_models,
+            acp_models_cache,
+            acp_current_models,
+            acp_preload_requested: HashSet::new(),
+            acp_preload_rx: None,
+            acp_preload_kicked: false,
+            acp_model_cache_dirty: false,
+            acp_effort_option_ids,
+            acp_permissions: VecDeque::new(),
+            acp_fs_pending: VecDeque::new(),
+            acp_terminal_pending: VecDeque::new(),
+            acp_current_model: default_cached_current_model,
+            acp_config_options: Vec::new(),
+            acp_effort_option_id: default_cached_effort_option_id,
+            acp_effort_options: default_cached_effort_options,
+            acp_effort_value: default_cached_effort_value,
+            acp_effort_request_id: 0,
+            acp_effort_prev: None,
+            acp_effort_defaults,
+            acp_effort_options_cache,
+            acp_effort_current_cache,
+            acp_pending_effort: None,
+            acp_pending_model: None,
+            models_favorites_only: false,
+            pinned_models: model_prefs.pinned_models,
+            favorite_models: model_prefs.favorite_models,
+            pinned_providers: model_prefs.pinned_providers,
+            collapsed_groups: model_prefs.collapsed_groups,
+            acp_model_request_id: 0,
+            acp_model_fallback_tried: false,
+            acp_new_is_load: false,
+            acp_last_session: None,
+            acp_exit_notice_shown: false,
+            acp_cwd: PathBuf::new(),
+            acp_commands: Vec::new(),
+            acp_agent_id: String::new(),
+            acp_stream_tx: None,
+            acp_tool_index: HashMap::new(),
             mode: ChatMode::Agent,
             permission_mode: PermissionMode::Default,
             target_env: "Local".to_string(),
-            disabled_tools: HashSet::new(),
-            always_allowed_tools: always_allowed,
-            always_allowed_command_prefixes: Vec::new(),
             include_active_file: true,
             include_selection: true,
             attached_files: Vec::new(),
@@ -728,10 +605,7 @@ impl ChatState {
             todo_expanded: true,
             edited_files_expanded: false,
             confirm_undo_all: false,
-            tools_search: String::new(),
             popup_selected_idx: 0,
-            reject_feedback: String::new(),
-            ask_user_custom_input: String::new(),
             editing_user_msg_idx: None,
             editing_user_msg_text: String::new(),
             renaming_history_id: None,
@@ -741,11 +615,8 @@ impl ChatState {
             edited_files: Vec::new(),
             turn_checkpoints: Vec::new(),
             snapshot_tracker: SnapshotTracker::new(),
-            pending_approval: None,
-            pending_question: None,
             session_auto_approved: false,
             editor_context: EditorContextSnapshot::default(),
-            last_command_output: String::new(),
             inline_notice: None,
             extra_actions: Vec::new(),
             cached_rules_root: None,
@@ -768,6 +639,26 @@ impl ChatState {
             actual_prompt_tokens: None,
             actual_completion_tokens: None,
             active_chip_preview: None,
+        }
+    }
+
+    pub fn refresh_detected_agents(&mut self) {
+        self.detected_agents = detect_agents();
+    }
+
+    pub fn selected_agent(&self) -> Option<&DetectedAgent> {
+        if self.selected_agent_id == BUILTIN_AGENT_ID {
+            return None;
+        }
+        self.detected_agents
+            .iter()
+            .find(|a| a.def.id == self.selected_agent_id)
+    }
+
+    pub fn selected_agent_label(&self) -> String {
+        match self.selected_agent() {
+            Some(agent) => agent.def.name.clone(),
+            None => "Built-in".to_string(),
         }
     }
 
@@ -797,6 +688,7 @@ impl ChatState {
         self.messages = forked_msgs;
         self.stream_rx = None;
         self.cancel_flag = None;
+        self.acp_reset_client();
         self.turn_checkpoints.clear();
         self.edited_files.clear();
         self.inline_notice = Some("Forked chat from selected message.".to_string());
@@ -857,16 +749,6 @@ impl ChatState {
 
     pub fn set_editor_context(&mut self, ctx: EditorContextSnapshot) {
         self.editor_context = ctx;
-    }
-
-    #[cfg(test)]
-    pub fn set_selection_text(&mut self, selection: Option<String>) {
-        self.editor_context.selection_text = selection;
-    }
-
-    #[cfg(test)]
-    pub fn edited_file_snapshots(&self) -> Vec<FileCheckpointEntry> {
-        self.edited_files.clone()
     }
 
     pub fn keep_file_checkpoint(&mut self, path: &Path) -> bool {
@@ -1093,12 +975,25 @@ impl ChatState {
         if let Some(flag) = self.cancel_flag.take() {
             flag.store(true, Ordering::Relaxed);
         }
-        if let Some(pending) = self.pending_approval.take() {
-            let _ = pending.responder.send(ApprovalDecision::Skip);
+        // ACP path has no worker thread/cancel flag to signal: reject any
+        // pending permission and ask the agent itself to cancel the prompt.
+        while let Some((req_id, info)) = self.acp_permissions.pop_front() {
+            let reject_id = info
+                .options
+                .iter()
+                .find(|(_, kind)| kind.starts_with("reject"))
+                .map(|(option_id, _)| option_id.clone());
+            if let Some(client) = self.acp_client.as_mut() {
+                client.respond_permission(req_id, reject_id.as_deref());
+            }
         }
-        if let Some(q) = self.pending_question.take() {
-            let _ = q.responder.send("Cancelled by user.".to_string());
+        if let Some(session_id) = self.acp_session_id.clone() {
+            if let Some(client) = self.acp_client.as_mut() {
+                client.cancel(&session_id);
+            }
         }
+        self.acp_pending_prompt = None;
+        self.acp_stream_tx = None;
         self.finalize_active_thinking();
         self.stream_rx = None;
         if let Some(last) = self.messages.last_mut() {
@@ -1134,236 +1029,951 @@ impl ChatState {
     }
 
     pub fn poll(&mut self) -> Option<String> {
-        let mut last_error = None;
-        let mut finished = false;
-        while let Some(rx) = self.stream_rx.as_ref() {
-            match rx.try_recv() {
-                Ok(ChatStreamEvent::Delta(chunk)) => {
-                    self.finalize_active_thinking();
-                    if let Some(last) = self.messages.last_mut() {
-                        if last.role == "assistant" {
-                            last.content.push_str(&chunk);
-                            match last.parts.last_mut() {
-                                Some(ChatPart::Markdown(s)) => s.push_str(&chunk),
-                                _ => last.parts.push(ChatPart::Markdown(chunk)),
-                            }
-                        }
-                    }
-                }
-                Ok(ChatStreamEvent::ThinkingDelta(chunk)) => {
-                    if self.thinking_started_at.is_none() {
-                        self.thinking_started_at = Some(Instant::now());
-                    }
-                    if let Some(last) = self.messages.last_mut() {
-                        if last.role == "assistant" {
-                            last.thinking.push_str(&chunk);
-                            match last.parts.last_mut() {
-                                Some(ChatPart::Thinking {
-                                    text,
-                                    duration_ms: None,
-                                }) => text.push_str(&chunk),
-                                _ => last.parts.push(ChatPart::Thinking {
-                                    text: chunk,
-                                    duration_ms: None,
-                                }),
-                            }
-                        }
-                    }
-                }
-                Ok(ChatStreamEvent::ToolStart {
-                    name,
-                    args_preview,
-                    args_full,
-                    file_path,
-                    started_at_ms,
-                }) => {
-                    self.finalize_active_thinking();
-                    if let Some(last) = self.messages.last_mut() {
-                        if last.role == "assistant" {
-                            let idx = last.tools.len();
-                            last.tools.push(ToolRunCard {
-                                name,
-                                args_preview,
-                                args_full,
-                                finished: false,
-                                ok: true,
-                                summary: "Running...".to_string(),
-                                started_at_ms,
-                                elapsed_ms: None,
-                                file_path,
-                                added_lines: 0,
-                                removed_lines: 0,
-                            });
-                            last.parts.push(ChatPart::ToolCall(idx));
-                        }
-                    }
-                }
-                Ok(ChatStreamEvent::ToolResult {
-                    name,
-                    ok,
-                    summary,
-                    elapsed_ms,
-                    added_lines,
-                    removed_lines,
-                    file_path,
-                }) => {
-                    if let Some(last) = self.messages.last_mut() {
-                        if let Some(card) = last
-                            .tools
-                            .iter_mut()
-                            .rev()
-                            .find(|c| c.name == name && !c.finished)
-                        {
-                            card.finished = true;
-                            card.ok = ok;
-                            card.summary = summary;
-                            card.elapsed_ms = Some(elapsed_ms);
-                            card.added_lines = added_lines;
-                            card.removed_lines = removed_lines;
-                            if card.file_path.is_none() {
-                                card.file_path = file_path;
-                            }
-                        }
-                    }
-                }
-                Ok(ChatStreamEvent::ApprovalRequest(req)) => {
-                    self.reject_feedback.clear();
-                    self.pending_approval = Some(req);
-                }
-                Ok(ChatStreamEvent::UserQuestion(q)) => {
-                    self.ask_user_custom_input.clear();
-                    self.pending_question = Some(q);
-                }
-                Ok(ChatStreamEvent::SessionAutoApproved) => {
-                    self.session_auto_approved = true;
-                }
-                Ok(ChatStreamEvent::AlwaysAllowedTool(tool_name)) => {
-                    self.always_allowed_tools.insert(tool_name);
-                    save_always_allowed_tools(&self.always_allowed_tools);
-                }
-                Ok(ChatStreamEvent::SwitchMode(new_mode)) => {
-                    self.mode = new_mode;
-                    self.inline_notice = Some(format!("Switched mode to {}", new_mode.label()));
-                }
-                Ok(ChatStreamEvent::OpenFile { abs_path, line }) => {
-                    if let Some(ln) = line {
-                        self.extra_actions.push(ChatExtraAction::StatusMessage(format!(
-                            "Opened {} at line {}",
-                            abs_path.file_name().unwrap_or_default().to_string_lossy(),
-                            ln
-                        )));
-                    }
-                    self.extra_actions.push(ChatExtraAction::OpenFile(abs_path));
-                }
-                Ok(ChatStreamEvent::FileCheckpoint {
-                    abs_path,
-                    rel_path,
-                    existed_before,
-                    original_content,
-                    current_content,
-                }) => {
-                    let key = abs_path.to_string_lossy().into_owned();
-                    if !self.snapshot_tracker.has(&key) {
-                        self.snapshot_tracker
-                            .track(&key, original_content.as_deref().unwrap_or(""));
-                    }
-                    self.snapshot_tracker
-                        .update(&key, current_content.as_deref().unwrap_or(""));
+        self.poll_acp();
+        None
+    }
 
-                    let msg_idx = self.messages.len().saturating_sub(1);
-                    if let Some(tc) = self
-                        .turn_checkpoints
-                        .iter_mut()
-                        .find(|t| t.assistant_msg_idx == msg_idx)
-                    {
-                        if !tc.files.iter().any(|f| f.abs_path == abs_path) {
-                            tc.files.push(TurnFileSnapshot {
-                                abs_path: abs_path.clone(),
-                                rel_path: rel_path.clone(),
-                                existed_before,
-                                original_content: original_content.clone(),
-                            });
-                        }
-                    } else {
-                        self.turn_checkpoints.push(TurnCheckpoint {
-                            assistant_msg_idx: msg_idx,
-                            files: vec![TurnFileSnapshot {
-                                abs_path: abs_path.clone(),
-                                rel_path: rel_path.clone(),
-                                existed_before,
-                                original_content: original_content.clone(),
-                            }],
-                        });
-                    }
+    /// Shut the ACP child down and forget all session/driver state. Does not
+    /// touch `stream_rx`; callers that were streaming also call
+    /// `acp_end_streaming`.
+    fn acp_reset_client(&mut self) {
+        if let (Some(session_id), agent_id) = (self.acp_session_id.clone(), self.acp_agent_id.clone()) {
+            if !agent_id.is_empty() {
+                self.acp_last_session = Some(AcpLastSession {
+                    agent_id,
+                    cwd: self.acp_cwd.clone(),
+                    session_id,
+                });
+            }
+        }
+        if let Some(mut client) = self.acp_client.take() {
+            client.shutdown();
+        }
+        self.acp_session_id = None;
+        self.acp_phase = 0;
+        self.acp_init_request_id = 0;
+        self.acp_new_request_id = 0;
+        self.acp_prompt_request_id = 0;
+        self.acp_pending_prompt = None;
+        self.acp_permissions.clear();
+        self.acp_fs_pending.clear();
+        self.acp_terminal_pending.clear();
+        self.acp_model_request_id = 0;
+        self.acp_new_is_load = false;
+        self.acp_commands.clear();
+        self.acp_agent_id.clear();
+        self.acp_tool_index.clear();
+        self.acp_exit_notice_shown = false;
+        self.acp_stream_tx = None;
+    }
 
-                    if let Some(existing) =
-                        self.edited_files.iter_mut().find(|e| e.abs_path == abs_path)
-                    {
-                        existing.current_content = current_content.clone();
-                        let (a, r) = count_diff_lines(
-                            existing.original_content.as_deref(),
-                            existing.current_content.as_deref(),
-                        );
-                        existing.added_lines = a;
-                        existing.removed_lines = r;
-                    } else {
-                        let (a, r) = count_diff_lines(
-                            original_content.as_deref(),
-                            current_content.as_deref(),
-                        );
-                        self.edited_files.push(FileCheckpointEntry {
-                            abs_path,
-                            rel_path,
-                            existed_before,
-                            original_content,
-                            current_content,
-                            added_lines: a,
-                            removed_lines: r,
-                        });
-                    }
-                }
-                Ok(ChatStreamEvent::TodoUpdated(items)) => {
-                    self.todo_items = items;
-                }
-                Ok(ChatStreamEvent::CommandOutput(out)) => {
-                    self.last_command_output = out;
-                }
-                Ok(ChatStreamEvent::WorkspaceMutated) => {
-                    self.pending_workspace_refresh = true;
-                }
-                Ok(ChatStreamEvent::Usage(usage)) => {
-                    self.actual_prompt_tokens = Some(usage.prompt_tokens);
-                    self.actual_completion_tokens = Some(
-                        self.actual_completion_tokens.unwrap_or(0) + usage.completion_tokens,
-                    );
-                }
-                Ok(ChatStreamEvent::Done) => {
-                    finished = true;
-                    break;
-                }
-                Ok(ChatStreamEvent::Error(err)) => {
-                    self.finalize_active_thinking();
-                    self.last_error_banner = Some(err.clone());
-                    last_error = Some(err);
-                    finished = true;
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    finished = true;
-                    break;
+    /// End an ACP turn exactly like the router stream's Done/Disconnected
+    /// handling in `poll` does.
+    fn acp_end_streaming(&mut self) {
+        self.finalize_active_thinking();
+        self.stream_rx = None;
+        self.acp_stream_tx = None;
+        self.cancel_flag = None;
+        self.acp_prompt_request_id = 0;
+        self.persist_current_session();
+    }
+
+    fn acp_pop_placeholder(&mut self) {
+        let is_empty_placeholder = matches!(
+            self.messages.last(),
+            Some(m) if m.role == "assistant"
+                && m.content.is_empty()
+                && m.tools.is_empty()
+                && m.thinking.is_empty()
+        );
+        if is_empty_placeholder {
+            self.messages.pop();
+        }
+    }
+
+    /// Append an `agent_message_chunk` exactly like `ChatStreamEvent::Delta`.
+    fn acp_append_text(&mut self, chunk: &str) {
+        if self.stream_rx.is_none() || chunk.is_empty() {
+            return;
+        }
+        self.finalize_active_thinking();
+        if let Some(last) = self.messages.last_mut() {
+            if last.role == "assistant" {
+                last.content.push_str(chunk);
+                match last.parts.last_mut() {
+                    Some(ChatPart::Markdown(s)) => s.push_str(chunk),
+                    _ => last.parts.push(ChatPart::Markdown(chunk.to_string())),
                 }
             }
         }
-        if finished {
-            self.finalize_active_thinking();
-            self.stream_rx = None;
-            self.cancel_flag = None;
-            self.pending_approval = None;
-            self.pending_question = None;
-            self.persist_current_session();
+    }
+
+    /// Append an `agent_thought_chunk` exactly like `ThinkingDelta`.
+    fn acp_append_thinking(&mut self, chunk: &str) {
+        if self.stream_rx.is_none() || chunk.is_empty() {
+            return;
         }
-        last_error
+        if self.thinking_started_at.is_none() {
+            self.thinking_started_at = Some(Instant::now());
+        }
+        if let Some(last) = self.messages.last_mut() {
+            if last.role == "assistant" {
+                last.thinking.push_str(chunk);
+                match last.parts.last_mut() {
+                    Some(ChatPart::Thinking {
+                        text,
+                        duration_ms: None,
+                    }) => text.push_str(chunk),
+                    _ => last.parts.push(ChatPart::Thinking {
+                        text: chunk.to_string(),
+                        duration_ms: None,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn acp_handle_tool_update(&mut self, update: &Value, is_update: bool) {
+        if self.stream_rx.is_none() {
+            return;
+        }
+        let tool_call_id = update
+            .get("toolCallId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let title = update
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let kind = update
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = update
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let raw_input = update.get("rawInput").map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let file_path = update
+            .get("locations")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|loc| loc.get("path"))
+            .and_then(|p| p.as_str())
+            .map(|s| s.to_string());
+        let content_text = acp_text_from_value(update.get("content"));
+
+        if is_update {
+            let Some(idx) = self.acp_tool_index.get(&tool_call_id).copied() else {
+                return;
+            };
+            if let Some(last) = self.messages.last_mut() {
+                if last.role == "assistant" {
+                    if let Some(card) = last.tools.get_mut(idx) {
+                        if !title.is_empty() {
+                            card.args_preview = title;
+                        }
+                        if let Some(raw) = raw_input {
+                            card.args_full = raw;
+                        }
+                        if card.file_path.is_none() {
+                            card.file_path = file_path;
+                        }
+                        match status.as_str() {
+                            "completed" => {
+                                card.finished = true;
+                                card.ok = true;
+                                if !content_text.is_empty() {
+                                    card.summary = content_text;
+                                } else {
+                                    card.summary = "Completed".to_string();
+                                }
+                            }
+                            "failed" => {
+                                card.finished = true;
+                                card.ok = false;
+                                if !content_text.is_empty() {
+                                    card.summary = content_text;
+                                } else {
+                                    card.summary = "Failed".to_string();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        self.finalize_active_thinking();
+        let name = if !kind.is_empty() {
+            kind
+        } else if !title.is_empty() {
+            title.clone()
+        } else {
+            "tool".to_string()
+        };
+        let finished = matches!(status.as_str(), "completed" | "failed");
+        let summary = match status.as_str() {
+            "completed" => {
+                if content_text.is_empty() {
+                    "Completed".to_string()
+                } else {
+                    content_text
+                }
+            }
+            "failed" => {
+                if content_text.is_empty() {
+                    "Failed".to_string()
+                } else {
+                    content_text
+                }
+            }
+            _ => "Running...".to_string(),
+        };
+        if let Some(last) = self.messages.last_mut() {
+            if last.role == "assistant" {
+                let idx = last.tools.len();
+                last.tools.push(ToolRunCard {
+                    args_preview: if title.is_empty() {
+                        name.clone()
+                    } else {
+                        title
+                    },
+                    args_full: raw_input.unwrap_or_else(|| "{}".to_string()),
+                    name,
+                    finished,
+                    ok: status != "failed",
+                    summary,
+                    started_at_ms: now_epoch_ms(),
+                    elapsed_ms: None,
+                    file_path,
+                    added_lines: 0,
+                    removed_lines: 0,
+                });
+                last.parts.push(ChatPart::ToolCall(idx));
+                if !tool_call_id.is_empty() {
+                    self.acp_tool_index.insert(tool_call_id, idx);
+                }
+            }
+        }
+    }
+
+    fn acp_handle_update(&mut self, params: &Value) {
+        let Some(update) = params.get("update") else {
+            return;
+        };
+        let update_kind = update
+            .get("sessionUpdate")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        match update_kind {
+            "agent_message_chunk" => {
+                let text = acp_text_from_value(update.get("content"));
+                self.acp_append_text(&text);
+            }
+            "agent_thought_chunk" => {
+                let text = acp_text_from_value(update.get("content"));
+                self.acp_append_thinking(&text);
+            }
+            "tool_call" => self.acp_handle_tool_update(update, false),
+            "tool_call_update" => self.acp_handle_tool_update(update, true),
+            "plan" => {
+                if let Some(entries) = update.get("entries").and_then(|v| v.as_array()) {
+                    self.todo_items = entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, entry)| {
+                            let status =
+                                entry.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                            TodoItem {
+                                id: format!("plan-{i}"),
+                                step: entry
+                                    .get("content")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                status: match status {
+                                    "in_progress" => TodoStatus::InProgress,
+                                    "completed" => TodoStatus::Completed,
+                                    "cancelled" | "canceled" => TodoStatus::Cancelled,
+                                    _ => TodoStatus::NotStarted,
+                                },
+                                explanation: None,
+                            }
+                        })
+                        .collect();
+                }
+            }
+            "available_commands_update" => {
+                if let Some(commands) =
+                    update.get("availableCommands").and_then(|v| v.as_array())
+                {
+                    self.acp_commands = commands
+                        .iter()
+                        .filter_map(|c| {
+                            let name = c.get("name").and_then(|v| v.as_str())?;
+                            Some((
+                                name.to_string(),
+                                c.get("description")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+            }
+            "config_option_update" => {
+                let models = models_from_new_result(update);
+                if !models.is_empty() {
+                    self.acp_models_cache
+                        .insert(self.acp_agent_id.clone(), models.clone());
+                    self.acp_models = models;
+                    self.acp_model_cache_dirty = true;
+                }
+                if let Some(current) = current_model_from_new_result(update) {
+                    self.acp_current_models
+                        .insert(self.acp_agent_id.clone(), current.clone());
+                    self.acp_current_model = Some(current);
+                    self.acp_model_cache_dirty = true;
+                }
+                self.acp_sync_config_options(update);
+            }
+            // usage_update / user_message_chunk and anything unknown:
+            // intentionally not shown raw in the chat.
+            _ => {}
+        }
+    }
+
+    /// Drain pending ACP events. Called at the top of `poll`, which the
+    /// workbench already calls every frame, so no new repaint loop is needed
+    /// (the streaming progress bar also requests repaints while `stream_rx`
+    /// is Some).
+    fn acp_show_cached_models(&mut self, agent_id: &str) {
+        if let Some(models) = self.acp_models_cache.get(agent_id) {
+            self.acp_models = models.clone();
+        }
+        if let Some(current) = self.acp_current_models.get(agent_id) {
+            self.acp_current_model = Some(current.clone());
+        }
+    }
+
+    /// Fetch model lists for installed agents in the background (once per
+    /// agent per run) so the picker can show every agent's models without
+    /// spawning them one by one. Results land in the per-agent cache and
+    /// are never unloaded.
+    pub fn start_acp_model_preload(&mut self, workspace_root: &Path) -> bool {
+        if self.acp_preload_rx.is_some() {
+            return true;
+        }
+        let active_agent = self.acp_agent_id.clone();
+        let already_running = self.acp_client.is_some();
+        let mut targets: Vec<(String, AgentDef, PathBuf)> = self
+            .detected_agents
+            .iter()
+            .filter(|a| a.installed())
+            .filter(|a| !self.acp_preload_requested.contains(&a.def.id))
+            .filter(|a| !(already_running && active_agent == a.def.id))
+            .filter_map(|a| {
+                a.binary_path
+                    .clone()
+                    .map(|b| (a.def.id.clone(), a.def.clone(), b))
+            })
+            .collect();
+        let selected_agent_id = self.selected_agent_id.clone();
+        targets.sort_by_key(|(id, _, _)| id != &selected_agent_id);
+        if targets.is_empty() {
+            return false;
+        }
+        for (id, _, _) in &targets {
+            self.acp_preload_requested.insert(id.clone());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.acp_preload_rx = Some(rx);
+        self.acp_preload_kicked = true;
+        let cwd = workspace_root.to_path_buf();
+        std::thread::spawn(move || acp_preload_worker(targets, cwd, tx));
+        true
+    }
+
+    /// Start the one-per-run background preload when the chat surface first
+    /// needs models. Disk-cached models are usable immediately while this
+    /// refreshes them in parallel.
+    #[allow(dead_code)] // Workbench excludes the kick under cfg(test).
+    pub fn kick_acp_model_preload(&mut self, workspace_root: &Path) {
+        if self.acp_preload_kicked {
+            return;
+        }
+        let _ = self.start_acp_model_preload(workspace_root);
+    }
+
+    /// Spawn the ACP session for the currently selected agent if needed
+    /// (initialize handshake; session/new completes asynchronously in
+    /// poll_acp). Returns false with an inline notice when no usable agent
+    /// is selected or spawning fails.
+    pub fn ensure_acp_session(&mut self, workspace_root: &Path) -> bool {
+        let Some(agent) = self.selected_agent().cloned() else {
+            self.inline_notice =
+                Some("Pilih agent ACP lewat pemilih Agent untuk mulai chat.".to_string());
+            return false;
+        };
+        let Some(binary) = agent.binary_path.clone() else {
+            self.inline_notice = Some(format!(
+                "Binary agent {} ({}) tidak ditemukan di PATH. {}",
+                agent.def.name, agent.def.command, agent.def.install_hint
+            ));
+            return false;
+        };
+        if self.acp_client.is_some()
+            && (self.acp_agent_id != agent.def.id
+                || !self
+                    .acp_client
+                    .as_ref()
+                    .map(|c| c.is_alive())
+                    .unwrap_or(false))
+        {
+            self.acp_reset_client();
+        }
+        if self.acp_client.is_some() {
+            self.acp_show_cached_models(&agent.def.id);
+            return true;
+        }
+        let cwd = workspace_root.to_path_buf();
+        match AcpClientHandle::spawn_with_client_forwarding(&agent.def, &binary, &cwd) {
+            Ok(client) => {
+                let init_id = client.send_initialize();
+                self.acp_client = Some(client);
+                self.acp_agent_id = agent.def.id.clone();
+                self.acp_cwd = cwd;
+                self.acp_init_request_id = init_id;
+                self.acp_phase = 1;
+                self.acp_show_cached_models(&agent.def.id);
+                true
+            }
+            Err(e) => {
+                self.inline_notice =
+                    Some(format!("Gagal menjalankan agent {}: {e}", agent.def.name));
+                false
+            }
+        }
+    }
+
+    fn dispatch_acp_prompt(&mut self, rctx: &ChatRenderCtx<'_>) {
+        let text = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        self.thinking_started_at = Some(Instant::now());
+        let (tx, rx) = mpsc::channel::<()>();
+        self.acp_stream_tx = Some(tx);
+        self.stream_rx = Some(rx);
+        self.cancel_flag = Some(Arc::new(AtomicBool::new(false)));
+        self.acp_exit_notice_shown = false;
+        if !self.ensure_acp_session(rctx.workspace_root) {
+            self.acp_pop_placeholder();
+            self.acp_end_streaming();
+            return;
+        }
+        if self.acp_phase >= 3 {
+            if let (Some(client), Some(session_id)) =
+                (self.acp_client.as_mut(), self.acp_session_id.clone())
+            {
+                let prompt_id = client.prompt(&session_id, &text);
+                self.acp_prompt_request_id = prompt_id;
+            } else {
+                self.acp_pending_prompt = Some(text);
+            }
+        } else {
+            self.acp_pending_prompt = Some(text);
+        }
+    }
+
+    fn poll_acp(&mut self) {
+        let mut preload_drained: Vec<AcpPreloadMessage> = Vec::new();
+        let mut preload_disconnected = false;
+        if let Some(rx) = self.acp_preload_rx.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(msg) => preload_drained.push(msg),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        preload_disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if preload_disconnected {
+            self.acp_preload_rx = None;
+        }
+        for (agent_id, models, current, effort_id, effort_options, effort_current) in
+            preload_drained
+        {
+            let is_active = agent_id == self.acp_agent_id;
+            if !models.is_empty() {
+                self.acp_models_cache.insert(agent_id.clone(), models);
+                self.acp_model_cache_dirty = true;
+                if is_active {
+                    self.acp_show_cached_models(&agent_id);
+                }
+            }
+            if let Some(cur) = current {
+                self.acp_current_models.insert(agent_id.clone(), cur);
+                self.acp_model_cache_dirty = true;
+                if is_active {
+                    self.acp_show_cached_models(&agent_id);
+                }
+            }
+            if let Some(eid) = &effort_id {
+                self.acp_effort_option_ids
+                    .insert(agent_id.clone(), eid.clone());
+                self.acp_model_cache_dirty = true;
+            }
+            if !effort_options.is_empty() {
+                self.acp_effort_options_cache
+                    .insert(agent_id.clone(), effort_options.clone());
+                self.acp_model_cache_dirty = true;
+                if is_active {
+                    if let Some(eid) = effort_id.clone() {
+                        self.acp_effort_option_id = Some(eid);
+                    }
+                    self.acp_effort_options = effort_options;
+                }
+            }
+            if let Some(cur) = effort_current.clone() {
+                self.acp_effort_defaults
+                    .entry(agent_id.clone())
+                    .or_insert_with(|| cur.clone());
+                self.acp_effort_current_cache
+                    .insert(agent_id.clone(), cur.clone());
+                self.acp_model_cache_dirty = true;
+                if is_active && self.acp_effort_request_id == 0 {
+                    self.acp_effort_value = Some(cur);
+                }
+            }
+        }
+        self.flush_acp_model_cache_if_dirty();
+        if self.acp_client.is_none() {
+            return;
+        }
+        let events = match self.acp_client.as_mut() {
+            Some(client) => client.poll_events(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                AcpEvent::Response { id, result, error } => {
+                    let is_init = self.acp_init_request_id != 0 && id == self.acp_init_request_id;
+                    let is_new = self.acp_new_request_id != 0 && id == self.acp_new_request_id;
+                    let is_prompt =
+                        self.acp_prompt_request_id != 0 && id == self.acp_prompt_request_id;
+                    if let Some(err) = error {
+                        if self.acp_model_request_id != 0 && id == self.acp_model_request_id {
+                            if !self.acp_model_fallback_tried {
+                                self.acp_model_fallback_tried = true;
+                                if let (Some(client), Some(sid), Some(mid)) = (
+                                    self.acp_client.as_mut(),
+                                    self.acp_session_id.clone(),
+                                    self.acp_current_model.clone(),
+                                ) {
+                                    let nid = client.request(
+                                        "session/set_config_option",
+                                        json!({"sessionId": sid, "configId": "model", "value": mid}),
+                                    );
+                                    self.acp_model_request_id = nid;
+                                }
+                            } else {
+                                self.inline_notice = Some(format!(
+                                    "Gagal mengganti model: {}",
+                                    acp_error_text(&err)
+                                ));
+                                self.acp_model_request_id = 0;
+                            }
+                        } else if self.acp_effort_request_id != 0
+                            && id == self.acp_effort_request_id
+                        {
+                            self.inline_notice = Some(format!(
+                                "Gagal mengganti effort: {}",
+                                acp_error_text(&err)
+                            ));
+                            if let Some(prev) = self.acp_effort_prev.take() {
+                                self.acp_effort_value = Some(prev);
+                            }
+                            self.acp_effort_request_id = 0;
+                        } else if is_new && self.acp_new_is_load {
+                            // Stale saved session: fall back to a fresh session.
+                            self.acp_new_is_load = false;
+                            let cwd = self.acp_cwd.clone();
+                            let nid = match self.acp_client.as_mut() {
+                                Some(client) => client.new_session(&cwd),
+                                None => 0,
+                            };
+                            self.acp_new_request_id = nid;
+                        } else if is_init || is_new {
+                            self.inline_notice =
+                                Some(format!("Agent ACP error: {}", acp_error_text(&err)));
+                            self.acp_reset_client();
+                            self.acp_end_streaming();
+                        } else if is_prompt {
+                            self.inline_notice =
+                                Some(format!("Agent ACP error: {}", acp_error_text(&err)));
+                            // Session stays usable (phase remains 3).
+                            self.acp_end_streaming();
+                        }
+                        continue;
+                    }
+                    let result = result.unwrap_or(Value::Null);
+                    if is_init {
+                        let cwd = self.acp_cwd.clone();
+                        let last_session_id = match &self.acp_last_session {
+                            Some(last)
+                                if last.agent_id == self.acp_agent_id && last.cwd == cwd =>
+                            {
+                                Some(last.session_id.clone())
+                            }
+                            _ => None,
+                        };
+                        let new_id = match self.acp_client.as_mut() {
+                            Some(client) => {
+                                client.send_initialized();
+                                match &last_session_id {
+                                    Some(sid) => client.load_session(sid, &cwd),
+                                    None => client.new_session(&cwd),
+                                }
+                            }
+                            None => 0,
+                        };
+                        self.acp_new_is_load = last_session_id.is_some();
+                        self.acp_new_request_id = new_id;
+                        self.acp_phase = 2;
+                    } else if is_new {
+                        let fresh_models = models_from_new_result(&result);
+                        if !fresh_models.is_empty() {
+                            self.acp_models_cache
+                                .insert(self.acp_agent_id.clone(), fresh_models.clone());
+                        }
+                        self.acp_models = fresh_models;
+                        self.acp_current_model = current_model_from_new_result(&result);
+                        self.acp_sync_config_options(&result);
+                        if let Some((pending_agent, pending_value)) =
+                            self.acp_pending_effort.take()
+                        {
+                            if pending_agent == self.acp_agent_id {
+                                self.apply_acp_effort(pending_value);
+                            }
+                        }
+                        if let Some(cur) = &self.acp_current_model {
+                            self.acp_current_models
+                                .insert(self.acp_agent_id.clone(), cur.clone());
+                        }
+                        if !self.acp_models.is_empty() || self.acp_current_model.is_some() {
+                            self.acp_model_cache_dirty = true;
+                        }
+                        match session_id_from_result(&result) {
+                            Some(session_id) => {
+                                self.acp_session_id = Some(session_id.clone());
+                                self.acp_phase = 3;
+                                self.acp_last_session = Some(AcpLastSession {
+                                    agent_id: self.acp_agent_id.clone(),
+                                    cwd: self.acp_cwd.clone(),
+                                    session_id: session_id.clone(),
+                                });
+                                self.acp_new_is_load = false;
+                                self.acp_new_request_id = 0;
+                                if let Some((pending_agent, pending_model)) =
+                                    self.acp_pending_model.take()
+                                {
+                                    if pending_agent == self.acp_agent_id {
+                                        self.apply_acp_model_selection(pending_model);
+                                    }
+                                }
+                                if let Some(text) = self.acp_pending_prompt.take() {
+                                    let prompt_id = match self.acp_client.as_mut() {
+                                        Some(client) => client.prompt(&session_id, &text),
+                                        None => 0,
+                                    };
+                                    self.acp_prompt_request_id = prompt_id;
+                                }
+                            }
+                            None => {
+                                self.inline_notice = Some(
+                                    "Agent ACP error: respons session/new tidak berisi sessionId."
+                                        .to_string(),
+                                );
+                                self.acp_reset_client();
+                                self.acp_end_streaming();
+                            }
+                        }
+                    } else if self.acp_model_request_id != 0 && id == self.acp_model_request_id {
+                        self.acp_model_request_id = 0;
+                    } else if self.acp_effort_request_id != 0
+                        && id == self.acp_effort_request_id
+                    {
+                        self.acp_effort_request_id = 0;
+                        self.acp_effort_prev = None;
+                    } else if is_prompt {
+                        self.acp_end_streaming();
+                    }
+                }
+                AcpEvent::Notification { method, params } => {
+                    if method == "session/update" {
+                        self.acp_handle_update(&params);
+                    }
+                }
+                AcpEvent::Request { id, method, params } => {
+                    if method == "session/request_permission" {
+                        let tool_call = params.get("toolCall");
+                        let tool_title = tool_call
+                            .and_then(|tc| tc.get("title"))
+                            .and_then(|v| v.as_str())
+                            .or_else(|| {
+                                tool_call
+                                    .and_then(|tc| tc.get("kind"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .unwrap_or("tool")
+                            .to_string();
+                        let tool_kind = tool_call
+                            .and_then(|tc| tc.get("kind"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let options = params
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|o| {
+                                        let option_id = o
+                                            .get("optionId")
+                                            .and_then(|v| v.as_str())
+                                            .or_else(|| o.get("id").and_then(|v| v.as_str()))?;
+                                        let kind =
+                                            o.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                                        Some((option_id.to_string(), kind.to_string()))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.acp_permissions
+                            .push_back((id, AcpPermissionInfo { tool_title, tool_kind, options }));
+                    } else if method == "fs/read_text_file" || method == "fs/write_text_file" {
+                        self.acp_fs_pending.push_back(AcpFsWork {
+                            id,
+                            method: method.clone(),
+                            path: PathBuf::from(
+                                params.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                            ),
+                            content: params
+                                .get("content")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
+                            line: params.get("line").and_then(|v| v.as_u64()),
+                            limit: params.get("limit").and_then(|v| v.as_u64()),
+                        });
+                    } else if method.starts_with("terminal/") {
+                        self.acp_terminal_pending.push_back(AcpTerminalWork {
+                            id,
+                            method: method.clone(),
+                            params: params.clone(),
+                        });
+                    } else if let Some(client) = self.acp_client.as_mut() {
+                        // Anything else reaching the UI must not leave the
+                        // agent hanging.
+                        client.respond_error(id, -32601, "Unsupported request in Dardcor editor");
+                    }
+                }
+                AcpEvent::Exited(msg) => {
+                    if !self.acp_exit_notice_shown {
+                        self.inline_notice = Some(format!("Agent ACP berhenti: {msg}"));
+                    }
+                    self.acp_reset_client();
+                    self.acp_exit_notice_shown = true;
+                    self.acp_end_streaming();
+                }
+            }
+        }
+        // Process died without an Exited event in the drained batch.
+        let dead = self
+            .acp_client
+            .as_ref()
+            .is_some_and(|client| !client.is_alive());
+        if dead {
+            let tail = self
+                .acp_client
+                .as_ref()
+                .and_then(|client| client.stderr_tail().pop())
+                .unwrap_or_else(|| "proses berakhir".to_string());
+            if !self.acp_exit_notice_shown {
+                self.inline_notice = Some(format!("Agent ACP berhenti: {tail}"));
+            }
+            self.acp_reset_client();
+            self.acp_exit_notice_shown = true;
+            self.acp_end_streaming();
+        }
+        self.flush_acp_model_cache_if_dirty();
+    }
+
+    pub fn take_acp_fs_pending(&mut self) -> Vec<AcpFsWork> {
+        self.acp_fs_pending.drain(..).collect()
+    }
+
+    pub fn take_acp_terminal_pending(&mut self) -> Vec<AcpTerminalWork> {
+        self.acp_terminal_pending.drain(..).collect()
+    }
+
+    pub fn respond_acp_fs(&self, work: &AcpFsWork, result: Result<Value, String>) {
+        if let Some(client) = self.acp_client.as_ref() {
+            match result {
+                Ok(v) => client.respond(work.id, v),
+                Err(m) => client.respond_error(work.id, -32602, &m),
+            }
+        }
+    }
+
+    pub fn respond_acp_terminal(&self, work: &AcpTerminalWork, result: Result<Value, String>) {
+        if let Some(client) = self.acp_client.as_ref() {
+            match result {
+                Ok(v) => client.respond(work.id, v),
+                Err(m) => client.respond_error(work.id, -32602, &m),
+            }
+        }
+    }
+
+    /// Record an ACP fs write in the edited-files checkpoint list so the
+    /// existing Keep/Restore UI can undo what the agent wrote.
+    pub fn record_acp_write_checkpoint(
+        &mut self,
+        abs_path: PathBuf,
+        rel_path: String,
+        before: Option<String>,
+        after: String,
+    ) {
+        let existed_before = before.is_some();
+        let added_lines = after.lines().count();
+        let removed_lines = before
+            .as_ref()
+            .map(|b| b.lines().count())
+            .unwrap_or(0);
+        let key = abs_path.to_string_lossy().into_owned();
+        if !self.snapshot_tracker.has(&key) {
+            self.snapshot_tracker
+                .track(&key, before.as_deref().unwrap_or(""));
+        }
+        self.snapshot_tracker.update(&key, &after);
+        if let Some(existing) = self
+            .edited_files
+            .iter_mut()
+            .find(|e| e.abs_path == abs_path)
+        {
+            existing.current_content = Some(after);
+            existing.added_lines = added_lines;
+            existing.removed_lines = removed_lines;
+        } else {
+            self.edited_files.push(FileCheckpointEntry {
+                abs_path,
+                rel_path,
+                existed_before,
+                original_content: before,
+                current_content: Some(after),
+                added_lines,
+                removed_lines,
+            });
+        }
+    }
+
+    pub fn apply_acp_model_selection(&mut self, sel: String) {
+        if self.acp_current_model.as_deref() == Some(sel.as_str()) {
+            return;
+        }
+        self.acp_current_model = Some(sel.clone());
+        self.acp_model_fallback_tried = false;
+        if self.acp_session_id.is_none() || self.acp_agent_id != self.selected_agent_id {
+            self.acp_pending_model = Some((self.selected_agent_id.clone(), sel));
+            return;
+        }
+        if let (Some(client), Some(sid)) =
+            (self.acp_client.as_ref(), self.acp_session_id.clone())
+        {
+            let rid = client.request(
+                "session/set_model",
+                json!({"sessionId": sid, "modelId": sel}),
+            );
+            self.acp_model_request_id = rid;
+        }
+    }
+
+    fn render_acp_permission_bar(&mut self, ui: &mut egui::Ui, palette: &ThemePalette) {
+        let Some((req_id, info)) = self.acp_permissions.front().cloned() else {
+            return;
+        };
+        let queued = self.acp_permissions.len();
+        let mut chosen: Option<Option<String>> = None;
+        egui::Frame::none()
+            .fill(palette.elevated)
+            .stroke(Stroke::new(1.25_f32, palette.accent))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+            .outer_margin(egui::Margin::symmetric(10.0, 3.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if queued > 1 {
+                                format!("Permission: {} (+{} lagi)", info.tool_title, queued - 1)
+                            } else {
+                                format!("Permission: {}", info.tool_title)
+                            })
+                            .size(11.0)
+                            .color(palette.text)
+                            .strong(),
+                    );
+                    if !info.tool_kind.is_empty() {
+                        ui.label(
+                            RichText::new(&info.tool_kind)
+                                .size(10.0)
+                                .color(palette.muted),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if info.options.is_empty() {
+                            if ui.small_button("Reject").clicked() {
+                                chosen = Some(None);
+                            }
+                        } else {
+                            for (option_id, kind) in &info.options {
+                                let label = match kind.as_str() {
+                                    "allow_once" => "Allow once",
+                                    "allow_always" => "Allow always",
+                                    "reject_once" | "reject_always" => "Reject",
+                                    "" => "Allow",
+                                    other => other,
+                                };
+                                if ui.small_button(label).clicked() {
+                                    chosen = Some(Some(option_id.clone()));
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(option_id) = chosen {
+            if let Some(client) = self.acp_client.as_mut() {
+                client.respond_permission(req_id, option_id.as_deref());
+            }
+            self.acp_permissions.pop_front();
+        }
     }
 
     fn effective_sessions_dir(&self) -> Option<PathBuf> {
@@ -1409,6 +2019,7 @@ impl ChatState {
             return false;
         }
         self.stop_streaming();
+        self.acp_reset_client();
         let target = self.history_sessions.remove(history_index);
         if !self.messages.is_empty() {
             self.archive_current_session();
@@ -1421,8 +2032,6 @@ impl ChatState {
         self.edited_files.clear();
         self.turn_checkpoints.clear();
         self.snapshot_tracker.clear();
-        self.pending_approval = None;
-        self.pending_question = None;
         self.session_auto_approved = false;
         self.editing_user_msg_idx = None;
         self.inline_notice = None;
@@ -1454,6 +2063,7 @@ impl ChatState {
 
     pub fn new_thread(&mut self) {
         self.stop_streaming();
+        self.acp_reset_client();
         if !self.messages.is_empty() {
             self.archive_current_session();
         }
@@ -1466,8 +2076,6 @@ impl ChatState {
         self.edited_files.clear();
         self.turn_checkpoints.clear();
         self.snapshot_tracker.clear();
-        self.pending_approval = None;
-        self.pending_question = None;
         self.session_auto_approved = false;
         self.confirm_undo_all = false;
         self.editing_user_msg_idx = None;
@@ -1561,13 +2169,11 @@ impl ChatState {
         self.ensure_workspace_rules(rctx.workspace_root);
         self.ensure_workspace_prompts(rctx.workspace_root);
 
-        let active_conns = rctx
-            .router_state
-            .store
-            .list_connections()
-            .into_iter()
-            .filter(|c| c.is_active)
-            .count();
+        let active_conns = usize::from(
+            self.selected_agent()
+                .map(|a| a.installed())
+                .unwrap_or(false),
+        );
 
         let (top_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
@@ -1729,29 +2335,8 @@ impl ChatState {
                     )
                     .clicked()
                     {
-                        events.push(ChatEvent::OpenRouterDashboard);
+                        events.push(ChatEvent::OpenAgentsPage);
                     }
-                    let tools_popup_id = ui.make_persistent_id("chat_configure_tools_header");
-                    let sliders_resp = icon_button(
-                        ui,
-                        UiIcon::Sliders,
-                        palette.muted,
-                        palette.list_hover,
-                        "Configure Tools...",
-                    );
-                    if sliders_resp.clicked() {
-                        ui.memory_mut(|m| m.toggle_popup(tools_popup_id));
-                    }
-                    egui::popup_above_or_below_widget(
-                        ui,
-                        tools_popup_id,
-                        &sliders_resp,
-                        egui::AboveOrBelow::Below,
-                        egui::PopupCloseBehavior::CloseOnClickOutside,
-                        |ui| {
-                            self.render_configure_tools_popup(ui, palette);
-                        },
-                    );
                     let hist_col = if self.show_history {
                         palette.accent_bright
                     } else {
@@ -1837,7 +2422,7 @@ impl ChatState {
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
         if self.stream_rx.is_some() {
             let t = ui.ctx().input(|i| i.time);
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
             draw_indeterminate_progress_bar(ui.painter_at(prog_rect), prog_rect, t, palette);
         } else {
             ui.painter().line_segment(
@@ -1857,7 +2442,7 @@ impl ChatState {
             .unwrap_or(rctx.workspace_root.as_os_str())
             .to_string_lossy()
             .into_owned();
-        let stack_name = detect_workspace_stack(rctx.workspace_root);
+        let stack_name = "local".to_string();
 
         let mut dispatch_text: Option<String> = None;
         let mut retry_idx: Option<usize> = None;
@@ -1872,8 +2457,6 @@ impl ChatState {
         let mut keep_all = false;
         let mut restore_all = false;
         let mut restore_turn_idx: Option<usize> = None;
-        let mut approval_choice: Option<ApprovalDecision> = None;
-        let mut user_question_answer: Option<String> = None;
 
         egui::TopBottomPanel::bottom("chat_composer_dock")
             .show_separator_line(false)
@@ -1983,7 +2566,7 @@ impl ChatState {
                                     )
                                     .clicked()
                                 {
-                                    events.push(ChatEvent::OpenRouterDashboard);
+                                    events.push(ChatEvent::OpenAgentsPage);
                                 }
                             });
                         });
@@ -2078,23 +2661,28 @@ impl ChatState {
 
                 self.render_composer_popups(ui, &rctx, &mut events, &mut dispatch_text);
 
+                self.render_acp_permission_bar(ui, palette);
+
                 let composer_fill = palette.elevated;
                 let is_working = self.stream_rx.is_some();
                 let composer_border = if is_working {
                     let phase = ((ui.ctx().input(|i| i.time) * 2.5).sin() * 0.5 + 0.5) as f32;
-                    ui.ctx().request_repaint();
-                    let r = (124.0 + (179.0 - 124.0) * phase) as u8;
-                    let g = (77.0 + (136.0 - 77.0) * phase) as u8;
-                    Color32::from_rgb(r, g, 255)
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    let b = palette.border;
+                    let a = palette.accent_bright;
+                    let lerp = |x: u8, y: u8| -> u8 {
+                        ((x as f32) + ((y as f32) - (x as f32)) * phase).round() as u8
+                    };
+                    Color32::from_rgb(lerp(b.r(), a.r()), lerp(b.g(), a.g()), lerp(b.b(), a.b()))
                 } else {
                     palette.border
                 };
                 egui::Frame::none()
                     .fill(composer_fill)
-                    .stroke(Stroke::new(if is_working { 1.4_f32 } else { 1.0_f32 }, composer_border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(8.0))
-                    .outer_margin(egui::Margin::symmetric(10.0, 3.0))
+                    .stroke(Stroke::new(if is_working { 1.25_f32 } else { 1.0_f32 }, composer_border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                    .outer_margin(egui::Margin::symmetric(10.0, 4.0))
                     .show(ui, |ui| {
                         let has_active_file =
                             self.include_active_file && rctx.active_file_info.is_some();
@@ -2280,95 +2868,88 @@ impl ChatState {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            if icon_button(
+                            let add_id = ui.make_persistent_id("chat_composer_add_menu");
+                            let add_resp = icon_button(
                                 ui,
                                 UiIcon::Plus,
                                 palette.muted,
                                 palette.list_hover,
-                                "Attach context file",
-                            )
-                            .clicked()
-                            {
-                                events.push(ChatEvent::PickContextFile);
-                            }
-                            if icon_button(
-                                ui,
-                                UiIcon::MediaFrame,
-                                palette.muted,
-                                palette.list_hover,
-                                "Attach image (PNG, JPG, WebP, GIF)",
-                            )
-                            .clicked()
-                            {
-                                if let Some(files) = rfd::FileDialog::new()
-                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
-                                    .pick_files()
-                                {
-                                    for f in files {
-                                        if !self.attached_images.contains(&f) {
-                                            self.attached_images.push(f);
-                                        }
-                                    }
-                                }
-                            }
-                            let ctx_col = if self.include_active_file {
-                                palette.accent_bright
-                            } else {
-                                palette.muted
-                            };
-                            if icon_button(
-                                ui,
-                                UiIcon::CodeContext,
-                                ctx_col,
-                                palette.list_hover,
-                                "Include active editor file",
-                            )
-                            .clicked()
-                            {
-                                self.include_active_file = !self.include_active_file;
-                            }
-                            let ctools_id = ui.make_persistent_id("chat_composer_tools_popup");
-                            let ctools_resp = icon_button(
-                                ui,
-                                UiIcon::Sliders,
-                                palette.muted,
-                                palette.list_hover,
-                                "Configure Tools...",
+                                "Add context file or image",
                             );
-                            if ctools_resp.clicked() {
-                                ui.memory_mut(|m| m.toggle_popup(ctools_id));
+                            if add_resp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(add_id));
                             }
                             egui::popup_above_or_below_widget(
                                 ui,
-                                ctools_id,
-                                &ctools_resp,
+                                add_id,
+                                &add_resp,
                                 egui::AboveOrBelow::Above,
                                 egui::PopupCloseBehavior::CloseOnClickOutside,
                                 |ui| {
-                                    self.render_configure_tools_popup(ui, palette);
+                                    ui.set_min_width(230.0);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Attach context file")
+                                                    .size(11.5)
+                                                    .color(palette.text),
+                                            )
+                                            .min_size(Vec2::new(210.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        events.push(ChatEvent::PickContextFile);
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Attach image (PNG, JPG, WebP, GIF)")
+                                                    .size(11.5)
+                                                    .color(palette.text),
+                                            )
+                                            .min_size(Vec2::new(210.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.memory_mut(|m| m.close_popup());
+                                        if let Some(files) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                "Images",
+                                                &["png", "jpg", "jpeg", "webp", "gif"],
+                                            )
+                                            .pick_files()
+                                        {
+                                            for f in files {
+                                                if !self.attached_images.contains(&f) {
+                                                    self.attached_images.push(f);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    ui.separator();
+                                    let include_label = if self.include_active_file {
+                                        "Include active editor file \u{2713}"
+                                    } else {
+                                        "Include active editor file"
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(include_label)
+                                                    .size(11.5)
+                                                    .color(palette.text),
+                                            )
+                                            .min_size(Vec2::new(210.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.include_active_file = !self.include_active_file;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
                                 },
                             );
-
-                            let mode_w = if ui.available_width() < 210.0 {
-                                54.0
-                            } else {
-                                62.0
-                            };
-                            egui::ComboBox::from_id_salt("chat_mode_combo")
-                                .selected_text(
-                                    RichText::new(self.mode.label())
-                                        .size(11.0)
-                                        .color(palette.accent_bright),
-                                )
-                                .width(mode_w)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.mode, ChatMode::Agent, "Agent");
-                                    ui.selectable_value(&mut self.mode, ChatMode::Ask, "Ask");
-                                    ui.selectable_value(&mut self.mode, ChatMode::Edit, "Edit");
-                                    ui.selectable_value(&mut self.mode, ChatMode::Plan, "Plan");
-                                });
-
-                            self.render_model_picker(ui, &rctx, &mut events);
+                            self.render_agent_picker(ui, &rctx, &mut events);
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2553,7 +3134,7 @@ impl ChatState {
                             .on_hover_text("Open Dardcor Router Provider Configuration")
                             .clicked()
                         {
-                            events.push(ChatEvent::OpenRouterDashboard);
+                            events.push(ChatEvent::OpenAgentsPage);
                         }
                         let active_len = rctx
                             .active_file_info
@@ -2562,7 +3143,7 @@ impl ChatState {
                             .unwrap_or(0);
                         let breakdown = self.estimated_context_breakdown(active_len);
                         let est_tokens = breakdown.total();
-                        let ctx_limit = model_context_limit(rctx.router_state, &self.model);
+                        let ctx_limit = DEFAULT_CONTEXT_WINDOW;
                         let ratio = (est_tokens as f32 / ctx_limit.max(1) as f32).clamp(0.0, 1.0);
                         let pct = ratio * 100.0;
                         let ring_col = if ratio >= 0.8 {
@@ -2659,7 +3240,7 @@ impl ChatState {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Open Dardcor Router")
+                                                RichText::new("Open Agents")
                                                     .size(11.5)
                                                     .color(Color32::WHITE)
                                                     .strong(),
@@ -2670,7 +3251,7 @@ impl ChatState {
                                         )
                                         .clicked()
                                     {
-                                        events.push(ChatEvent::OpenRouterDashboard);
+                                        events.push(ChatEvent::OpenAgentsPage);
                                     }
                                 }
                                 ui.add_space(14.0);
@@ -2867,10 +3448,10 @@ impl ChatState {
                                                 |ui| {
                                                     egui::Frame::none()
                                                         .fill(palette.chat_bubble)
-                                                        .stroke(Stroke::NONE)
-                                                        .rounding(Rounding::same(8.0))
+                                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                                        .rounding(Rounding::same(10.0))
                                                         .inner_margin(egui::Margin::symmetric(
-                                                            11.0, 7.0,
+                                                            12.0, 8.0,
                                                         ))
                                                         .show(ui, |ui| {
                                                             ui.set_max_width(
@@ -3303,23 +3884,6 @@ impl ChatState {
                             self.editing_user_msg_text.clear();
                         }
 
-                        if let Some(ref mut q) = self.pending_question {
-                            user_question_answer = render_user_question_card(
-                                ui,
-                                q,
-                                &mut self.ask_user_custom_input,
-                                palette,
-                            );
-                        }
-
-                        if let Some(ref req) = self.pending_approval {
-                            approval_choice = render_approval_card(
-                                ui,
-                                req,
-                                &mut self.reject_feedback,
-                                palette,
-                            );
-                        }
                         ui.add_space(8.0);
                         if jump_to_bottom {
                             let bottom_rect = egui::Rect::from_min_size(
@@ -3370,26 +3934,6 @@ impl ChatState {
                 }
             });
 
-        if let Some(answer) = user_question_answer {
-            if let Some(q) = self.pending_question.take() {
-                self.ask_user_custom_input.clear();
-                let _ = q.responder.send(answer);
-                ctx.request_repaint();
-            }
-        }
-        if let Some(decision) = approval_choice {
-            if let Some(req) = self.pending_approval.take() {
-                if decision == ApprovalDecision::AllowAllSession {
-                    self.session_auto_approved = true;
-                } else if decision == ApprovalDecision::AllowAlways {
-                    self.always_allowed_tools.insert(req.tool_name.clone());
-                    save_always_allowed_tools(&self.always_allowed_tools);
-                }
-                self.reject_feedback.clear();
-                let _ = req.responder.send(decision);
-                ctx.request_repaint();
-            }
-        }
         if keep_all {
             let _ = self.keep_all_checkpoints();
         } else if let Some(path) = keep_path {
@@ -4002,138 +4546,6 @@ impl ChatState {
         }
     }
 
-    fn render_configure_tools_popup(&mut self, ui: &mut egui::Ui, palette: &ThemePalette) {
-        ui.set_min_width(300.0);
-        ui.set_max_width(340.0);
-        let all = all_workspace_tool_definitions();
-        let total = all.len();
-        let enabled_count = all
-            .iter()
-            .filter(|t| {
-                t.pointer("/function/name")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|n| !self.disabled_tools.contains(n))
-            })
-            .count();
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Configure Tools")
-                    .size(11.5)
-                    .color(palette.accent_bright)
-                    .strong(),
-            );
-            egui::Frame::none()
-                .fill(palette.selection)
-                .rounding(Rounding::same(8.0))
-                .inner_margin(egui::Margin::symmetric(6.0, 1.0))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("{enabled_count}/{total}"))
-                            .size(9.5)
-                            .monospace()
-                            .color(palette.accent_bright),
-                    );
-                });
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.small_button("Enable All").clicked() {
-                self.disabled_tools.clear();
-            }
-            if ui.small_button("Disable All").clicked() {
-                for t in &all {
-                    if let Some(n) = t.pointer("/function/name").and_then(|v| v.as_str()) {
-                        self.disabled_tools.insert(n.to_string());
-                    }
-                }
-            }
-            if ui.small_button("Reset").clicked() {
-                self.disabled_tools.clear();
-                self.tools_search.clear();
-            }
-        });
-        ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.tools_search)
-                .hint_text("Filter tools by name or description...")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
-
-        let q = self.tools_search.trim().to_ascii_lowercase();
-        let categories = [
-            "Files",
-            "Search & Symbols",
-            "Edit & Patch",
-            "Terminal & Tests",
-            "Git & Review",
-            "Web & Memory",
-            "Agent",
-        ];
-
-        egui::ScrollArea::vertical()
-            .id_salt("chat_tools_cfg_scroll")
-            .max_height(280.0)
-            .show(ui, |ui| {
-                for cat in categories {
-                    let matching: Vec<(&str, &str)> = all
-                        .iter()
-                        .filter_map(|t| {
-                            let name = t.pointer("/function/name")?.as_str()?;
-                            let desc = t
-                                .pointer("/function/description")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            if tool_category(name) != cat {
-                                return None;
-                            }
-                            if !q.is_empty()
-                                && !name.to_ascii_lowercase().contains(&q)
-                                && !desc.to_ascii_lowercase().contains(&q)
-                                && !cat.to_ascii_lowercase().contains(&q)
-                            {
-                                return None;
-                            }
-                            Some((name, desc))
-                        })
-                        .collect();
-                    if matching.is_empty() {
-                        continue;
-                    }
-                    ui.label(
-                        RichText::new(cat.to_ascii_uppercase())
-                            .size(9.5)
-                            .color(palette.accent_bright)
-                            .strong(),
-                    );
-                    for (name, desc) in matching {
-                        let mut enabled = !self.disabled_tools.contains(name);
-                        let resp = ui.checkbox(&mut enabled, RichText::new(name).monospace().size(11.0));
-                        if resp.changed() {
-                            if enabled {
-                                self.disabled_tools.remove(name);
-                            } else {
-                                self.disabled_tools.insert(name.to_string());
-                            }
-                        }
-                        if !desc.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(20.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(desc).size(9.5).color(palette.muted),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        }
-                    }
-                    ui.add_space(4.0);
-                }
-            });
-    }
-
     fn render_composer_popups(
         &mut self,
         ui: &mut egui::Ui,
@@ -4155,6 +4567,12 @@ impl ChatState {
             for wp in &self.cached_prompts {
                 if !commands.iter().any(|(c, _)| c == &wp.command) {
                     commands.push((wp.command.clone(), wp.description.clone()));
+                }
+            }
+            for (name, desc) in &self.acp_commands {
+                let cmd = format!("/{name}");
+                if !commands.iter().any(|(c, _)| c == &cmd) {
+                    commands.push((cmd, desc.clone()));
                 }
             }
             let matched: Vec<(String, String)> = commands
@@ -4369,39 +4787,61 @@ impl ChatState {
         let _ = dispatch_text;
     }
 
-    fn render_model_picker(
+    fn render_agent_picker(
         &mut self,
         ui: &mut egui::Ui,
         rctx: &ChatRenderCtx<'_>,
         events: &mut Vec<ChatEvent>,
     ) {
         let palette = rctx.palette;
-        let popup_id = ui.make_persistent_id("chat_searchable_model_picker");
-        let pretty = pretty_model_name(&self.model);
-        let max_pill_chars = (((ui.available_width() - 48.0).max(52.0)) / 6.6)
-            .clamp(7.0, 22.0) as usize;
-        let short_lbl: String = if pretty.chars().count() > max_pill_chars {
-            format!(
-                "{}...",
-                pretty
-                    .chars()
-                    .take(max_pill_chars.saturating_sub(2).max(4))
-                    .collect::<String>()
-            )
+        let popup_id = ui.make_persistent_id("chat_agent_picker_popup");
+        let agent_label = self.selected_agent_label();
+        let active_model_label = self
+            .acp_current_model
+            .as_deref()
+            .or_else(|| self.acp_current_models.get(&self.selected_agent_id).map(|s| s.as_str()))
+            .and_then(|cid| {
+                self.acp_models
+                    .iter()
+                    .chain(
+                        self.acp_models_cache
+                            .get(&self.selected_agent_id)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .find(|m| m.id == cid)
+                    .map(|m| m.name.as_str())
+                    .or(if cid.is_empty() { None } else { Some(cid) })
+            });
+        let display_lbl = active_model_label.unwrap_or(&agent_label);
+        let short_lbl: String = if display_lbl.chars().count() > 22 {
+            format!("{}…", display_lbl.chars().take(21).collect::<String>())
         } else {
-            pretty
+            display_lbl.to_string()
         };
-        let prov_key = self.model.split('/').next().unwrap_or("");
+        let icon_tex = self
+            .selected_agent()
+            .and_then(|a| rctx.logos.and_then(|l| l.provider_icon(&a.def.icon_id)));
         let pill_resp = egui::Frame::none()
-            .fill(palette.elevated)
+            .fill(palette.panel)
             .stroke(Stroke::new(1.0_f32, palette.border))
-            .rounding(Rounding::same(4.0))
-            .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(7.0, 3.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some(tex) = rctx.logos.and_then(|l| l.provider_icon(prov_key)) {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if let Some(tex) = icon_tex {
                         ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::splat(13.0)));
+                    } else {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        paint_ui_icon(
+                            &ui.painter_at(rect),
+                            rect.center(),
+                            UiIcon::Sparkle,
+                            palette.accent_bright,
+                            0.8,
+                        );
                     }
                     let btn = ui.add(
                         egui::Label::new(RichText::new(short_lbl).size(11.0).color(palette.text))
@@ -4420,16 +4860,158 @@ impl ChatState {
                 .inner
             })
             .inner
-            .on_hover_text(format!("Active model: {} (click to switch)", self.model));
+            .on_hover_text(format!(
+                "{agent_label}{} (click to switch model)",
+                active_model_label
+                    .map(|m| format!(" \u{00b7} {m}"))
+                    .unwrap_or_default()
+            ));
 
         if pill_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if pill_resp.clicked() {
+            if self.detected_agents.is_empty() {
+                self.refresh_detected_agents();
+            }
+            if self.selected_agent().is_some() {
+                let _ = self.ensure_acp_session(rctx.workspace_root);
+            }
+            let _ = self.start_acp_model_preload(rctx.workspace_root);
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
 
-        let max_pop_w = ui.ctx().screen_rect().width().clamp(220.0, 320.0);
+        // Avoid cloning any model/agent collections when the popup is closed.
+        if !ui.memory(|m| m.is_popup_open(popup_id)) {
+            return;
+        }
+
+        let screen_w = ui.ctx().screen_rect().width();
+        let pop_w = (screen_w - 28.0).clamp(430.0, 520.0);
+        let rail_w = 40.0_f32;
+        let right_w = 168.0_f32;
+        let mid_w = (pop_w - rail_w - right_w - 2.0).max(210.0);
+        let body_h = 316.0_f32;
+        let header_h = 32.0_f32;
+        let divider_col = if palette.dark {
+            Color32::from_rgb(38, 38, 43)
+        } else {
+            palette.border
+        };
+        let row_hover_fill = if palette.dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 13)
+        } else {
+            palette.list_hover
+        };
+        let row_active_fill = if palette.dark {
+            Color32::from_rgb(33, 33, 38)
+        } else {
+            palette.list_active
+        };
+        let row_active_stroke = if palette.dark {
+            Color32::from_rgb(52, 52, 60)
+        } else {
+            palette.border
+        };
+        let kbd_fill = if palette.dark {
+            Color32::from_rgb(26, 26, 30)
+        } else {
+            palette.elevated
+        };
+        let kbd_stroke = if palette.dark {
+            Color32::from_rgb(46, 46, 54)
+        } else {
+            palette.border
+        };
+        let rail_indicator_col = Color32::from_rgb(59, 130, 246);
+        let star_gold = Color32::from_rgb(245, 158, 11);
+
+        let current_id = self.selected_agent_id.clone();
+        let agents_snapshot = self.detected_agents.clone();
+        let session_agent_id = self.acp_agent_id.clone();
+        let source_models: Vec<AcpModelOption> =
+            if session_agent_id == current_id && !self.acp_models.is_empty() {
+                self.acp_models.clone()
+            } else {
+                self.acp_models_cache
+                    .get(&current_id)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+        let source_current: String = if session_agent_id == current_id {
+            self.acp_current_model.clone().unwrap_or_default()
+        } else {
+            self.acp_current_models
+                .get(&current_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let is_loading_models = source_models.is_empty()
+            && (session_agent_id == current_id
+                || self.acp_preload_requested.contains(&current_id));
+        if is_loading_models {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
+        let pinned_models_snapshot = self.pinned_models.clone();
+        let favorite_models_snapshot = self.favorite_models.clone();
+        let pinned_providers_snapshot = self.pinned_providers.clone();
+        let collapsed_groups_snapshot = self.collapsed_groups.clone();
+        let effort_source: Vec<(String, String)> = if session_agent_id == current_id {
+            self.acp_effort_options.clone()
+        } else {
+            self.acp_effort_options_cache
+                .get(&current_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let effort_current_source: Option<String> = if session_agent_id == current_id {
+            self.acp_effort_value.clone()
+        } else {
+            self.acp_effort_current_cache.get(&current_id).cloned()
+        };
+        let effort_default_snapshot = self
+            .acp_effort_defaults
+            .get(&current_id)
+            .cloned()
+            .unwrap_or_default();
+        let effort_title = if self.acp_effort_option_id.as_deref() == Some("thought_level")
+            || current_id == "antigravity"
+        {
+            "Thinking Level"
+        } else {
+            "Reasoning"
+        };
+        let favorites_only_snapshot = self.models_favorites_only;
+        let current_model_name_snapshot = source_models
+            .iter()
+            .find(|m| m.id == source_current)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| source_current.clone());
+        let permission_label_snapshot: String = if self.mode.is_read_only() {
+            "Read-only".to_string()
+        } else {
+            match self.permission_mode {
+                PermissionMode::Default => "Default permissions".to_string(),
+                PermissionMode::AutoApproveEdits => "Auto-approve edits".to_string(),
+                PermissionMode::FullAuto => "Full access".to_string(),
+            }
+        };
+        let selected_agent_icon = agents_snapshot
+            .iter()
+            .find(|a| a.def.id == current_id)
+            .and_then(|a| rctx.logos.and_then(|l| l.provider_icon(&a.def.icon_id)));
+
+        let mut chosen: Option<String> = None;
+        let mut picked_pair: Option<(String, String)> = None;
+        let mut group_toggle: Option<String> = None;
+        let mut pin_toggle: Option<String> = None;
+        let mut fav_toggle: Option<String> = None;
+        let mut provider_pin_toggle: Option<String> = None;
+        let mut effort_pick: Option<(String, String)> = None;
+        let mut fav_only_toggle = false;
+        let mut add_clicked = false;
+        let mut perm_cycle = false;
+
         egui::popup_above_or_below_widget(
             ui,
             popup_id,
@@ -4437,159 +5019,1105 @@ impl ChatState {
             egui::AboveOrBelow::Above,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(230.0_f32.min(max_pop_w));
-                ui.set_max_width(max_pop_w);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.model_search)
-                        .hint_text("Search models or providers...")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(4.0);
-                let q = self.model_search.trim().to_ascii_lowercase();
-                let groups = grouped_available_models(rctx.router_state);
-                let mut selected_new: Option<String> = None;
+                ui.set_width(pop_w);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                ScrollArea::vertical()
-                    .id_salt("model_picker_scroll")
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        let mut any_shown = false;
-                        for group in &groups {
-                            let filtered: Vec<&ModelOption> = group
-                                .models
-                                .iter()
-                                .filter(|m| {
-                                    q.is_empty()
-                                        || m.full_id.to_ascii_lowercase().contains(&q)
-                                        || m.display_name.to_ascii_lowercase().contains(&q)
-                                        || group.provider_name.to_ascii_lowercase().contains(&q)
-                                })
-                                .collect();
-                            if filtered.is_empty() {
-                                continue;
-                            }
-                            any_shown = true;
-                            ui.horizontal(|ui| {
-                                if let Some(tex) =
-                                    rctx.logos.and_then(|l| l.provider_icon(&group.provider_id))
-                                {
-                                    ui.add(
-                                        egui::Image::new(&tex).fit_to_exact_size(Vec2::splat(13.0)),
+                // Top 3-column body
+                ui.allocate_ui_with_layout(
+                    Vec2::new(pop_w, body_h),
+                    egui::Layout::left_to_right(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                        // --- Column 1: Agent rail ---
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(rail_w, body_h),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                // Favorites filter star at top (matches header height)
+                                let (fav_rect, fav_resp) = ui.allocate_exact_size(
+                                    Vec2::new(rail_w, header_h),
+                                    Sense::click(),
+                                );
+                                if fav_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    ui.painter().rect_filled(
+                                        fav_rect.shrink(4.0),
+                                        Rounding::same(6.0),
+                                        row_hover_fill,
                                     );
                                 }
-                                ui.label(
-                                    RichText::new(&group.provider_name)
-                                        .size(10.0)
-                                        .color(palette.accent_bright)
-                                        .strong(),
+                                paint_star_icon(
+                                    &ui.painter_at(fav_rect),
+                                    fav_rect.center(),
+                                    6.5,
+                                    if favorites_only_snapshot {
+                                        Color32::WHITE
+                                    } else {
+                                        palette.muted
+                                    },
+                                    favorites_only_snapshot,
                                 );
-                            });
-                            for item in filtered {
-                                let is_cur = self.model == item.full_id;
-                                let caps = infer_model_capabilities(
-                                    &item.full_id,
-                                    self.model_info_cache.get(&item.full_id),
+                                if fav_resp
+                                    .on_hover_text("Show favorites only")
+                                    .clicked()
+                                {
+                                    fav_only_toggle = true;
+                                }
+                                // Hairline under star
+                                let (sep_r, _) = ui.allocate_exact_size(
+                                    Vec2::new(rail_w - 12.0, 1.0),
+                                    Sense::hover(),
                                 );
-                                let row = ui.horizontal(|ui| {
-                                    let prefix = if is_cur { "* " } else { "  " };
-                                    let resp = ui.selectable_label(
-                                        is_cur,
-                                        RichText::new(format!("{prefix}{}", item.display_name))
-                                            .size(11.0)
-                                            .color(if is_cur {
-                                                palette.accent_bright
-                                            } else {
-                                                palette.text
-                                            }),
+                                ui.painter().line_segment(
+                                    [sep_r.left_center(), sep_r.right_center()],
+                                    Stroke::new(1.0_f32, divider_col),
+                                );
+                                ui.add_space(4.0);
+
+                                let mut used_h = header_h + 7.0;
+                                for agent in &agents_snapshot {
+                                    let selected = agent.def.id == current_id;
+                                    let installed = agent.installed();
+                                    let tex = rctx
+                                        .logos
+                                        .and_then(|l| l.provider_icon(&agent.def.icon_id));
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(rail_w, 34.0),
+                                        Sense::click(),
                                     );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 3.0;
-                                            if let Some(ctx_len) = item.context_length {
+                                    used_h += 36.0;
+                                    let painter = ui.painter_at(rect);
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        painter.rect_filled(
+                                            rect.shrink2(Vec2::new(4.0, 2.0)),
+                                            Rounding::same(6.0),
+                                            row_hover_fill,
+                                        );
+                                    }
+                                    if selected {
+                                        let bar = egui::Rect::from_min_max(
+                                            Pos2::new(rect.right() - 2.5, rect.top() + 7.0),
+                                            Pos2::new(rect.right(), rect.bottom() - 7.0),
+                                        );
+                                        painter.rect_filled(
+                                            bar,
+                                            Rounding::same(1.5),
+                                            rail_indicator_col,
+                                        );
+                                    }
+                                    match &tex {
+                                        Some(tex) => {
+                                            let icon_rect = egui::Rect::from_center_size(
+                                                rect.center(),
+                                                Vec2::splat(18.0),
+                                            );
+                                            painter.image(
+                                                tex.id(),
+                                                icon_rect,
+                                                egui::Rect::from_min_size(
+                                                    Pos2::ZERO,
+                                                    Vec2::splat(1.0),
+                                                ),
+                                                if installed {
+                                                    Color32::WHITE
+                                                } else {
+                                                    Color32::from_rgba_unmultiplied(
+                                                        160, 160, 170, 90,
+                                                    )
+                                                },
+                                            );
+                                        }
+                                        None => {
+                                            painter.text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                agent
+                                                    .def
+                                                    .name
+                                                    .chars()
+                                                    .next()
+                                                    .unwrap_or('?')
+                                                    .to_string(),
+                                                FontId::proportional(13.0),
+                                                if installed {
+                                                    palette.text
+                                                } else {
+                                                    palette.muted
+                                                },
+                                            );
+                                        }
+                                    }
+                                    if installed && resp.clicked() {
+                                        chosen = Some(agent.def.id.clone());
+                                    }
+                                    resp.on_hover_text(format!(
+                                        "{} \u{00b7} {} \u{00b7} {}",
+                                        agent.def.name,
+                                        agent.def.transport,
+                                        if installed {
+                                            "installed"
+                                        } else {
+                                            agent.def.install_hint.as_str()
+                                        }
+                                    ));
+                                }
+
+                                // Push "+" button cleanly to the bottom of the rail
+                                let spare = (body_h - used_h - 34.0).max(4.0);
+                                ui.add_space(spare);
+                                let (plus_r, plus_resp) = ui.allocate_exact_size(
+                                    Vec2::new(rail_w, 30.0),
+                                    Sense::click(),
+                                );
+                                if plus_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    ui.painter().rect_filled(
+                                        plus_r.shrink2(Vec2::new(5.0, 2.0)),
+                                        Rounding::same(6.0),
+                                        row_hover_fill,
+                                    );
+                                }
+                                paint_ui_icon(
+                                    &ui.painter_at(plus_r),
+                                    plus_r.center(),
+                                    UiIcon::Plus,
+                                    palette.muted,
+                                    0.85,
+                                );
+                                if plus_resp
+                                    .on_hover_text("Manage / add agents")
+                                    .clicked()
+                                {
+                                    add_clicked = true;
+                                }
+                            },
+                        );
+
+                        // Vertical hairline divider 1
+                        let (v1, _) =
+                            ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
+                        ui.painter().line_segment(
+                            [v1.center_top(), v1.center_bottom()],
+                            Stroke::new(1.0_f32, divider_col),
+                        );
+
+                        // --- Column 2: Search + Model list ---
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(mid_w, body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                // Borderless search bar aligned with header_h
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(mid_w, header_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_space(10.0);
+                                        let (sr, _) = ui.allocate_exact_size(
+                                            Vec2::splat(13.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_ui_icon(
+                                            &ui.painter_at(sr),
+                                            sr.center(),
+                                            UiIcon::Search,
+                                            palette.muted,
+                                            0.78,
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.agent_search)
+                                                .hint_text("Search models...")
+                                                .frame(false)
+                                                .font(FontId::proportional(11.5))
+                                                .desired_width((mid_w - 36.0).max(80.0)),
+                                        );
+                                    },
+                                );
+                                let (hsep, _) =
+                                    ui.allocate_exact_size(Vec2::new(mid_w, 1.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [hsep.left_center(), hsep.right_center()],
+                                    Stroke::new(1.0_f32, divider_col),
+                                );
+
+                                let q = self.agent_search.trim().to_ascii_lowercase();
+                                let filtered: Vec<&AcpModelOption> = source_models
+                                    .iter()
+                                    .filter(|m| {
+                                        if favorites_only_snapshot
+                                            && !favorite_models_snapshot.contains(&m.id)
+                                        {
+                                            return false;
+                                        }
+                                        q.is_empty()
+                                            || m.name.to_ascii_lowercase().contains(&q)
+                                            || m.id.to_ascii_lowercase().contains(&q)
+                                    })
+                                    .collect();
+
+                                let mut display_groups: Vec<(
+                                    String,
+                                    String,
+                                    bool,
+                                    Vec<&AcpModelOption>,
+                                )> = Vec::new();
+                                let favs: Vec<&AcpModelOption> = filtered
+                                    .iter()
+                                    .filter(|m| favorite_models_snapshot.contains(&m.id))
+                                    .copied()
+                                    .collect();
+                                if !favs.is_empty() && !favorites_only_snapshot {
+                                    display_groups.push((
+                                        "__fav__".to_string(),
+                                        "FAVORITES".to_string(),
+                                        true,
+                                        favs,
+                                    ));
+                                }
+                                let mut prov_order: Vec<String> = Vec::new();
+                                let mut prov_map: HashMap<String, Vec<&AcpModelOption>> =
+                                    HashMap::new();
+                                for m in &filtered {
+                                    let label = match m.id.split('/').next() {
+                                        Some(prefix) if m.id.contains('/') => {
+                                            pretty_model_provider_label(prefix)
+                                        }
+                                        _ => "Model".to_string(),
+                                    };
+                                    if !prov_map.contains_key(&label) {
+                                        prov_order.push(label.clone());
+                                    }
+                                    prov_map.entry(label).or_default().push(*m);
+                                }
+                                prov_order.sort_by(|a, b| {
+                                    let ap = pinned_providers_snapshot.contains(a);
+                                    let bp = pinned_providers_snapshot.contains(b);
+                                    match (ap, bp) {
+                                        (true, false) => std::cmp::Ordering::Less,
+                                        (false, true) => std::cmp::Ordering::Greater,
+                                        _ => match (a.as_str(), b.as_str()) {
+                                            ("Model", _) => std::cmp::Ordering::Greater,
+                                            (_, "Model") => std::cmp::Ordering::Less,
+                                            _ => a.cmp(b),
+                                        },
+                                    }
+                                });
+                                for label in prov_order {
+                                    let entries = prov_map.remove(&label).unwrap_or_default();
+                                    display_groups.push((
+                                        format!("provider:{label}"),
+                                        label,
+                                        false,
+                                        entries,
+                                    ));
+                                }
+
+                                // Hide redundant header when there's only one default "Model" group
+                                let show_group_headers = display_groups.len() > 1
+                                    || display_groups
+                                        .first()
+                                        .is_some_and(|(_, lbl, is_fav, _)| {
+                                            *is_fav || lbl != "Model"
+                                        });
+
+                                let mut quick_items: Vec<String> = Vec::new();
+                                ScrollArea::vertical()
+                                    .id_salt("agent_picker_models_unified")
+                                    .max_height(body_h - header_h - 1.0)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.add_space(5.0);
+                                        let row_w = (mid_w - 18.0).max(160.0);
+                                        if source_models.is_empty() {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(12.0);
+                                                let msg = if favorites_only_snapshot {
+                                                    "No favorite models yet."
+                                                } else if is_loading_models {
+                                                    "Loading models…"
+                                                } else {
+                                                    "Select an agent to load models."
+                                                };
                                                 ui.label(
-                                                    RichText::new(format_tokens_short(
-                                                        ctx_len as usize,
-                                                    ))
-                                                    .size(9.5)
-                                                    .monospace()
-                                                    .color(palette.muted),
+                                                    RichText::new(msg)
+                                                        .size(11.0)
+                                                        .color(palette.muted),
+                                                );
+                                            });
+                                        } else if filtered.is_empty() {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(12.0);
+                                                ui.label(
+                                                    RichText::new("No matching models.")
+                                                        .size(11.0)
+                                                        .color(palette.muted),
+                                                );
+                                            });
+                                        }
+
+                                        for (group_key, group_label, is_fav_group, entries) in
+                                            &display_groups
+                                        {
+                                            let collapsed = show_group_headers
+                                                && collapsed_groups_snapshot.contains(group_key);
+                                            if show_group_headers {
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(8.0);
+                                                    let (hdr_rect, hdr_resp) =
+                                                        ui.allocate_exact_size(
+                                                            Vec2::new(row_w, 22.0),
+                                                            Sense::click(),
+                                                        );
+                                                    let hp = ui.painter_at(hdr_rect);
+                                                    let chev_c = Pos2::new(
+                                                        hdr_rect.left() + 6.0,
+                                                        hdr_rect.center().y,
+                                                    );
+                                                    paint_ui_icon(
+                                                        &hp,
+                                                        chev_c,
+                                                        if collapsed {
+                                                            UiIcon::ChevronRight
+                                                        } else {
+                                                            UiIcon::ChevronDown
+                                                        },
+                                                        palette.muted,
+                                                        0.62,
+                                                    );
+                                                    hp.text(
+                                                        Pos2::new(
+                                                            hdr_rect.left() + 16.0,
+                                                            hdr_rect.center().y,
+                                                        ),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        format!(
+                                                            "{} \u{00b7} {}",
+                                                            group_label.to_uppercase(),
+                                                            entries.len()
+                                                        ),
+                                                        FontId::proportional(9.5),
+                                                        if *is_fav_group {
+                                                            star_gold
+                                                        } else {
+                                                            palette.muted
+                                                        },
+                                                    );
+                                                    let pin_hit = egui::Rect::from_min_max(
+                                                        Pos2::new(
+                                                            hdr_rect.right() - 36.0,
+                                                            hdr_rect.top(),
+                                                        ),
+                                                        hdr_rect.right_bottom(),
+                                                    );
+                                                    let mut pinned_clicked = false;
+                                                    if !is_fav_group {
+                                                        let pinned = pinned_providers_snapshot
+                                                            .contains(group_label);
+                                                        if pinned || hdr_resp.hovered() {
+                                                            hp.text(
+                                                                Pos2::new(
+                                                                    hdr_rect.right() - 4.0,
+                                                                    hdr_rect.center().y,
+                                                                ),
+                                                                egui::Align2::RIGHT_CENTER,
+                                                                if pinned {
+                                                                    "Pinned"
+                                                                } else {
+                                                                    "Pin"
+                                                                },
+                                                                FontId::proportional(9.5),
+                                                                if pinned {
+                                                                    palette.text
+                                                                } else {
+                                                                    palette.muted
+                                                                },
+                                                            );
+                                                        }
+                                                        if hdr_resp.clicked() {
+                                                            if let Some(pos) =
+                                                                hdr_resp.interact_pointer_pos()
+                                                            {
+                                                                if pin_hit.contains(pos) {
+                                                                    provider_pin_toggle =
+                                                                        Some(group_label.clone());
+                                                                    pinned_clicked = true;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if hdr_resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if hdr_resp.clicked() && !pinned_clicked {
+                                                        group_toggle = Some(group_key.clone());
+                                                    }
+                                                });
+                                            }
+                                            if collapsed {
+                                                continue;
+                                            }
+                                            let mut sorted_entries: Vec<&AcpModelOption> =
+                                                entries.clone();
+                                            if !is_fav_group {
+                                                sorted_entries.sort_by_key(|m| {
+                                                    !pinned_models_snapshot.contains(&m.id)
+                                                });
+                                            }
+                                            for model in sorted_entries {
+                                                if quick_items.len() < 9
+                                                    && !quick_items.contains(&model.id)
+                                                {
+                                                    quick_items.push(model.id.clone());
+                                                }
+                                                let quick_idx = quick_items
+                                                    .iter()
+                                                    .position(|id| id == &model.id)
+                                                    .map(|i| i + 1);
+                                                let is_cur = model.id == source_current;
+                                                let pinned =
+                                                    pinned_models_snapshot.contains(&model.id);
+                                                let fav =
+                                                    favorite_models_snapshot.contains(&model.id);
+
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(6.0);
+                                                    let (row_rect, row_resp) =
+                                                        ui.allocate_exact_size(
+                                                            Vec2::new(row_w, 28.0),
+                                                            Sense::click(),
+                                                        );
+                                                    let hovered = row_resp.hovered();
+                                                    if hovered {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    let rp = ui.painter_at(row_rect);
+                                                    if is_cur {
+                                                        rp.rect(
+                                                            row_rect,
+                                                            Rounding::same(5.0),
+                                                            row_active_fill,
+                                                            Stroke::new(1.0_f32, row_active_stroke),
+                                                        );
+                                                    } else if hovered {
+                                                        rp.rect_filled(
+                                                            row_rect,
+                                                            Rounding::same(5.0),
+                                                            row_hover_fill,
+                                                        );
+                                                    }
+
+                                                    // Left agent icon (14x14)
+                                                    let mut x = row_rect.left() + 8.0;
+                                                    if let Some(tex) = &selected_agent_icon {
+                                                        let icon_r = egui::Rect::from_center_size(
+                                                            Pos2::new(x + 7.0, row_rect.center().y),
+                                                            Vec2::splat(14.0),
+                                                        );
+                                                        rp.image(
+                                                            tex.id(),
+                                                            icon_r,
+                                                            egui::Rect::from_min_size(
+                                                                Pos2::ZERO,
+                                                                Vec2::splat(1.0),
+                                                            ),
+                                                            Color32::WHITE,
+                                                        );
+                                                        x += 20.0;
+                                                    }
+
+                                                    // Right-aligned accessories (allocated right-to-left)
+                                                    let mut right_x = row_rect.right() - 6.0;
+                                                    if let Some(n) = quick_idx {
+                                                        let badge_w = 34.0_f32;
+                                                        let badge_rect =
+                                                            egui::Rect::from_center_size(
+                                                                Pos2::new(
+                                                                    right_x - badge_w * 0.5,
+                                                                    row_rect.center().y,
+                                                                ),
+                                                                Vec2::new(badge_w, 17.0),
+                                                            );
+                                                        rp.rect(
+                                                            badge_rect,
+                                                            Rounding::same(4.0),
+                                                            kbd_fill,
+                                                            Stroke::new(1.0_f32, kbd_stroke),
+                                                        );
+                                                        rp.text(
+                                                            badge_rect.center(),
+                                                            egui::Align2::CENTER_CENTER,
+                                                            format!("Ctrl+{n}"),
+                                                            FontId::proportional(9.5),
+                                                            palette.muted,
+                                                        );
+                                                        right_x -= badge_w + 5.0;
+                                                    }
+
+                                                    // Favorite star button (always shown if fav, or on hover)
+                                                    let fav_rect = egui::Rect::from_center_size(
+                                                        Pos2::new(
+                                                            right_x - 8.0,
+                                                            row_rect.center().y,
+                                                        ),
+                                                        Vec2::splat(16.0),
+                                                    );
+                                                    if fav || hovered {
+                                                        paint_star_icon(
+                                                            &rp,
+                                                            fav_rect.center(),
+                                                            5.0,
+                                                            if fav {
+                                                                star_gold
+                                                            } else {
+                                                                palette.muted
+                                                            },
+                                                            fav,
+                                                        );
+                                                        right_x -= 18.0;
+                                                    }
+
+                                                    // Pin bookmark button (shown if pinned, or on hover)
+                                                    let pin_rect = egui::Rect::from_center_size(
+                                                        Pos2::new(
+                                                            right_x - 8.0,
+                                                            row_rect.center().y,
+                                                        ),
+                                                        Vec2::splat(16.0),
+                                                    );
+                                                    if pinned || hovered {
+                                                        paint_ui_icon(
+                                                            &rp,
+                                                            pin_rect.center(),
+                                                            UiIcon::Bookmark,
+                                                            if pinned {
+                                                                palette.text
+                                                            } else {
+                                                                palette.muted
+                                                            },
+                                                            0.68,
+                                                        );
+                                                        right_x -= 18.0;
+                                                    }
+
+                                                    // Model name + active checkmark
+                                                    let avail_text_w =
+                                                        (right_x - x - 4.0).max(40.0);
+                                                    let max_chars =
+                                                        ((avail_text_w / 6.3) as usize).max(8);
+                                                    let clean_name =
+                                                        if model.name.chars().count() > max_chars {
+                                                            format!(
+                                                                "{}…",
+                                                                model
+                                                                    .name
+                                                                    .chars()
+                                                                    .take(max_chars.saturating_sub(1))
+                                                                    .collect::<String>()
+                                                            )
+                                                        } else {
+                                                            model.name.clone()
+                                                        };
+                                                    let display = if is_cur {
+                                                        format!("{clean_name}  \u{2713}")
+                                                    } else {
+                                                        clean_name
+                                                    };
+                                                    rp.text(
+                                                        Pos2::new(x, row_rect.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        display,
+                                                        FontId::proportional(11.5),
+                                                        if is_cur {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            palette.text
+                                                        },
+                                                    );
+
+                                                    if row_resp.clicked() {
+                                                        let pos = row_resp.interact_pointer_pos();
+                                                        if pos.is_some_and(|p| {
+                                                            (fav || hovered)
+                                                                && fav_rect.contains(p)
+                                                        }) {
+                                                            fav_toggle = Some(model.id.clone());
+                                                        } else if pos.is_some_and(|p| {
+                                                            (pinned || hovered)
+                                                                && pin_rect.contains(p)
+                                                        }) {
+                                                            pin_toggle = Some(model.id.clone());
+                                                        } else {
+                                                            picked_pair = Some((
+                                                                current_id.clone(),
+                                                                model.id.clone(),
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(1.0);
+                                            }
+                                            if show_group_headers {
+                                                ui.add_space(3.0);
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                    });
+
+                                for (idx, model_id) in quick_items.iter().enumerate() {
+                                    let key = match idx {
+                                        0 => Key::Num1,
+                                        1 => Key::Num2,
+                                        2 => Key::Num3,
+                                        3 => Key::Num4,
+                                        4 => Key::Num5,
+                                        5 => Key::Num6,
+                                        6 => Key::Num7,
+                                        7 => Key::Num8,
+                                        8 => Key::Num9,
+                                        _ => continue,
+                                    };
+                                    if ui.input(|i| i.key_pressed(key) && i.modifiers.ctrl) {
+                                        picked_pair =
+                                            Some((current_id.clone(), model_id.clone()));
+                                    }
+                                }
+                            },
+                        );
+
+                        // Vertical hairline divider 2
+                        let (v2, _) =
+                            ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
+                        ui.painter().line_segment(
+                            [v2.center_top(), v2.center_bottom()],
+                            Stroke::new(1.0_f32, divider_col),
+                        );
+
+                        // --- Column 3: Reasoning / Thinking Level ---
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                // Header aligned with search bar
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(right_w, header_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            RichText::new(effort_title)
+                                                .size(11.0)
+                                                .color(palette.muted),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add_space(10.0);
+                                                let shown =
+                                                    if current_model_name_snapshot.is_empty() {
+                                                        "\u{2014}".to_string()
+                                                    } else if current_model_name_snapshot
+                                                        .chars()
+                                                        .count()
+                                                        > 11
+                                                    {
+                                                        format!(
+                                                            "{}…",
+                                                            current_model_name_snapshot
+                                                                .chars()
+                                                                .take(10)
+                                                                .collect::<String>()
+                                                        )
+                                                    } else {
+                                                        current_model_name_snapshot.clone()
+                                                    };
+                                                ui.label(
+                                                    RichText::new(shown)
+                                                        .size(10.0)
+                                                        .color(palette.muted),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                                let (hsep, _) = ui.allocate_exact_size(
+                                    Vec2::new(right_w, 1.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().line_segment(
+                                    [hsep.left_center(), hsep.right_center()],
+                                    Stroke::new(1.0_f32, divider_col),
+                                );
+                                ui.add_space(6.0);
+
+                                if !effort_source.is_empty() {
+                                    let opt_w = (right_w - 12.0).max(100.0);
+                                    for (value, label) in &effort_source {
+                                        let active = effort_current_source.as_deref()
+                                            == Some(value.as_str());
+                                        let is_default = value == &effort_default_snapshot;
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(6.0);
+                                            let (opt_r, opt_resp) = ui.allocate_exact_size(
+                                                Vec2::new(opt_w, 28.0),
+                                                Sense::click(),
+                                            );
+                                            if opt_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
                                                 );
                                             }
-                                            if caps.reasoning {
-                                                ui.label(
-                                                    RichText::new("R")
-                                                        .size(9.0)
-                                                        .monospace()
-                                                        .color(palette.accent_bright),
-                                                )
-                                                .on_hover_text("Supports reasoning");
+                                            let op = ui.painter_at(opt_r);
+                                            if active {
+                                                op.rect(
+                                                    opt_r,
+                                                    Rounding::same(6.0),
+                                                    row_active_fill,
+                                                    Stroke::new(1.0_f32, row_active_stroke),
+                                                );
+                                            } else if opt_resp.hovered() {
+                                                op.rect_filled(
+                                                    opt_r,
+                                                    Rounding::same(6.0),
+                                                    row_hover_fill,
+                                                );
                                             }
-                                            if caps.tools {
-                                                ui.label(
-                                                    RichText::new("T")
-                                                        .size(9.0)
-                                                        .monospace()
-                                                        .color(semantic_ok(palette)),
-                                                )
-                                                .on_hover_text("Supports tools");
+                                            op.text(
+                                                Pos2::new(opt_r.left() + 9.0, opt_r.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                label,
+                                                FontId::proportional(11.5),
+                                                if active {
+                                                    Color32::WHITE
+                                                } else {
+                                                    palette.text
+                                                },
+                                            );
+                                            if active {
+                                                op.text(
+                                                    Pos2::new(
+                                                        opt_r.right() - 9.0,
+                                                        opt_r.center().y,
+                                                    ),
+                                                    egui::Align2::RIGHT_CENTER,
+                                                    "\u{2713}",
+                                                    FontId::proportional(11.5),
+                                                    Color32::WHITE,
+                                                );
+                                            } else if is_default {
+                                                op.text(
+                                                    Pos2::new(
+                                                        opt_r.right() - 9.0,
+                                                        opt_r.center().y,
+                                                    ),
+                                                    egui::Align2::RIGHT_CENTER,
+                                                    "Default",
+                                                    FontId::proportional(10.0),
+                                                    palette.muted,
+                                                );
                                             }
-                                            if caps.vision {
-                                                ui.label(
-                                                    RichText::new("V")
-                                                        .size(9.0)
-                                                        .monospace()
-                                                        .color(semantic_warn(palette)),
-                                                )
-                                                .on_hover_text("Supports vision");
+                                            if opt_resp.clicked() {
+                                                effort_pick =
+                                                    Some((current_id.clone(), value.clone()));
                                             }
-                                        },
-                                    );
-                                    resp.clicked()
-                                });
-                                if row.inner {
-                                    selected_new = Some(item.full_id.clone());
+                                        });
+                                        ui.add_space(2.0);
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(10.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    "No reasoning options for this agent.",
+                                                )
+                                                .size(10.5)
+                                                .color(palette.muted),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
                                 }
-                            }
-                            ui.add_space(4.0);
-                        }
-                        if !any_shown {
-                            ui.label(
-                                RichText::new("No matching models.")
-                                    .size(11.0)
-                                    .color(palette.muted),
+                            },
+                        );
+                    },
+                );
+
+                // Full-width bottom hairline + permission footer bar
+                let (fsep, _) = ui.allocate_exact_size(Vec2::new(pop_w, 1.0), Sense::hover());
+                ui.painter().line_segment(
+                    [fsep.left_center(), fsep.right_center()],
+                    Stroke::new(1.0_f32, divider_col),
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(pop_w, 30.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.add_space(10.0);
+                        let (btn_r, btn_resp) =
+                            ui.allocate_exact_size(Vec2::new(148.0, 22.0), Sense::click());
+                        if btn_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().rect_filled(
+                                btn_r,
+                                Rounding::same(5.0),
+                                row_hover_fill,
                             );
                         }
-                    });
-
-                ui.separator();
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Configure in Dardcor Router")
-                                .size(11.0)
-                                .color(palette.accent_bright),
-                        )
-                        .fill(palette.elevated)
-                        .stroke(Stroke::new(1.0_f32, palette.border))
-                        .min_size(Vec2::new(ui.available_width(), 24.0)),
-                    )
-                    .clicked()
-                {
-                    events.push(ChatEvent::OpenRouterDashboard);
-                    ui.memory_mut(|m| m.close_popup());
-                }
-
-                if let Some(m) = selected_new {
-                    self.model = m.clone();
-                    rctx.router_state
-                        .store
-                        .update_settings(json!({ "defaultModel": m }));
-                    self.model_search.clear();
-                    ui.memory_mut(|mem| mem.close_popup());
-                }
+                        let bp = ui.painter_at(btn_r);
+                        paint_ui_icon(
+                            &bp,
+                            Pos2::new(btn_r.right() - 8.0, btn_r.center().y),
+                            UiIcon::ChevronUp,
+                            palette.muted,
+                            0.65,
+                        );
+                        bp.text(
+                            Pos2::new(btn_r.right() - 18.0, btn_r.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            &permission_label_snapshot,
+                            FontId::proportional(10.5),
+                            palette.muted,
+                        );
+                        paint_ui_icon(
+                            &bp,
+                            Pos2::new(btn_r.left() + 10.0, btn_r.center().y),
+                            UiIcon::Shield,
+                            if self.permission_mode == PermissionMode::FullAuto {
+                                semantic_warn(palette)
+                            } else {
+                                palette.muted
+                            },
+                            0.78,
+                        );
+                        if btn_resp
+                            .on_hover_text("Click to cycle tool permission mode")
+                            .clicked()
+                        {
+                            perm_cycle = true;
+                        }
+                    },
+                );
             },
         );
+
+        if fav_only_toggle {
+            self.models_favorites_only = !self.models_favorites_only;
+        }
+        if let Some(id) = chosen {
+            let root = rctx.workspace_root.to_path_buf();
+            self.selected_agent_id = id.clone();
+            if id != BUILTIN_AGENT_ID {
+                let _ = self.ensure_acp_session(&root);
+            }
+            let label = self.selected_agent_label();
+            self.inline_notice = Some(format!("Agent dipilih: {label}"));
+            // Popup stays open so the agent's models can be picked right away.
+        }
+        if let Some((agent_id, model_id)) = picked_pair {
+            if agent_id != self.selected_agent_id {
+                let root = rctx.workspace_root.to_path_buf();
+                self.selected_agent_id = agent_id.clone();
+                let _ = self.ensure_acp_session(&root);
+            }
+            self.apply_acp_model_selection(model_id);
+            ui.memory_mut(|m| m.close_popup());
+        }
+        if add_clicked {
+            events.push(ChatEvent::OpenAgentsPage);
+            ui.memory_mut(|m| m.close_popup());
+        }
+        if let Some(id) = pin_toggle {
+            self.toggle_pinned_model(&id);
+        }
+        if let Some(id) = fav_toggle {
+            self.toggle_favorite_model(&id);
+        }
+        if let Some(label) = provider_pin_toggle {
+            self.toggle_pinned_provider(&label);
+        }
+        if let Some(key) = group_toggle {
+            self.toggle_collapsed_group(&key);
+        }
+        if let Some((agent_id, value)) = effort_pick {
+            if agent_id != self.acp_agent_id {
+                let root = rctx.workspace_root.to_path_buf();
+                self.selected_agent_id = agent_id.clone();
+                let _ = self.ensure_acp_session(&root);
+                self.acp_pending_effort = Some((agent_id, value));
+            } else {
+                self.apply_acp_effort(value);
+            }
+        }
+        if perm_cycle {
+            self.permission_mode = match self.permission_mode {
+                PermissionMode::Default => PermissionMode::AutoApproveEdits,
+                PermissionMode::AutoApproveEdits => PermissionMode::FullAuto,
+                PermissionMode::FullAuto => PermissionMode::Default,
+            };
+        }
+    }
+
+
+    fn acp_sync_config_options(&mut self, result: &Value) {
+        let options = config_options_from_result(result);
+        if !options.is_empty() {
+            self.acp_config_options = options;
+        }
+        if let Some(effort) = self
+            .acp_config_options
+            .iter()
+            .find(|o| is_effort_config_option(o))
+        {
+            self.acp_effort_option_id = Some(effort.id.clone());
+            self.acp_effort_options = effort.options.clone();
+            if !self.acp_agent_id.is_empty() {
+                let agent_key = self.acp_agent_id.clone();
+                self.acp_effort_option_ids
+                    .insert(agent_key.clone(), effort.id.clone());
+                self.acp_effort_defaults
+                    .entry(agent_key.clone())
+                    .or_insert_with(|| effort.current_value.clone());
+                self.acp_effort_options_cache
+                    .insert(agent_key.clone(), effort.options.clone());
+                if self.acp_effort_request_id == 0 {
+                    self.acp_effort_current_cache
+                        .insert(agent_key, effort.current_value.clone());
+                }
+                self.acp_model_cache_dirty = true;
+            }
+            if self.acp_effort_request_id == 0 {
+                self.acp_effort_value = Some(effort.current_value.clone());
+            }
+        }
+    }
+
+    pub fn apply_acp_effort(&mut self, value: String) {
+        if self.acp_effort_value.as_deref() == Some(value.as_str()) {
+            return;
+        }
+        let Some(option_id) = self.acp_effort_option_id.clone() else {
+            return;
+        };
+        self.acp_effort_prev = self.acp_effort_value.clone();
+        self.acp_effort_value = Some(value.clone());
+        if let (Some(client), Some(sid)) =
+            (self.acp_client.as_ref(), self.acp_session_id.clone())
+        {
+            let rid = client.request(
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": option_id, "value": value}),
+            );
+            self.acp_effort_request_id = rid;
+        }
+    }
+
+    fn flush_acp_model_cache_if_dirty(&mut self) {
+        if self.acp_model_cache_dirty {
+            self.persist_acp_model_cache();
+            self.acp_model_cache_dirty = false;
+        }
+    }
+
+    fn persist_acp_model_cache(&self) {
+        self.persist_acp_model_cache_to(&acp_model_cache_path());
+    }
+
+    fn persist_acp_model_cache_to(&self, path: &Path) {
+        let mut agent_ids: HashSet<String> = HashSet::new();
+        agent_ids.extend(self.acp_models_cache.keys().cloned());
+        agent_ids.extend(self.acp_current_models.keys().cloned());
+        agent_ids.extend(self.acp_effort_options_cache.keys().cloned());
+        agent_ids.extend(self.acp_effort_current_cache.keys().cloned());
+        agent_ids.extend(self.acp_effort_defaults.keys().cloned());
+        agent_ids.extend(self.acp_effort_option_ids.keys().cloned());
+        let mut sorted_ids: Vec<String> = agent_ids.into_iter().collect();
+        sorted_ids.sort();
+        let mut root = serde_json::Map::new();
+        for id in sorted_ids {
+            let mut entry = serde_json::Map::new();
+            if let Some(models) = self.acp_models_cache.get(&id) {
+                entry.insert(
+                    "models".to_string(),
+                    serde_json::json!(
+                        models
+                            .iter()
+                            .map(|m| serde_json::json!({ "id": m.id, "name": m.name }))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            if let Some(current) = self.acp_current_models.get(&id) {
+                entry.insert("currentModel".to_string(), serde_json::json!(current));
+            }
+            if let Some(option_id) = self.acp_effort_option_ids.get(&id) {
+                entry.insert("effortOptionId".to_string(), serde_json::json!(option_id));
+            }
+            if let Some(options) = self.acp_effort_options_cache.get(&id) {
+                entry.insert(
+                    "effortOptions".to_string(),
+                    serde_json::json!(
+                        options
+                            .iter()
+                            .map(|(v, l)| serde_json::json!([v, l]))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            if let Some(current) = self.acp_effort_current_cache.get(&id) {
+                entry.insert("effortCurrent".to_string(), serde_json::json!(current));
+            }
+            if let Some(default) = self.acp_effort_defaults.get(&id) {
+                entry.insert("effortDefault".to_string(), serde_json::json!(default));
+            }
+            root.insert(id, Value::Object(entry));
+        }
+        write_json_atomic_file(path, &Value::Object(root));
+    }
+
+    fn persist_model_prefs(&self) {
+        write_model_prefs(
+            &self.pinned_models,
+            &self.favorite_models,
+            &self.pinned_providers,
+            &self.collapsed_groups,
+        );
+    }
+
+    fn toggle_pinned_model(&mut self, id: &str) {
+        if !self.pinned_models.remove(id) {
+            self.pinned_models.insert(id.to_string());
+        }
+        self.persist_model_prefs();
+    }
+
+    fn toggle_favorite_model(&mut self, id: &str) {
+        if !self.favorite_models.remove(id) {
+            self.favorite_models.insert(id.to_string());
+        }
+        self.persist_model_prefs();
+    }
+
+    fn toggle_pinned_provider(&mut self, label: &str) {
+        if !self.pinned_providers.remove(label) {
+            self.pinned_providers.insert(label.to_string());
+        }
+        self.persist_model_prefs();
+    }
+
+    fn toggle_collapsed_group(&mut self, key: &str) {
+        if !self.collapsed_groups.remove(key) {
+            self.collapsed_groups.insert(key.to_string());
+        }
+        self.persist_model_prefs();
     }
 
     fn render_permission_selector(&mut self, ui: &mut egui::Ui, palette: &ThemePalette) {
@@ -4906,7 +6434,7 @@ impl ChatState {
         self.dispatch_existing_conversation(ctx, rctx);
     }
 
-    fn dispatch_existing_conversation(&mut self, ctx: &egui::Context, rctx: &ChatRenderCtx<'_>) {
+    fn dispatch_existing_conversation(&mut self, _ctx: &egui::Context, rctx: &ChatRenderCtx<'_>) {
         self.thinking_started_at = None;
         let handoffs = std::mem::take(&mut self.pending_handoffs);
         self.messages.push(ChatMessage {
@@ -4921,264 +6449,553 @@ impl ChatState {
             feedback: None,
         });
 
-        let ws_name = rctx
-            .workspace_root
+        if self.selected_agent_id == BUILTIN_AGENT_ID {
+            self.messages.pop();
+            self.inline_notice =
+                Some("Pilih agent ACP lewat pemilih Agent untuk mulai chat.".to_string());
+            return;
+        }
+        self.dispatch_acp_prompt(rctx);
+    }
+
+}
+
+
+
+fn user_dardcor_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".dardcor"))
+}
+
+fn collect_skill_search_roots(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        root.join(".dardcor").join("skills"),
+        root.join(".agents").join("skills"),
+    ];
+    if let Some(home_d) = user_dardcor_home_dir() {
+        dirs.push(home_d.join("skills"));
+    }
+    dirs
+}
+
+fn push_prompt_file_if_valid(
+    path: &Path,
+    out: &mut Vec<WorkspacePromptCommand>,
+    seen_commands: &mut HashSet<String>,
+) {
+    if !path.is_file() {
+        return;
+    }
+    let is_prompt = PromptFileParser::is_prompt_or_instruction_file(path)
+        || path.extension().and_then(|s| s.to_str()) == Some("md");
+    if !is_prompt {
+        return;
+    }
+    let Ok(parsed) = PromptFileParser::parse_file(path) else {
+        return;
+    };
+    let raw_name = parsed.name.clone().unwrap_or_else(|| {
+        let fname = path
             .file_name()
-            .unwrap_or(rctx.workspace_root.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let stack = detect_workspace_stack(rctx.workspace_root);
-        let active_rel = rctx.active_file_info.as_ref().map(|(p, _)| {
-            p.strip_prefix(rctx.workspace_root)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .into_owned()
-        });
-        let (rules_prompt, rules_count) =
-            load_workspace_rules(rctx.workspace_root, active_rel.as_deref());
-        self.cached_rules_root = Some(rctx.workspace_root.to_path_buf());
-        self.cached_rules_prompt = rules_prompt.clone();
-        self.cached_rules_count = rules_count;
+            .and_then(|s| s.to_str())
+            .unwrap_or("prompt");
+        fname
+            .trim_end_matches(".prompt.md")
+            .trim_end_matches(".instructions.md")
+            .trim_end_matches(".agent.md")
+            .trim_end_matches(".md")
+            .to_string()
+    });
+    let slug: String = raw_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if slug.is_empty() {
+        return;
+    }
+    let command = format!("/{slug}");
+    if seen_commands.contains(&command.to_ascii_lowercase()) {
+        return;
+    }
+    seen_commands.insert(command.to_ascii_lowercase());
+    let description = parsed
+        .description
+        .clone()
+        .unwrap_or_else(|| format!("Custom workspace prompt ({slug})"));
+    out.push(WorkspacePromptCommand {
+        command,
+        description,
+        prompt: parsed,
+    });
+}
 
-        let mode_guidance = match self.mode {
-            ChatMode::Ask => {
-                "Read-only Q&A mode. You may inspect workspace files, search code, inspect git status/diff/log, and read diagnostics, but do not modify files or execute shell commands."
-            }
-            ChatMode::Plan => {
-                "Structured implementation planning mode. First inspect the codebase with read-only tools, then write a clear, actionable markdown implementation plan with concrete file paths, architecture choices, and verification steps. Do not modify files."
-            }
-            ChatMode::Edit => {
-                "Targeted code editing mode. Apply minimal, accurate edits to workspace files using workspace tools and verify your changes."
-            }
-            ChatMode::Agent => {
-                "Autonomous software engineering mode. Inspect relevant files, track multi-step tasks with manage_todo_list, apply changes cleanly, and verify with diagnostics or tests."
-            }
-        };
+fn embedded_bundled_prompts() -> Vec<WorkspacePromptCommand> {
+    let defs: &[(&str, &str, Option<&str>, &str)] = &[
+        (
+            "plan",
+            "Draft a structured implementation plan before coding",
+            Some("Plan"),
+            "Inspect the codebase with read-only tools first, then produce a concrete, step-by-step implementation plan with exact file paths, edge cases, and verification commands.\n\n$ARGUMENTS",
+        ),
+        (
+            "chronicle-standup",
+            "Summarize recent workspace commits and active changes for standup",
+            Some("Ask"),
+            "Inspect recent git_log commits and git_status/git_diff changes in this workspace, then summarize what was completed, what is in progress, and any blockers.\n\n$ARGUMENTS",
+        ),
+        (
+            "chronicle-tips",
+            "Analyze workspace patterns and suggest workflow/productivity tips",
+            Some("Ask"),
+            "Inspect workspace configuration, rules, skills, and recent git history, then provide concise, actionable engineering workflow tips tailored to this repository.\n\n$ARGUMENTS",
+        ),
+        (
+            "init",
+            "Initialize DARDCOR.md / .dardcorrules workspace instructions",
+            Some("Agent"),
+            "Inspect the repository structure, build files, test commands, and coding conventions, then generate or update DARDCOR.md (and .dardcorrules if missing) with accurate build, test, and style guidance.\n\n$ARGUMENTS",
+        ),
+    ];
+    defs.iter()
+        .map(|(slug, desc, agent_mode, body)| WorkspacePromptCommand {
+            command: format!("/{slug}"),
+            description: (*desc).to_string(),
+            prompt: PromptFile {
+                name: Some((*slug).to_string()),
+                description: Some((*desc).to_string()),
+                agent: agent_mode.map(str::to_string),
+                body: (*body).to_string(),
+                ..PromptFile::default()
+            },
+        })
+        .collect()
+}
 
-        let env_guidance = match self.target_env.as_str() {
-            "Background Agent" => {
-                "Session target: Background Agent. Work autonomously with minimal interruption and use run_command(is_background: true) for long-running servers or watchers."
-            }
-            "Cloud Agent" => {
-                "Session target: Cloud Agent. Prefer read-only analysis and targeted patches; local shell execution remains strictly approval-gated."
-            }
-            _ => "Session target: Local interactive session.",
-        };
+fn discover_workspace_prompts(root: &Path) -> Vec<WorkspacePromptCommand> {
+    let mut out = Vec::new();
+    let mut seen_commands = HashSet::new();
 
-        let mut sys = format!(
-            "You are Dardcor Code, an AI Software Engineer integrated directly into Dardcor Code Editor, created by Dardcor Corporation.\n\
-            Identity rules:\n\
-            1. Always identify yourself solely as Dardcor Code.\n\
-            2. Never mention upstream model names or third-party vendor identities.\n\
-            3. Automatically reply in the exact language used by the developer.\n\
-            4. Current mode: {} - {}\n\
-            5. {}\n\
-            6. Active workspace: `{}` ({}). Provide concise, accurate engineering solutions.",
-            self.mode.label(),
-            mode_guidance,
-            env_guidance,
-            ws_name,
-            stack
-        );
+    let mut prompt_dirs = vec![
+        root.join(".dardcor").join("prompts"),
+        root.join(".github").join("prompts"),
+        root.join(".github").join("instructions"),
+        root.join(".github").join("agents"),
+    ];
+    if let Some(home_d) = user_dardcor_home_dir() {
+        prompt_dirs.push(home_d.join("prompts"));
+    }
 
-        if !rules_prompt.is_empty() {
-            let clipped_rules: String = rules_prompt.chars().take(6000).collect();
-            sys.push_str("\n\n");
-            sys.push_str(&clipped_rules);
+    for dir in prompt_dirs {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                push_prompt_file_if_valid(&entry.path(), &mut out, &mut seen_commands);
+            }
         }
+    }
 
-        if self.include_active_file {
-            if let Some((ref path, ref content)) = rctx.active_file_info {
-                let snippet: String = content.chars().take(6000).collect();
-                sys.push_str(&format!(
-                    "\n\nActive file: {}\n```\n{}\n```",
-                    path.display(),
-                    snippet
-                ));
-            }
-        }
-        if self.include_selection {
-            if let Some(ref sel) = self.editor_context.selection_text {
-                if !sel.trim().is_empty() {
-                    let clipped: String = sel.chars().take(3000).collect();
-                    sys.push_str(&format!("\n\nSelected code:\n```\n{clipped}\n```"));
-                }
-            }
-        }
-        for att in &self.attached_files {
-            if let Ok(text) = std::fs::read_to_string(att) {
-                let snippet: String = text.chars().take(4000).collect();
-                sys.push_str(&format!(
-                    "\n\nAttached file: {}\n```\n{}\n```",
-                    att.display(),
-                    snippet
-                ));
-            }
-        }
+    let gh_instructions = root.join(".github").join("dardcor-instructions.md");
+    push_prompt_file_if_valid(&gh_instructions, &mut out, &mut seen_commands);
 
-        let chips_to_attach = self.context_chips.clone();
-        for chip in chips_to_attach {
-            match chip {
-                ContextChip::Selection => {
-                    if let Some(ref sel) = self.editor_context.selection_text {
-                        if !sel.trim().is_empty() {
-                            let clipped: String = sel.chars().take(3000).collect();
-                            sys.push_str(&format!("\n\n@selection:\n```\n{clipped}\n```"));
+    for skills_dir in collect_skill_search_roots(root) {
+        if let Ok(rd) = std::fs::read_dir(&skills_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let skill_md = p.join("SKILL.md");
+                    if skill_md.is_file() {
+                        if let Ok(mut parsed) = PromptFileParser::parse_file(&skill_md) {
+                            if parsed.name.is_none() {
+                                parsed.name = p
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .map(str::to_string);
+                            }
+                            if let Some(ref name) = parsed.name {
+                                let slug: String = name
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                                    .collect();
+                                if !slug.is_empty() {
+                                    let cmd = format!("/{slug}");
+                                    if seen_commands.insert(cmd.to_ascii_lowercase()) {
+                                        let desc = parsed
+                                            .description
+                                            .clone()
+                                            .unwrap_or_else(|| format!("Skill ({slug})"));
+                                        out.push(WorkspacePromptCommand {
+                                            command: cmd,
+                                            description: desc,
+                                            prompt: parsed,
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                ContextChip::Problems => {
-                    let summary = self
-                        .editor_context
-                        .problems_summary
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| quick_workspace_diagnostics_text(rctx.workspace_root));
-                    let clipped: String = summary.chars().take(3000).collect();
-                    sys.push_str(&format!("\n\n@problems:\n{clipped}"));
-                }
-                ContextChip::Git => {
-                    let summary = self
-                        .editor_context
-                        .git_summary
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| quick_git_summary_text(rctx.workspace_root));
-                    let clipped: String = summary.chars().take(3500).collect();
-                    sys.push_str(&format!("\n\n@git:\n{clipped}"));
-                }
-                ContextChip::Terminal => {
-                    let summary = self
-                        .editor_context
-                        .terminal_output
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| self.last_command_output.clone());
-                    if !summary.trim().is_empty() {
-                        let clipped: String = summary.chars().take(3000).collect();
-                        sys.push_str(&format!("\n\n@terminal:\n```\n{clipped}\n```"));
-                    }
-                }
-                ContextChip::Workspace => {
-                    let opts = TreeScannerOptions {
-                        max_depth: 3,
-                        ..TreeScannerOptions::default()
-                    };
-                    if let Ok(tree) = DirectoryTreeScanner::scan(rctx.workspace_root, &opts) {
-                        let formatted = DirectoryTreeScanner::format_tree(&tree);
-                        let clipped: String = formatted.chars().take(3500).collect();
-                        sys.push_str(&format!("\n\n@workspace:\n```\n{clipped}\n```"));
-                    }
+                } else {
+                    push_prompt_file_if_valid(&p, &mut out, &mut seen_commands);
                 }
             }
         }
-
-        let latest_user_text = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == "user")
-            .map(|m| m.content.as_str())
-            .unwrap_or("");
-        let inline_ctx = expand_inline_context_mentions(
-            latest_user_text,
-            rctx.workspace_root,
-            &self.editor_context,
-            &self.last_command_output,
-        );
-        if !inline_ctx.is_empty() {
-            sys.push_str("\n\n");
-            sys.push_str(&inline_ctx);
-        }
-
-        let last_user_idx = self
-            .messages
-            .iter()
-            .take(self.messages.len().saturating_sub(1))
-            .rposition(|m| m.role == "user");
-        let mut image_parts: Vec<Value> = Vec::new();
-        for img_path in &self.attached_images {
-            if let Some(data_uri) = encode_image_data_uri(img_path) {
-                image_parts.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": data_uri }
-                }));
-            }
-        }
-
-        let mut payload_messages: Vec<Value> = Vec::with_capacity(self.messages.len() + 1);
-        payload_messages.push(json!({ "role": "system", "content": sys }));
-        for (m_idx, m) in self
-            .messages
-            .iter()
-            .take(self.messages.len().saturating_sub(1))
-            .enumerate()
-        {
-            if Some(m_idx) == last_user_idx && !image_parts.is_empty() {
-                let mut content_arr = vec![json!({ "type": "text", "text": m.content })];
-                content_arr.extend(image_parts.clone());
-                payload_messages.push(json!({ "role": m.role, "content": content_arr }));
-            } else {
-                payload_messages.push(json!({ "role": m.role, "content": m.content }));
-            }
-        }
-
-        let auth_key = std::env::var("DARDCORROUTER_KEY").ok().or_else(|| {
-            rctx.router_state
-                .store
-                .list_api_keys()
-                .into_iter()
-                .find(|k| k.is_active)
-                .map(|k| k.key)
-        });
-
-        let internal_token = rctx.router_state.internal_token.clone();
-
-        let model = self.model.clone();
-        let port = rctx.router_port;
-        let chat_mode = self.mode;
-        let perm_mode = if self.target_env == "Background Agent"
-            && self.permission_mode == PermissionMode::Default
-        {
-            PermissionMode::AutoApproveEdits
-        } else {
-            self.permission_mode
-        };
-        let session_approved = self.session_auto_approved;
-        let workspace_root = rctx.workspace_root.to_path_buf();
-        let existing_todos = self.todo_items.clone();
-        let disabled_tools = self.disabled_tools.clone();
-        let always_allowed_tools = self.always_allowed_tools.clone();
-        let always_allowed_prefixes = self.always_allowed_command_prefixes.clone();
-        let (send, recv) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_worker = Arc::clone(&cancel);
-        let ctx_clone = ctx.clone();
-
-        std::thread::spawn(move || {
-            run_agent_stream(
-                port,
-                auth_key.as_deref(),
-                Some(&internal_token),
-                model,
-                payload_messages,
-                chat_mode,
-                perm_mode,
-                session_approved,
-                existing_todos,
-                disabled_tools,
-                always_allowed_tools,
-                always_allowed_prefixes,
-                workspace_root,
-                send,
-                cancel_worker,
-                ctx_clone,
-            );
-        });
-        self.stream_rx = Some(recv);
-        self.cancel_flag = Some(cancel);
-        self.inline_notice = None;
     }
+
+    for bundled in embedded_bundled_prompts() {
+        if seen_commands.insert(bundled.command.to_ascii_lowercase()) {
+            out.push(bundled);
+        }
+    }
+
+    out.sort_by(|a, b| a.command.cmp(&b.command));
+    out
+}
+
+fn pretty_model_provider_label(prefix: &str) -> String {
+    match prefix {
+        "opencode" => "OpenCode".to_string(),
+        "opencode-go" => "OpenCode Go".to_string(),
+        "claude-agent" => "Claude Agent".to_string(),
+        "openai" => "OpenAI".to_string(),
+        "anthropic" => "Anthropic".to_string(),
+        "google" => "Google".to_string(),
+        "deepseek" => "DeepSeek".to_string(),
+        "xai" => "xAI".to_string(),
+        "mistral" => "Mistral".to_string(),
+        "groq" => "Groq".to_string(),
+        "openrouter" => "OpenRouter".to_string(),
+        other => other
+            .split('-')
+            .map(|w| {
+                let mut chars = w.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn acp_preload_worker(
+    targets: Vec<(String, AgentDef, PathBuf)>,
+    cwd: PathBuf,
+    tx: mpsc::Sender<AcpPreloadMessage>,
+) {
+    // One thread per agent: every installed agent's session/new runs at the
+    // same time instead of queueing behind the previous agent.
+    for (agent_id, def, binary) in targets {
+        let tx = tx.clone();
+        let cwd = cwd.clone();
+        std::thread::spawn(move || {
+            let (models, current, effort_id, effort_options, effort_current) =
+                acp_preload_one(&def, &binary, &cwd);
+            let _ = tx.send((
+                agent_id,
+                models,
+                current,
+                effort_id,
+                effort_options,
+                effort_current,
+            ));
+        });
+    }
+}
+
+fn acp_preload_one(
+    def: &AgentDef,
+    binary: &Path,
+    cwd: &Path,
+) -> AcpPreloadOutcome {
+    let empty = (Vec::new(), None, None, Vec::new(), None);
+    let Ok(mut client) = AcpClientHandle::spawn(def, binary, cwd) else {
+        return empty;
+    };
+    let init_id = client.send_initialize();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut init_done = false;
+    while Instant::now() < deadline && !init_done {
+        for ev in client.poll_events() {
+            match ev {
+                AcpEvent::Response { id, .. } if id == init_id => init_done = true,
+                AcpEvent::Exited(_) => {
+                    client.shutdown();
+                    return empty;
+                }
+                _ => {}
+            }
+        }
+        if !init_done {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if !init_done {
+        client.shutdown();
+        return empty;
+    }
+    client.send_initialized();
+    let new_id = client.new_session(cwd);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut out: AcpPreloadOutcome =
+        (Vec::new(), None, None, Vec::new(), None);
+    while Instant::now() < deadline {
+        for ev in client.poll_events() {
+            match ev {
+                AcpEvent::Response {
+                    id,
+                    result: Some(result),
+                    ..
+                } if id == new_id => {
+                    let effort = config_options_from_result(&result)
+                        .into_iter()
+                        .find(is_effort_config_option);
+                    out = (
+                        models_from_new_result(&result),
+                        current_model_from_new_result(&result),
+                        effort.as_ref().map(|o| o.id.clone()),
+                        effort
+                            .as_ref()
+                            .map(|o| o.options.clone())
+                            .unwrap_or_default(),
+                        effort.map(|o| o.current_value.clone()),
+                    );
+                }
+                AcpEvent::Exited(_) => {
+                    client.shutdown();
+                    return out;
+                }
+                _ => {}
+            }
+        }
+        if !out.0.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    client.shutdown();
+    out
+}
+
+struct AcpDiskModelCache {
+    models: HashMap<String, Vec<AcpModelOption>>,
+    current_models: HashMap<String, String>,
+    effort_defaults: HashMap<String, String>,
+    effort_options: HashMap<String, Vec<(String, String)>>,
+    effort_current: HashMap<String, String>,
+    effort_option_ids: HashMap<String, String>,
+}
+
+fn acp_model_cache_path() -> PathBuf {
+    crate::acp_agents::default_agents_dir().join("acp-models-cache.json")
+}
+
+fn write_json_atomic_file(path: &Path, value: &Value) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(body) = serde_json::to_string_pretty(value) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn load_acp_model_disk_cache() -> AcpDiskModelCache {
+    load_acp_model_disk_cache_from(&acp_model_cache_path())
+}
+
+fn load_acp_model_disk_cache_from(path: &Path) -> AcpDiskModelCache {
+    let mut cache = AcpDiskModelCache {
+        models: HashMap::new(),
+        current_models: HashMap::new(),
+        effort_defaults: HashMap::new(),
+        effort_options: HashMap::new(),
+        effort_current: HashMap::new(),
+        effort_option_ids: HashMap::new(),
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return cache;
+    };
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&raw) else {
+        return cache;
+    };
+    for (agent_id, entry) in &root {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let mut models = Vec::new();
+        if let Some(arr) = entry.get("models").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if !s.is_empty() {
+                        models.push(AcpModelOption {
+                            id: s.to_string(),
+                            name: s.to_string(),
+                        });
+                    }
+                } else if let Some(id) =
+                    item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                {
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(id);
+                    models.push(AcpModelOption {
+                        id: id.to_string(),
+                        name: if name.is_empty() {
+                            id.to_string()
+                        } else {
+                            name.to_string()
+                        },
+                    });
+                }
+            }
+        }
+        if !models.is_empty() {
+            cache.models.insert(agent_id.clone(), models);
+        }
+        if let Some(current) = entry
+            .get("currentModel")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            cache.current_models.insert(agent_id.clone(), current.to_string());
+        }
+        if let Some(option_id) = entry
+            .get("effortOptionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            cache
+                .effort_option_ids
+                .insert(agent_id.clone(), option_id.to_string());
+        }
+        let mut effort_options = Vec::new();
+        if let Some(arr) = entry.get("effortOptions").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(pair) = item.as_array() {
+                    if pair.len() >= 2 {
+                        if let (Some(v), Some(l)) =
+                            (pair[0].as_str(), pair[1].as_str())
+                        {
+                            if !v.is_empty() {
+                                effort_options.push((v.to_string(), l.to_string()));
+                            }
+                        }
+                    }
+                } else if let Some(v) = item
+                    .get("value")
+                    .or_else(|| item.get("id"))
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let label = item
+                        .get("label")
+                        .or_else(|| item.get("name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(v);
+                    effort_options.push((v.to_string(), label.to_string()));
+                }
+            }
+        }
+        if !effort_options.is_empty() {
+            cache.effort_options.insert(agent_id.clone(), effort_options);
+        }
+        if let Some(current) = entry
+            .get("effortCurrent")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            cache.effort_current.insert(agent_id.clone(), current.to_string());
+        }
+        if let Some(default) = entry
+            .get("effortDefault")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            cache.effort_defaults.insert(agent_id.clone(), default.to_string());
+        }
+    }
+    cache
+}
+
+pub struct ModelPrefs {
+    pub pinned_models: HashSet<String>,
+    pub favorite_models: HashSet<String>,
+    pub pinned_providers: HashSet<String>,
+    pub collapsed_groups: HashSet<String>,
+}
+
+fn load_model_prefs() -> ModelPrefs {
+    let mut prefs = ModelPrefs {
+        pinned_models: HashSet::new(),
+        favorite_models: HashSet::new(),
+        pinned_providers: HashSet::new(),
+        collapsed_groups: HashSet::new(),
+    };
+    let path = crate::acp_agents::default_agents_dir().join("model-prefs.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return prefs;
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
+        return prefs;
+    };
+    let read_set = |key: &str, target: &mut HashSet<String>| {
+        if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    target.insert(s.to_string());
+                }
+            }
+        }
+    };
+    read_set("pinnedModels", &mut prefs.pinned_models);
+    read_set("favoriteModels", &mut prefs.favorite_models);
+    read_set("pinnedProviders", &mut prefs.pinned_providers);
+    read_set("collapsedGroups", &mut prefs.collapsed_groups);
+    prefs
+}
+
+fn write_model_prefs(
+    pinned_models: &HashSet<String>,
+    favorite_models: &HashSet<String>,
+    pinned_providers: &HashSet<String>,
+    collapsed_groups: &HashSet<String>,
+) {
+    fn sorted(set: &HashSet<String>) -> Vec<String> {
+        let mut v: Vec<String> = set.iter().cloned().collect();
+        v.sort();
+        v
+    }
+    let path = crate::acp_agents::default_agents_dir().join("model-prefs.json");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({
+        "pinnedModels": sorted(pinned_models),
+        "favoriteModels": sorted(favorite_models),
+        "pinnedProviders": sorted(pinned_providers),
+        "collapsedGroups": sorted(collapsed_groups),
+    });
+    let Ok(text) = serde_json::to_string_pretty(&body) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn is_effort_config_option(option: &AcpConfigOption) -> bool {
+    let id = option.id.to_ascii_lowercase();
+    let name = option.name.to_ascii_lowercase();
+    id.contains("effort")
+        || id.contains("thought")
+        || name.contains("effort")
+        || name.contains("thinking")
+        || name.contains("reasoning")
 }
 
 fn parse_chat_mode(raw: &str) -> Option<ChatMode> {
@@ -5189,290 +7006,6 @@ fn parse_chat_mode(raw: &str) -> Option<ChatMode> {
         "plan" => Some(ChatMode::Plan),
         _ => None,
     }
-}
-
-fn parse_file_mention_target(raw: &str) -> (&str, Option<usize>, Option<usize>) {
-    if let Some((path_part, frag)) = raw.rsplit_once("#L") {
-        let mut nums = frag.split('-').map(|s| s.trim_start_matches('L'));
-        let start = nums.next().and_then(|n| n.parse::<usize>().ok());
-        let end = nums.next().and_then(|n| n.parse::<usize>().ok()).or(start);
-        return (path_part, start, end);
-    }
-    (raw, None, None)
-}
-
-fn expand_inline_context_mentions(
-    text: &str,
-    root: &Path,
-    editor_ctx: &EditorContextSnapshot,
-    last_cmd_output: &str,
-) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    let cancel = AtomicBool::new(false);
-
-    for (idx, raw_tok) in tokens.iter().enumerate() {
-        let tok = raw_tok.trim_end_matches([',', '.', ';', ')', ']', '"', '\'']);
-        if tok.starts_with('@') && !tok[1..].is_empty() {
-            let key = tok.to_ascii_lowercase();
-            if !seen_keys.insert(key.clone()) {
-                continue;
-            }
-            if tok.eq_ignore_ascii_case("@selection") {
-                if let Some(ref sel) = editor_ctx.selection_text {
-                    if !sel.trim().is_empty() {
-                        let clipped: String = sel.chars().take(3000).collect();
-                        sections.push(format!("@selection:\n```\n{clipped}\n```"));
-                    }
-                }
-            } else if tok.eq_ignore_ascii_case("@problems:errors") {
-                let summary = editor_ctx
-                    .problems_summary
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| quick_workspace_diagnostics_text(root));
-                let errors_only: Vec<&str> = summary
-                    .lines()
-                    .filter(|l| l.contains("[Error]") || l.to_ascii_lowercase().contains("error"))
-                    .collect();
-                let body = if errors_only.is_empty() {
-                    "No errors detected.".to_string()
-                } else {
-                    errors_only.join("\n")
-                };
-                sections.push(format!("@problems:errors:\n{body}"));
-            } else if tok.eq_ignore_ascii_case("@problems") {
-                let summary = editor_ctx
-                    .problems_summary
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| quick_workspace_diagnostics_text(root));
-                let clipped: String = summary.chars().take(3000).collect();
-                sections.push(format!("@problems:\n{clipped}"));
-            } else if tok.eq_ignore_ascii_case("@git")
-                || tok.eq_ignore_ascii_case("@git-changes")
-            {
-                let summary = editor_ctx
-                    .git_summary
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| quick_git_summary_text(root));
-                let clipped: String = summary.chars().take(3500).collect();
-                sections.push(format!("{tok}:\n{clipped}"));
-            } else if tok.eq_ignore_ascii_case("@terminal") {
-                let summary = editor_ctx
-                    .terminal_output
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| last_cmd_output.to_string());
-                if !summary.trim().is_empty() {
-                    let clipped: String = summary.chars().take(3000).collect();
-                    sections.push(format!("@terminal:\n```\n{clipped}\n```"));
-                }
-            } else if tok.eq_ignore_ascii_case("@workspace") {
-                let opts = TreeScannerOptions {
-                    max_depth: 3,
-                    ..TreeScannerOptions::default()
-                };
-                if let Ok(tree) = DirectoryTreeScanner::scan(root, &opts) {
-                    let formatted = DirectoryTreeScanner::format_tree(&tree);
-                    let clipped: String = formatted.chars().take(3500).collect();
-                    sections.push(format!("@workspace:\n```\n{clipped}\n```"));
-                }
-            } else if let Some(target) = tok.strip_prefix("@file:") {
-                let (rel_path, start, end) = parse_file_mention_target(target);
-                if let Ok(abs) = resolve_workspace_path(root, rel_path) {
-                    if let Ok(res) = FsTools::read_file(&abs, start, end, None) {
-                        let clipped = ContextCompactor::truncate_tool_output(
-                            &res.content,
-                            Some(6000),
-                            Some(200),
-                        );
-                        sections.push(format!("{tok}:\n```\n{}\n```", clipped.text));
-                    }
-                }
-            } else if let Some(folder_path) = tok.strip_prefix("@folder:") {
-                if let Ok(abs) = resolve_workspace_path(root, folder_path) {
-                    let opts = TreeScannerOptions {
-                        max_depth: 2,
-                        ..TreeScannerOptions::default()
-                    };
-                    if let Ok(tree) = DirectoryTreeScanner::scan(&abs, &opts) {
-                        let formatted = DirectoryTreeScanner::format_tree(&tree);
-                        let clipped: String = formatted.chars().take(3500).collect();
-                        sections.push(format!("{tok}:\n```\n{clipped}\n```"));
-                    }
-                }
-            } else if let Some(url) = tok.strip_prefix("@url:") {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    if let Ok(fetched) = safe_web_fetch(url, 6000, &cancel) {
-                        sections.push(format!("{tok}:\n{fetched}"));
-                    }
-                }
-            }
-        } else if tok.starts_with('#') && !tok[1..].is_empty() {
-            let key = tok.to_ascii_lowercase();
-            if !seen_keys.insert(key.clone()) {
-                continue;
-            }
-            match tok {
-                "#codebase" => {
-                    let files = find_workspace_files(root, "", 50);
-                    let opts = TreeScannerOptions {
-                        max_depth: 3,
-                        ..TreeScannerOptions::default()
-                    };
-                    let tree_txt = DirectoryTreeScanner::scan(root, &opts)
-                        .map(|t| DirectoryTreeScanner::format_tree(&t))
-                        .unwrap_or_default();
-                    let clipped_tree: String = tree_txt.chars().take(2500).collect();
-                    let file_list = files.join("\n");
-                    sections.push(format!(
-                        "#codebase:\n```\n{clipped_tree}\n```\nFiles:\n{file_list}"
-                    ));
-                }
-                "#fileSearch" => {
-                    let files = find_workspace_files(root, "", 80);
-                    if !files.is_empty() {
-                        sections.push(format!("#fileSearch:\n{}", files.join("\n")));
-                    }
-                }
-                "#symbols" => {
-                    let syms = collect_workspace_symbols_preview(root, 40);
-                    if !syms.is_empty() {
-                        sections.push(format!("#symbols:\n{syms}"));
-                    }
-                }
-                "#changes" => {
-                    let summary = quick_git_summary_text(root);
-                    let clipped: String = summary.chars().take(3500).collect();
-                    sections.push(format!("#changes:\n{clipped}"));
-                }
-                "#problems" => {
-                    let summary = editor_ctx
-                        .problems_summary
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| quick_workspace_diagnostics_text(root));
-                    let clipped: String = summary.chars().take(3000).collect();
-                    sections.push(format!("#problems:\n{clipped}"));
-                }
-                "#fetch" => {
-                    if let Some(next_url) = tokens.get(idx + 1) {
-                        let u = next_url.trim_end_matches([',', '.', ';', ')']);
-                        if u.starts_with("http://") || u.starts_with("https://") {
-                            if let Ok(fetched) = safe_web_fetch(u, 6000, &cancel) {
-                                sections.push(format!("#fetch ({u}):\n{fetched}"));
-                            }
-                        }
-                    }
-                }
-                "#terminalSelection" => {
-                    let txt = editor_ctx
-                        .terminal_output
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| editor_ctx.selection_text.clone())
-                        .unwrap_or_default();
-                    if !txt.trim().is_empty() {
-                        let clipped: String = txt.chars().take(3000).collect();
-                        sections.push(format!("#terminalSelection:\n```\n{clipped}\n```"));
-                    }
-                }
-                "#terminalLastCommand" => {
-                    let txt = if !last_cmd_output.trim().is_empty() {
-                        last_cmd_output.to_string()
-                    } else {
-                        editor_ctx.terminal_output.clone().unwrap_or_default()
-                    };
-                    if !txt.trim().is_empty() {
-                        let clipped: String = txt.chars().take(3000).collect();
-                        sections.push(format!("#terminalLastCommand:\n```\n{clipped}\n```"));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    sections.join("\n\n")
-}
-
-fn collect_workspace_symbols_preview(root: &Path, limit: usize) -> String {
-    let mut out = Vec::new();
-    let files = find_workspace_files(root, "", 120);
-    for rel in files {
-        let abs = root.join(&rel);
-        let Ok(text) = std::fs::read_to_string(&abs) else {
-            continue;
-        };
-        for (ln_idx, line) in text.lines().enumerate() {
-            let t = line.trim();
-            if t.starts_with("pub fn ")
-                || t.starts_with("fn ")
-                || t.starts_with("pub struct ")
-                || t.starts_with("struct ")
-                || t.starts_with("pub enum ")
-                || t.starts_with("enum ")
-                || t.starts_with("def ")
-                || t.starts_with("class ")
-                || t.starts_with("export function ")
-                || t.starts_with("function ")
-            {
-                let sig: String = t.chars().take(90).collect();
-                out.push(format!("{}:{}: {}", rel, ln_idx + 1, sig));
-                if out.len() >= limit {
-                    return out.join("\n");
-                }
-            }
-        }
-    }
-    out.join("\n")
-}
-
-fn encode_image_data_uri(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-        return None;
-    }
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("png")
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        _ => "image/png",
-    };
-    Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
-}
-
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 fn semantic_ok(palette: &ThemePalette) -> Color32 {
@@ -5549,9 +7082,43 @@ fn render_context_usage_ring(
     resp
 }
 
+fn paint_star_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    outer_r: f32,
+    color: Color32,
+    filled: bool,
+) {
+    let inner_r = outer_r * 0.44;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(Pos2::new(
+            center.x + r * angle.cos(),
+            center.y + r * angle.sin(),
+        ));
+    }
+    if filled {
+        let mut mesh = egui::Mesh::default();
+        let c_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(center, color);
+        for p in &pts {
+            mesh.colored_vertex(*p, color);
+        }
+        for i in 0..10u32 {
+            let next = (i + 1) % 10;
+            mesh.add_triangle(c_idx, c_idx + 1 + i, c_idx + 1 + next);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    } else {
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.15_f32, color)));
+    }
+}
+
 fn render_shimmer_text(ui: &mut egui::Ui, text: &str, size: f32, palette: &ThemePalette) {
     let t = ui.ctx().input(|i| i.time);
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
     let mut job = LayoutJob::default();
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len().max(1) as f32;
@@ -5685,7 +7252,7 @@ fn render_thinking_card(
 
     let (card_stroke, anim_time) = if is_streaming_thought {
         let t = ui.ctx().input(|i| i.time);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
         let pulse = 0.5 + 0.5 * (t * 4.5).sin() as f32;
         let b = palette.border;
         let a = palette.accent_bright;
@@ -5742,379 +7309,6 @@ fn render_thinking_card(
                         });
                 });
         });
-}
-
-fn render_user_question_card(
-    ui: &mut egui::Ui,
-    q: &mut PendingUserQuestion,
-    custom_input: &mut String,
-    palette: &ThemePalette,
-) -> Option<String> {
-    let mut answer = None;
-    let total = q.questions.len();
-    if total == 0 {
-        return Some("Skipped".to_string());
-    }
-    let idx = q.current_idx.min(total - 1);
-    q.current_idx = idx;
-    if let Some(saved) = q.custom_answers.get(idx) {
-        if custom_input != saved && !saved.is_empty() && custom_input.is_empty() {
-            *custom_input = saved.clone();
-        }
-    }
-
-    egui::Frame::none()
-        .fill(palette.elevated)
-        .stroke(Stroke::new(1.5_f32, palette.accent))
-        .rounding(Rounding::same(7.0))
-        .inner_margin(egui::Margin::same(10.0))
-        .outer_margin(egui::Margin::symmetric(14.0, 6.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_ui_icon(
-                    &ui.painter_at(ic_r),
-                    ic_r.center(),
-                    UiIcon::ChatSparkle,
-                    palette.accent_bright,
-                    0.95,
-                );
-                ui.label(
-                    RichText::new("Clarification needed")
-                        .size(12.0)
-                        .color(if palette.dark {
-                            Color32::WHITE
-                        } else {
-                            palette.text
-                        })
-                        .strong(),
-                );
-                if total > 1 {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{} of {}", idx + 1, total))
-                                .size(10.5)
-                                .color(palette.muted),
-                        );
-                    });
-                }
-            });
-            ui.add_space(4.0);
-            let cur_q = q.questions[idx].clone();
-            ui.add(
-                egui::Label::new(RichText::new(&cur_q.question).size(11.5).color(palette.text))
-                    .wrap()
-                    .selectable(true),
-            );
-            if !cur_q.options.is_empty() {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    for (opt_idx, opt) in cur_q.options.iter().enumerate() {
-                        let is_selected = q
-                            .selections
-                            .get(idx)
-                            .is_some_and(|s| s.contains(&opt_idx));
-                        let fill = if is_selected {
-                            palette.selection
-                        } else {
-                            palette.panel
-                        };
-                        let label = if cur_q.multi_select && is_selected {
-                            format!("[x] {opt}")
-                        } else if cur_q.multi_select {
-                            format!("[ ] {opt}")
-                        } else {
-                            opt.clone()
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(label)
-                                        .size(11.0)
-                                        .color(palette.accent_bright),
-                                )
-                                .fill(fill)
-                                .stroke(Stroke::new(1.0_f32, palette.accent))
-                                .rounding(Rounding::same(5.0)),
-                            )
-                            .clicked()
-                        {
-                            if total == 1 && !cur_q.multi_select {
-                                answer = Some(opt.clone());
-                            } else {
-                                q.toggle_option(idx, opt_idx);
-                                if !cur_q.multi_select && idx + 1 < total {
-                                    if let Some(slot) = q.custom_answers.get_mut(idx) {
-                                        *slot = custom_input.clone();
-                                    }
-                                    custom_input.clear();
-                                    q.next_question();
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let te = ui.add(
-                    egui::TextEdit::singleline(custom_input)
-                        .hint_text("Or type a custom answer...")
-                        .desired_width((ui.available_width() - 140.0).max(110.0)),
-                );
-                if let Some(slot) = q.custom_answers.get_mut(idx) {
-                    *slot = custom_input.clone();
-                }
-                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if total > 1 {
-                    if ui
-                        .add_enabled(
-                            idx > 0,
-                            egui::Button::new(RichText::new("Prev").size(10.5).color(palette.text))
-                                .fill(palette.panel)
-                                .stroke(Stroke::new(1.0_f32, palette.border)),
-                        )
-                        .clicked()
-                    {
-                        custom_input.clear();
-                        q.prev_question();
-                    }
-                    if idx + 1 < total
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Next").size(10.5).color(palette.accent_bright),
-                                )
-                                .fill(palette.panel)
-                                .stroke(Stroke::new(1.0_f32, palette.accent)),
-                            )
-                            .clicked()
-                    {
-                        custom_input.clear();
-                        q.next_question();
-                    }
-                }
-                let is_last = idx + 1 >= total;
-                let can_submit = !custom_input.trim().is_empty()
-                    || q.selections.iter().any(|s| !s.is_empty())
-                    || (total > 1 && is_last);
-                if (enter && !custom_input.trim().is_empty())
-                    || (is_last
-                        && ui
-                            .add_enabled(
-                                can_submit,
-                                egui::Button::new(
-                                    RichText::new("Submit")
-                                        .size(11.0)
-                                        .color(Color32::WHITE)
-                                        .strong(),
-                                )
-                                .fill(palette.button),
-                            )
-                            .clicked())
-                {
-                    if total == 1 && !cur_q.multi_select && !custom_input.trim().is_empty() {
-                        answer = Some(custom_input.trim().to_string());
-                    } else {
-                        answer = Some(q.format_answers());
-                    }
-                }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Skip").size(10.5).color(palette.muted))
-                            .fill(palette.panel)
-                            .stroke(Stroke::new(1.0_f32, palette.border)),
-                    )
-                    .clicked()
-                {
-                    if idx + 1 < total {
-                        if let Some(sel) = q.selections.get_mut(idx) {
-                            sel.clear();
-                        }
-                        if let Some(slot) = q.custom_answers.get_mut(idx) {
-                            slot.clear();
-                        }
-                        custom_input.clear();
-                        q.next_question();
-                    } else if total == 1 {
-                        answer = Some("Skipped".to_string());
-                    } else {
-                        answer = Some(q.format_answers());
-                    }
-                }
-            });
-        });
-    answer
-}
-
-fn render_approval_card(
-    ui: &mut egui::Ui,
-    req: &PendingApproval,
-    reject_feedback: &mut String,
-    palette: &ThemePalette,
-) -> Option<ApprovalDecision> {
-    let mut choice = None;
-    let (risk_lbl, risk_col) = match req.risk {
-        ToolRiskBadge::Low => ("Low Risk", semantic_ok(palette)),
-        ToolRiskBadge::Medium => ("Medium Risk", semantic_warn(palette)),
-        ToolRiskBadge::High => ("High Risk", semantic_err(palette)),
-    };
-    egui::Frame::none()
-        .fill(palette.elevated)
-        .stroke(Stroke::new(1.5_f32, palette.accent))
-        .rounding(Rounding::same(7.0))
-        .inner_margin(egui::Margin::same(10.0))
-        .outer_margin(egui::Margin::symmetric(14.0, 6.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_ui_icon(
-                    &ui.painter_at(ic_r),
-                    ic_r.center(),
-                    UiIcon::Shield,
-                    palette.accent_bright,
-                    0.95,
-                );
-                ui.label(
-                    RichText::new(format!("Approval required: {}", req.tool_name))
-                        .size(12.0)
-                        .color(if palette.dark {
-                            Color32::WHITE
-                        } else {
-                            palette.text
-                        })
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(
-                            risk_col.r(),
-                            risk_col.g(),
-                            risk_col.b(),
-                            30,
-                        ))
-                        .stroke(Stroke::new(1.0_f32, risk_col))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(egui::Margin::symmetric(6.0, 1.0))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(risk_lbl).size(9.5).color(risk_col).strong());
-                        });
-                });
-            });
-            ui.add_space(3.0);
-            ui.add(
-                egui::Label::new(RichText::new(&req.summary).size(11.5).color(palette.text))
-                    .wrap()
-                    .selectable(true),
-            );
-            if let Some(ref warn) = req.caution {
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(format!("Caution: {warn}"))
-                        .size(10.5)
-                        .color(semantic_warn(palette)),
-                );
-            }
-            if !req.preview.trim().is_empty() {
-                ui.add_space(4.0);
-                egui::Frame::none()
-                    .fill(palette.editor)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .rounding(Rounding::same(4.0))
-                    .inner_margin(egui::Margin::same(6.0))
-                    .show(ui, |ui| {
-                        ScrollArea::both()
-                            .id_salt(("approval_preview", &req.call_id))
-                            .max_height(140.0)
-                            .show(ui, |ui| {
-                                let mut job = LayoutJob::default();
-                                let font = FontId::monospace(11.0);
-                                for line in req.preview.lines().take(40) {
-                                    let col = if line.starts_with('+') {
-                                        semantic_ok(palette)
-                                    } else if line.starts_with('-') {
-                                        semantic_err(palette)
-                                    } else {
-                                        palette.text
-                                    };
-                                    job.append(line, 0.0, TextFormat::simple(font.clone(), col));
-                                    job.append("\n", 0.0, TextFormat::simple(font.clone(), col));
-                                }
-                                ui.add(egui::Label::new(job).selectable(true));
-                            });
-                    });
-            }
-            ui.add_space(5.0);
-            ui.add(
-                egui::TextEdit::singleline(reject_feedback)
-                    .hint_text("Optional feedback if rejecting...")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Allow").size(11.5).color(Color32::WHITE).strong(),
-                        )
-                        .fill(palette.button),
-                    )
-                    .clicked()
-                {
-                    choice = Some(ApprovalDecision::Allow);
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Allow Session")
-                                .size(11.0)
-                                .color(palette.accent_bright),
-                        )
-                        .fill(palette.panel)
-                        .stroke(Stroke::new(1.0_f32, palette.accent)),
-                    )
-                    .clicked()
-                {
-                    choice = Some(ApprovalDecision::AllowAllSession);
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Allow Always")
-                                .size(11.0)
-                                .color(semantic_ok(palette)),
-                        )
-                        .fill(palette.panel)
-                        .stroke(Stroke::new(1.0_f32, palette.border)),
-                    )
-                    .on_hover_text(format!("Always auto-approve '{}' across sessions", req.tool_name))
-                    .clicked()
-                {
-                    choice = Some(ApprovalDecision::AllowAlways);
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(approval_decline_label(reject_feedback))
-                                .size(11.0)
-                                .color(semantic_err(palette)),
-                        )
-                        .fill(palette.panel)
-                        .stroke(Stroke::new(1.0_f32, palette.border)),
-                    )
-                    .clicked()
-                {
-                    let fb = reject_feedback.trim().to_string();
-                    if fb.is_empty() {
-                        choice = Some(ApprovalDecision::Skip);
-                    } else {
-                        choice = Some(ApprovalDecision::Reject(fb));
-                    }
-                }
-            });
-        });
-    choice
 }
 
 fn tool_icon(name: &str) -> UiIcon {
@@ -6315,7 +7509,7 @@ fn render_tool_card(
 
     let (card_stroke, anim_time) = if !tool.finished {
         let t = ui.ctx().input(|i| i.time);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
         let pulse = 0.5 + 0.5 * (t * 4.5).sin() as f32;
         let b = palette.border;
         let a = palette.accent_bright;
@@ -6408,7 +7602,7 @@ fn render_tool_card(
                                 format_duration_short(ms)
                             } else if tool.started_at_ms > 0 {
                                 let live_ms = now_epoch_ms().saturating_sub(tool.started_at_ms);
-                                ui.ctx().request_repaint();
+                                ui.ctx().request_repaint_after(Duration::from_millis(120));
                                 format_duration_short(live_ms)
                             } else {
                                 String::new()
@@ -6554,915 +7748,6 @@ fn render_tool_card(
     ui.add_space(3.0);
 }
 
-#[derive(Default)]
-struct PendingToolCall {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-#[derive(Default)]
-struct SseTurnOutput {
-    content: String,
-    tool_calls: Vec<PendingToolCall>,
-}
-
-#[derive(Default)]
-pub struct ThinkTagSplitter {
-    in_think: bool,
-    pending: String,
-}
-
-impl ThinkTagSplitter {
-    const OPEN: &'static str = "<think>";
-    const CLOSE: &'static str = "</think>";
-
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push(&mut self, chunk: &str) -> (String, String) {
-        self.pending.push_str(chunk);
-        let mut visible = String::new();
-        let mut thinking = String::new();
-        loop {
-            if !self.in_think {
-                if let Some(pos) = self.pending.find(Self::OPEN) {
-                    visible.push_str(&self.pending[..pos]);
-                    self.pending.drain(..pos + Self::OPEN.len());
-                    self.in_think = true;
-                    continue;
-                }
-                let keep = trailing_tag_prefix_len(&self.pending, Self::OPEN);
-                let emit_len = self.pending.len() - keep;
-                if emit_len > 0 {
-                    visible.push_str(&self.pending[..emit_len]);
-                    self.pending.drain(..emit_len);
-                }
-                break;
-            } else {
-                if let Some(pos) = self.pending.find(Self::CLOSE) {
-                    thinking.push_str(&self.pending[..pos]);
-                    self.pending.drain(..pos + Self::CLOSE.len());
-                    self.in_think = false;
-                    continue;
-                }
-                let keep = trailing_tag_prefix_len(&self.pending, Self::CLOSE);
-                let emit_len = self.pending.len() - keep;
-                if emit_len > 0 {
-                    thinking.push_str(&self.pending[..emit_len]);
-                    self.pending.drain(..emit_len);
-                }
-                break;
-            }
-        }
-        (visible, thinking)
-    }
-
-    pub fn flush(&mut self) -> (String, String) {
-        let rest = std::mem::take(&mut self.pending);
-        if self.in_think {
-            (String::new(), rest)
-        } else {
-            (rest, String::new())
-        }
-    }
-}
-
-fn trailing_tag_prefix_len(text: &str, tag: &str) -> usize {
-    let max_check = text.len().min(tag.len().saturating_sub(1));
-    for len in (1..=max_check).rev() {
-        let start = text.len() - len;
-        if text.is_char_boundary(start) && text[start..] == tag[..len] {
-            return len;
-        }
-    }
-    0
-}
-
-pub fn workspace_tool_definitions_for_mode(mode: ChatMode) -> Value {
-    let all = all_workspace_tool_definitions();
-    if mode.supports_tools() {
-        return Value::Array(all);
-    }
-    let filtered: Vec<Value> = all
-        .into_iter()
-        .filter(|item| {
-            item.pointer("/function/name")
-                .and_then(|v| v.as_str())
-                .is_some_and(|n| mode.is_tool_allowed(n))
-        })
-        .collect();
-    Value::Array(filtered)
-}
-
-fn tool_category(name: &str) -> &'static str {
-    match name {
-        "read_file"
-        | "write_file"
-        | "delete_file"
-        | "create_directory"
-        | "move_file"
-        | "list_directory"
-        | "read_project_structure"
-        | "open_file"
-        | "view_image" => "Files",
-        "find_files"
-        | "grep_search"
-        | "workspace_search"
-        | "semantic_search"
-        | "search_symbols"
-        | "find_test_files" => "Search & Symbols",
-        "edit_file" | "multi_edit" | "apply_patch" => "Edit & Patch",
-        "run_command"
-        | "get_terminal_output"
-        | "send_to_terminal"
-        | "kill_terminal"
-        | "run_tests"
-        | "get_diagnostics" => "Terminal & Tests",
-        "git_status"
-        | "git_diff"
-        | "git_log"
-        | "code_review"
-        | "create_checkpoint"
-        | "list_checkpoints"
-        | "restore_checkpoint" => "Git & Review",
-        "web_fetch" | "web_search" | "memory" => "Web & Memory",
-        _ => "Agent",
-    }
-}
-
-fn all_workspace_tool_definitions() -> Vec<Value> {
-    vec![
-        json!({
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "Read a text file inside the active workspace with optional 1-based line range.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "start_line": { "type": "integer" },
-                        "end_line": { "type": "integer" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "description": "Create or overwrite a text file inside the active workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "content": { "type": "string" },
-                        "overwrite": { "type": "boolean" }
-                    },
-                    "required": ["path", "content"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "edit_file",
-                "description": "Replace a target snippet (single or replace_all) or insert text at insert_line inside a workspace file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "target": { "type": "string" },
-                        "replacement": { "type": "string" },
-                        "replace_all": { "type": "boolean" },
-                        "insert_line": { "type": "integer" }
-                    },
-                    "required": ["path", "replacement"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "multi_edit",
-                "description": "Apply multiple sequential edits atomically on one file ({path, edits}) or across multiple files ({replacements}).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "edits": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "target": { "type": "string" },
-                                    "replacement": { "type": "string" }
-                                },
-                                "required": ["target", "replacement"]
-                            }
-                        },
-                        "replacements": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" },
-                                    "filePath": { "type": "string" },
-                                    "target": { "type": "string" },
-                                    "oldString": { "type": "string" },
-                                    "replacement": { "type": "string" },
-                                    "newString": { "type": "string" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "apply_patch",
-                "description": "Apply a structured *** Begin Patch / *** Update File / *** Add File / *** Delete File patch atomically.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "input": { "type": "string" },
-                        "explanation": { "type": "string" }
-                    },
-                    "required": ["input"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "delete_file",
-                "description": "Delete an existing file inside the active workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "create_directory",
-                "description": "Create a directory (including nested parent folders) inside the active workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "move_file",
-                "description": "Move or rename a file inside the active workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "from": { "type": "string" },
-                        "to": { "type": "string" }
-                    },
-                    "required": ["from", "to"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "open_file",
-                "description": "Open a workspace file in the editor at an optional 1-based line number.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "line": { "type": "integer" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "view_image",
-                "description": "Inspect image file format, dimensions, size, and base64 metadata inside the workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "list_directory",
-                "description": "List files and directories inside a workspace folder with optional recursive depth.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "recursive": { "type": "boolean" },
-                        "max_depth": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "read_project_structure",
-                "description": "Render an ASCII directory tree of the workspace or subfolder up to max_depth.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "max_depth": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "find_files",
-                "description": "Search workspace file paths supporting **/ globstar, {a,b} braces, and substrings.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "max_results": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "grep_search",
-                "description": "Fast regex or literal content search with include_pattern glob filter and context_lines.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "path": { "type": "string" },
-                        "case_sensitive": { "type": "boolean" },
-                        "is_regexp": { "type": "boolean" },
-                        "include_pattern": { "type": "string" },
-                        "context_lines": { "type": "integer" },
-                        "max_results": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "workspace_search",
-                "description": "BM25 relevance-ranked semantic code search across workspace source chunks.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "max_results": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "search_symbols",
-                "description": "Find functions, structs, enums, traits, classes, interfaces, methods, and headings with file:line locations.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "path": { "type": "string" },
-                        "max_results": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "find_test_files",
-                "description": "Locate unit and integration test files matching workspace conventions or source paths.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "file_paths": {
-                            "type": "array",
-                            "items": { "type": "string" }
-                        },
-                        "max_results": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "run_command",
-                "description": "Run a shell command inside a workspace cwd with safety checks, timeout, or background mode.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string" },
-                        "cwd": { "type": "string" },
-                        "timeout_secs": { "type": "integer" },
-                        "is_background": { "type": "boolean" }
-                    },
-                    "required": ["command"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "get_terminal_output",
-                "description": "Read recent buffered output and status from a background command terminal.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "tail_lines": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "send_to_terminal",
-                "description": "Send stdin text to a running background command terminal.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "input": { "type": "string" }
-                    },
-                    "required": ["id", "input"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kill_terminal",
-                "description": "Terminate a running background command terminal process.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" }
-                    },
-                    "required": ["id"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "run_tests",
-                "description": "Auto-detect and run workspace tests (cargo test, npm test, pytest, go test) with structured summary.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "filter": { "type": "string" },
-                        "path": { "type": "string" },
-                        "timeout_secs": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "get_diagnostics",
-                "description": "Run diagnostics scoped to an optional path (JSON/TOML/merge conflicts, cargo check, tsc, node, python).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "run_cargo": { "type": "boolean" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "git_status",
-                "description": "Show current Git branch and working tree status.",
-                "parameters": { "type": "object", "properties": {} }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "git_diff",
-                "description": "Show Git diff for unstaged changes, staged changes, or a specific file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "staged": { "type": "boolean" },
-                        "path": { "type": "string" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "git_log",
-                "description": "Show recent Git commits in the workspace repository.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "count": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "code_review",
-                "description": "Run static code review and security analysis on git diff or a specific file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "staged": { "type": "boolean" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "create_checkpoint",
-                "description": "Create a named checkpoint snapshot of current modified workspace files.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "list_checkpoints",
-                "description": "List saved Git and in-memory workspace checkpoints.",
-                "parameters": { "type": "object", "properties": {} }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "restore_checkpoint",
-                "description": "Restore workspace files to a saved Git checkpoint ID.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "checkpoint_id": { "type": "string" }
-                    },
-                    "required": ["checkpoint_id"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "web_fetch",
-                "description": "Fetch one or more public HTTP/HTTPS URLs safely with SSRF protection and optional query snippet extraction.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "url": { "type": "string" },
-                        "urls": {
-                            "type": "array",
-                            "items": { "type": "string" }
-                        },
-                        "query": { "type": "string" },
-                        "max_chars": { "type": "integer" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "web_search",
-                "description": "Search the public web via DuckDuckGo with SSRF protection and clean parsed snippets.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "max_results": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "memory",
-                "description": "Persistent cross-session workspace memory store under .dardcor/memory/ (commands: view, create, replace, delete, list).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string" },
-                        "key": { "type": "string" },
-                        "content": { "type": "string" },
-                        "old_str": { "type": "string" },
-                        "new_str": { "type": "string" }
-                    },
-                    "required": ["command"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "manage_todo_list",
-                "description": "Manage the active task plan checklist (actions: set, add, update, list, clear).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string" },
-                        "id": { "type": "string" },
-                        "step": { "type": "string" },
-                        "status": { "type": "string" },
-                        "explanation": { "type": "string" },
-                        "items": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "step": { "type": "string" },
-                                    "status": { "type": "string" },
-                                    "explanation": { "type": "string" }
-                                },
-                                "required": ["step"]
-                            }
-                        }
-                    },
-                    "required": ["action"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "ask_user",
-                "description": "Ask the user one or more clarifying questions with optional clickable choices and wait for their reply.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "question": { "type": "string" },
-                        "options": {
-                            "type": "array",
-                            "items": { "type": "string" }
-                        },
-                        "multi_select": { "type": "boolean" },
-                        "questions": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "question": { "type": "string" },
-                                    "options": {
-                                        "type": "array",
-                                        "items": { "type": "string" }
-                                    },
-                                    "multi_select": { "type": "boolean" }
-                                },
-                                "required": ["question"]
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "switch_agent",
-                "description": "Switch the active chat mode (agent, ask, edit, plan).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "mode": { "type": "string" }
-                    },
-                    "required": ["mode"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "list_skills_and_rules",
-                "description": "List loaded .dardcor/rules, .dardcor/prompts, and workspace skills.",
-                "parameters": { "type": "object", "properties": {} }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "run_subagent",
-                "description": "Run a bounded nested read-only subagent via Dardcor Router to investigate a focused task and return findings.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task": { "type": "string" },
-                        "role": { "type": "string" },
-                        "read_only": { "type": "boolean" }
-                    },
-                    "required": ["task"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "execution_subagent",
-                "description": "Run a bounded nested execution subagent capable of reading and editing workspace files.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task": { "type": "string" },
-                        "role": { "type": "string" },
-                        "read_only": { "type": "boolean" }
-                    },
-                    "required": ["task"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "skill",
-                "description": "Load and read an installed SKILL.md instruction file and list its supporting files.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" }
-                    },
-                    "required": ["name"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_lsp",
-                "description": "Query workspace symbols, definitions, or references for a symbol or file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "operation": { "type": "string", "enum": ["goToDefinition", "findReferences", "hover", "documentSymbol", "workspaceSymbol"] },
-                        "symbol": { "type": "string" },
-                        "path": { "type": "string" }
-                    },
-                    "required": ["operation"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_getNotebookSummary",
-                "description": "Summarize the cells of a Jupyter .ipynb notebook.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_editNotebook",
-                "description": "Create or edit a cell in a Jupyter .ipynb notebook.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "cell_index": { "type": "integer" },
-                        "source": { "type": "string" },
-                        "cell_type": { "type": "string" }
-                    },
-                    "required": ["path", "source"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_reverseDependencyXRay",
-                "description": "Find files and symbols that depend on or reference a target file or symbol.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "target": { "type": "string" } },
-                    "required": ["target"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_securitySynthesizer",
-                "description": "Analyze code or file for security vulnerabilities.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_swarmConsensusMesh",
-                "description": "Arbitrate candidate outputs via SwarmEngine consensus.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "candidates": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["candidates"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_shadowWorktree",
-                "description": "Create or remove an isolated shadow git worktree for speculative edits.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "remove"] },
-                        "branch": { "type": "string" },
-                        "path": { "type": "string" }
-                    },
-                    "required": ["action"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_sessionStoreSql",
-                "description": "Search indexed workspace/chronicle history entries.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "query": { "type": "string" } },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "dardcor_codeMode",
-                "description": "Summarize workspace stack, structure, and available rules for multi-step coding.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "goal": { "type": "string" } }
-                }
-            }
-        }),
-    ]
-}
-
 pub fn resolve_workspace_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
     let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
     let trimmed = raw.trim();
@@ -7514,3666 +7799,6 @@ pub fn resolve_workspace_path(root: &Path, raw: &str) -> Result<PathBuf, String>
     Ok(normalized)
 }
 
-pub fn run_shell_command_cancellable(
-    cmd_str: &str,
-    cwd: &Path,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<(bool, String), String> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
-        c
-    };
-    run_process_cancellable(cmd.current_dir(cwd), timeout, cancel)
-}
-
-fn run_process_cancellable(
-    cmd: &mut Command,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<(bool, String), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        stdout_pipe
-            .map(read_limited_pipe)
-            .unwrap_or_else(String::new)
-    });
-    let err_reader = std::thread::spawn(move || {
-        stderr_pipe
-            .map(read_limited_pipe)
-            .unwrap_or_else(String::new)
-    });
-
-    let started = Instant::now();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            terminate_child_tree(&mut child);
-            return Err("Command cancelled by user.".to_string());
-        }
-        if started.elapsed() >= timeout {
-            terminate_child_tree(&mut child);
-            return Err(format!("Command timed out after {}s.", timeout.as_secs()));
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut combined = out_reader.join().unwrap_or_default();
-                let err_txt = err_reader.join().unwrap_or_default();
-                if !err_txt.is_empty() {
-                    if !combined.is_empty() {
-                        combined.push('\n');
-                    }
-                    combined.push_str(&err_txt);
-                }
-                let truncated =
-                    ContextCompactor::truncate_tool_output(&combined, Some(6000), Some(180));
-                return Ok((status.success(), truncated.text));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                terminate_child_tree(&mut child);
-                return Err(e.to_string());
-            }
-        }
-    }
-}
-
-fn terminate_child_tree(child: &mut std::process::Child) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let pid = child.id().to_string();
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid])
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn read_limited_pipe(mut reader: impl Read) -> String {
-    const LIMIT: usize = 256 * 1024;
-    let mut bytes = Vec::new();
-    let _ = reader
-        .by_ref()
-        .take(LIMIT as u64 + 1)
-        .read_to_end(&mut bytes);
-    let truncated = bytes.len() > LIMIT;
-    if truncated {
-        bytes.truncate(LIMIT);
-        let _ = std::io::copy(&mut reader, &mut std::io::sink());
-    }
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if truncated {
-        text.push_str("\n[Output clipped at 256 KiB]");
-    }
-    text
-}
-
-struct BackgroundTerminal {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    buffer: Arc<Mutex<VecDeque<String>>>,
-    exit_code: Arc<Mutex<Option<i32>>>,
-    command: String,
-}
-
-static BG_TERMINAL_SEQ: AtomicU64 = AtomicU64::new(1);
-static BG_TERMINALS: OnceLock<Mutex<HashMap<String, BackgroundTerminal>>> = OnceLock::new();
-
-fn bg_terminals() -> &'static Mutex<HashMap<String, BackgroundTerminal>> {
-    BG_TERMINALS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn spawn_background_command(cmd_str: &str, cwd: &Path) -> Result<String, String> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
-        c
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let buffer = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
-    let exit_code = Arc::new(Mutex::new(None));
-
-    let push_lines = |reader: Box<dyn Read + Send>, buf: Arc<Mutex<VecDeque<String>>>| {
-        std::thread::spawn(move || {
-            let mut br = BufReader::new(reader);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match br.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let clean = line.trim_end_matches(['\r', '\n']).to_string();
-                        if let Ok(mut guard) = buf.lock() {
-                            if guard.len() >= 2000 {
-                                guard.pop_front();
-                            }
-                            guard.push_back(clean);
-                        }
-                    }
-                }
-            }
-        });
-    };
-
-    if let Some(out) = stdout {
-        push_lines(Box::new(out), Arc::clone(&buffer));
-    }
-    if let Some(err) = stderr {
-        push_lines(Box::new(err), Arc::clone(&buffer));
-    }
-
-    let id = format!("term_{}", BG_TERMINAL_SEQ.fetch_add(1, Ordering::Relaxed));
-    let entry = BackgroundTerminal {
-        child,
-        stdin,
-        buffer,
-        exit_code,
-        command: cmd_str.to_string(),
-    };
-    if let Ok(mut guard) = bg_terminals().lock() {
-        guard.insert(id.clone(), entry);
-    }
-    Ok(id)
-}
-
-fn read_background_output(id: &str, tail_lines: usize) -> Result<String, String> {
-    let mut guard = bg_terminals()
-        .lock()
-        .map_err(|_| "Terminal registry lock poisoned".to_string())?;
-    if id.is_empty() {
-        if guard.is_empty() {
-            return Ok("No background terminals running.".to_string());
-        }
-        let mut lines = Vec::new();
-        for (tid, term) in guard.iter_mut() {
-            if let Ok(Some(st)) = term.child.try_wait() {
-                if let Ok(mut ec) = term.exit_code.lock() {
-                    *ec = Some(st.code().unwrap_or(-1));
-                }
-            }
-            let status = match term.exit_code.lock().ok().and_then(|g| *g) {
-                Some(code) => format!("exited({code})"),
-                None => "running".to_string(),
-            };
-            lines.push(format!("{tid} [{status}] {}", term.command));
-        }
-        return Ok(lines.join("\n"));
-    }
-    let Some(term) = guard.get_mut(id) else {
-        return Err(format!("Unknown background terminal id '{id}'"));
-    };
-    if let Ok(Some(st)) = term.child.try_wait() {
-        if let Ok(mut ec) = term.exit_code.lock() {
-            *ec = Some(st.code().unwrap_or(-1));
-        }
-    }
-    let status = match term.exit_code.lock().ok().and_then(|g| *g) {
-        Some(code) => format!("exited (code {code})"),
-        None => "running".to_string(),
-    };
-    let output = if let Ok(buf) = term.buffer.lock() {
-        let skip = buf.len().saturating_sub(tail_lines);
-        buf.iter().skip(skip).cloned().collect::<Vec<_>>().join("\n")
-    } else {
-        String::new()
-    };
-    Ok(format!("Terminal {id} [{status}]:\n{output}"))
-}
-
-fn send_background_input(id: &str, input: &str) -> Result<String, String> {
-    let mut guard = bg_terminals()
-        .lock()
-        .map_err(|_| "Terminal registry lock poisoned".to_string())?;
-    let Some(term) = guard.get_mut(id) else {
-        return Err(format!("Unknown background terminal id '{id}'"));
-    };
-    let Some(stdin) = term.stdin.as_mut() else {
-        return Err(format!("Terminal '{id}' stdin is closed"));
-    };
-    stdin
-        .write_all(input.as_bytes())
-        .map_err(|e| format!("Failed writing to stdin: {e}"))?;
-    if !input.ends_with('\n') {
-        let _ = stdin.write_all(b"\n");
-    }
-    let _ = stdin.flush();
-    Ok(format!("Sent {} bytes to terminal {id}.", input.len()))
-}
-
-fn kill_background_terminal(id: &str) -> Result<String, String> {
-    let mut guard = bg_terminals()
-        .lock()
-        .map_err(|_| "Terminal registry lock poisoned".to_string())?;
-    let Some(mut term) = guard.remove(id) else {
-        return Err(format!("Unknown background terminal id '{id}'"));
-    };
-    terminate_child_tree(&mut term.child);
-    Ok(format!("Terminated background terminal {id}."))
-}
-
-struct AgentToolRuntime<'a> {
-    root: &'a Path,
-    todos: &'a mut TodoListManager,
-    snapshots: &'a mut SnapshotTracker,
-    send: &'a Sender<ChatStreamEvent>,
-    cancel: &'a AtomicBool,
-    router_port: u16,
-    auth_key: Option<&'a str>,
-    model: &'a str,
-    last_added_lines: usize,
-    last_removed_lines: usize,
-    last_file_path: Option<String>,
-}
-
-fn build_approval_request(
-    call_id: String,
-    tool_name: &str,
-    args: &Value,
-    root: &Path,
-    responder: Sender<ApprovalDecision>,
-) -> PendingApproval {
-    let mut caution = None;
-    let mut risk = ToolRiskBadge::Medium;
-    let (summary, preview) = match tool_name {
-        "write_file" => {
-            risk = ToolRiskBadge::Low;
-            let rel = arg_path(args);
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            let preview: String = content.lines().take(24).collect::<Vec<_>>().join("\n");
-            (format!("Write {} ({} bytes)", rel, content.len()), preview)
-        }
-        "edit_file" => {
-            risk = ToolRiskBadge::Low;
-            let rel = arg_path(args);
-            let target = arg_target(args);
-            let replacement = arg_replacement(args);
-            let mut diff = String::new();
-            for l in target.lines().take(12) {
-                diff.push_str(&format!("-{l}\n"));
-            }
-            for l in replacement.lines().take(12) {
-                diff.push_str(&format!("+{l}\n"));
-            }
-            (format!("Edit {rel}"), diff)
-        }
-        "multi_edit" => {
-            risk = ToolRiskBadge::Medium;
-            if let Some(reps) = args.get("replacements").and_then(|v| v.as_array()) {
-                let mut diff = String::new();
-                for (i, item) in reps.iter().take(4).enumerate() {
-                    let fp = arg_path(item);
-                    diff.push_str(&format!("@@ {fp} (#{}) @@\n", i + 1));
-                    for l in arg_target(item).lines().take(3) {
-                        diff.push_str(&format!("-{l}\n"));
-                    }
-                    for l in arg_replacement(item).lines().take(3) {
-                        diff.push_str(&format!("+{l}\n"));
-                    }
-                }
-                (format!("Apply {} multi-file replacement(s)", reps.len()), diff)
-            } else {
-                let rel = arg_path(args);
-                let count = args
-                    .get("edits")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                let mut diff = String::new();
-                if let Some(arr) = args.get("edits").and_then(|v| v.as_array()) {
-                    for (i, item) in arr.iter().take(4).enumerate() {
-                        diff.push_str(&format!("@@ edit {} @@\n", i + 1));
-                        for l in arg_target(item).lines().take(4) {
-                            diff.push_str(&format!("-{l}\n"));
-                        }
-                        for l in arg_replacement(item).lines().take(4) {
-                            diff.push_str(&format!("+{l}\n"));
-                        }
-                    }
-                }
-                (format!("Apply {count} edit(s) to {rel}"), diff)
-            }
-        }
-        "apply_patch" => {
-            risk = ToolRiskBadge::Medium;
-            let patch = args
-                .get("input")
-                .or_else(|| args.get("patch"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let exp = args
-                .get("explanation")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Apply structured patch");
-            let preview: String = patch.lines().take(28).collect::<Vec<_>>().join("\n");
-            (exp.to_string(), preview)
-        }
-        "delete_file" => {
-            risk = ToolRiskBadge::High;
-            let rel = arg_path(args);
-            caution = Some("This will permanently remove the file (checkpoint saved).".to_string());
-            (format!("Delete file {rel}"), rel.to_string())
-        }
-        "create_directory" => {
-            risk = ToolRiskBadge::Low;
-            let rel = arg_path(args);
-            (format!("Create directory {rel}"), rel.to_string())
-        }
-        "move_file" => {
-            risk = ToolRiskBadge::Medium;
-            let from = args.get("from").and_then(|v| v.as_str()).unwrap_or("");
-            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
-            (format!("Move {from} -> {to}"), format!("{from} -> {to}"))
-        }
-        "restore_checkpoint" => {
-            risk = ToolRiskBadge::High;
-            let cid = args
-                .get("checkpoint_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            caution = Some("Restoring a git checkpoint resets tracked workspace files.".to_string());
-            (format!("Restore checkpoint {cid}"), cid.to_string())
-        }
-        "run_command" => {
-            let cmd = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let root_s = root.to_string_lossy();
-            let analysis = TerminalSecurityGuard::analyze_command(cmd, Some(&root_s));
-            risk = match analysis.risk_level {
-                RiskLevel::Safe => ToolRiskBadge::Low,
-                RiskLevel::Caution => {
-                    caution = Some(analysis.reasons.join("; "));
-                    ToolRiskBadge::Medium
-                }
-                RiskLevel::Dangerous => {
-                    caution = Some(analysis.reasons.join("; "));
-                    ToolRiskBadge::High
-                }
-            };
-            (format!("Run command in {}", root.display()), cmd.to_string())
-        }
-        "run_tests" => {
-            risk = ToolRiskBadge::Low;
-            let filter = args.get("filter").and_then(|v| v.as_str()).unwrap_or("");
-            (
-                if filter.is_empty() {
-                    "Run workspace test suite".to_string()
-                } else {
-                    format!("Run tests matching '{filter}'")
-                },
-                filter.to_string(),
-            )
-        }
-        "send_to_terminal" | "kill_terminal" => {
-            risk = ToolRiskBadge::Medium;
-            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            (format!("{tool_name} on {id}"), args.to_string())
-        }
-        "web_fetch" => {
-            risk = ToolRiskBadge::Low;
-            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            (format!("Fetch URL: {url}"), url.to_string())
-        }
-        _ => (
-            format!("Execute {tool_name}"),
-            args.to_string().chars().take(240).collect(),
-        ),
-    };
-    PendingApproval {
-        call_id,
-        tool_name: tool_name.to_string(),
-        summary,
-        preview,
-        caution,
-        risk,
-        responder,
-    }
-}
-
-fn arg_path(args: &Value) -> &str {
-    args.get("path")
-        .or_else(|| args.get("file_path"))
-        .or_else(|| args.get("filePath"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-}
-
-fn arg_target(args: &Value) -> &str {
-    args.get("target")
-        .or_else(|| args.get("old_string"))
-        .or_else(|| args.get("oldString"))
-        .or_else(|| args.get("old_text"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-}
-
-fn arg_replacement(args: &Value) -> &str {
-    args.get("replacement")
-        .or_else(|| args.get("new_string"))
-        .or_else(|| args.get("newString"))
-        .or_else(|| args.get("new_text"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-}
-
-fn record_file_checkpoint(
-    rt: &mut AgentToolRuntime<'_>,
-    abs_path: &Path,
-    existed_before: bool,
-    original_content: Option<String>,
-    current_content: Option<String>,
-) {
-    let (added, removed) = count_diff_lines(
-        original_content.as_deref(),
-        current_content.as_deref(),
-    );
-    rt.last_added_lines = rt.last_added_lines.saturating_add(added);
-    rt.last_removed_lines = rt.last_removed_lines.saturating_add(removed);
-    let key = abs_path.to_string_lossy().into_owned();
-    if !rt.snapshots.has(&key) {
-        rt.snapshots
-            .track(&key, original_content.as_deref().unwrap_or(""));
-    }
-    rt.snapshots
-        .update(&key, current_content.as_deref().unwrap_or(""));
-    let norm_root =
-        crate::explorer::canonical_clean(rt.root).unwrap_or_else(|_| rt.root.to_path_buf());
-    let rel = abs_path
-        .strip_prefix(&norm_root)
-        .unwrap_or(abs_path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    if rt.last_file_path.is_none() {
-        rt.last_file_path = Some(rel.clone());
-    }
-    let _ = rt.send.send(ChatStreamEvent::FileCheckpoint {
-        abs_path: abs_path.to_path_buf(),
-        rel_path: rel,
-        existed_before,
-        original_content,
-        current_content,
-    });
-}
-
-fn execute_workspace_tool(
-    rt: &mut AgentToolRuntime<'_>,
-    mode: ChatMode,
-    name: &str,
-    args: &Value,
-) -> (bool, String, bool) {
-    let effective_name = if name == "semantic_search" {
-        "workspace_search"
-    } else {
-        name
-    };
-    if !mode.is_tool_allowed(effective_name) {
-        return (
-            false,
-            format!(
-                "Tool '{name}' is disabled in {} mode (read-only tools only).",
-                mode.label()
-            ),
-            false,
-        );
-    }
-    if effective_name == "memory" && mode.is_read_only() {
-        let cmd = args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("view")
-            .to_ascii_lowercase();
-        if !matches!(cmd.as_str(), "view" | "list") {
-            return (
-                false,
-                format!("Memory command '{cmd}' is disabled in {} mode (read-only).", mode.label()),
-                false,
-            );
-        }
-    }
-
-    match effective_name {
-        "read_file" => {
-            let rel = arg_path(args);
-            let mut ignore_rules = IgnoreRuleSet::new();
-            ignore_rules.load_from_dir(rt.root);
-            if ignore_rules.is_ignored(rel) {
-                return (
-                    false,
-                    format!("Access denied: '{}' is ignored by .dardcorignore / .gitignore", rel),
-                    false,
-                );
-            }
-            let start = args
-                .get("start_line")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            let end = args
-                .get("end_line")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            match resolve_workspace_path(rt.root, rel)
-                .and_then(|p| FsTools::read_file(&p, start, end, None).map_err(|e| e.to_string()))
-            {
-                Ok(res) => {
-                    rt.last_file_path = Some(rel.to_string());
-                    let clipped =
-                        ContextCompactor::truncate_tool_output(&res.content, Some(8000), Some(260));
-                    (
-                        true,
-                        format!("Lines {} total:\n{}", res.total_lines, clipped.text),
-                        false,
-                    )
-                }
-                Err(err) => (false, err, false),
-            }
-        }
-        "write_file" => {
-            let rel = arg_path(args);
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(err) =
-                SafetyGuard::validate_file_content(content.as_bytes(), &SafetyConfig::default())
-            {
-                return (false, format!("SafetyGuard rejected write: {err}"), false);
-            }
-            let overwrite = args
-                .get("overwrite")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(p) => {
-                    let existed_before = p.exists();
-                    let original = if existed_before {
-                        std::fs::read_to_string(&p).ok()
-                    } else {
-                        None
-                    };
-                    match FsTools::write_file(&p, content, overwrite, false) {
-                        Ok(()) => {
-                            record_file_checkpoint(
-                                rt,
-                                &p,
-                                existed_before,
-                                original,
-                                Some(content.to_string()),
-                            );
-                            (true, format!("Wrote {} bytes to {rel}", content.len()), true)
-                        }
-                        Err(e) => (false, e.to_string(), false),
-                    }
-                }
-                Err(err) => (false, err, false),
-            }
-        }
-        "edit_file" => {
-            let rel = arg_path(args);
-            let target = arg_target(args);
-            let replacement = arg_replacement(args);
-            let replace_all = args
-                .get("replace_all")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let insert_line = args
-                .get("insert_line")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(path) => match std::fs::read_to_string(&path) {
-                    Ok(orig) => {
-                        if let Some(line_num) = insert_line {
-                            if target.is_empty() {
-                                let mut lines: Vec<String> =
-                                    orig.lines().map(|l| l.to_string()).collect();
-                                let idx = line_num.saturating_sub(1).min(lines.len());
-                                let ins_lines: Vec<String> =
-                                    replacement.lines().map(|l| l.to_string()).collect();
-                                let count = ins_lines.len().max(1);
-                                if ins_lines.is_empty() {
-                                    lines.insert(idx, String::new());
-                                } else {
-                                    for (off, l) in ins_lines.into_iter().enumerate() {
-                                        lines.insert(idx + off, l);
-                                    }
-                                }
-                                let mut updated = lines.join("\n");
-                                if orig.ends_with('\n') || !updated.ends_with('\n') {
-                                    updated.push('\n');
-                                }
-                                return match std::fs::write(&path, &updated) {
-                                    Ok(()) => {
-                                        record_file_checkpoint(
-                                            rt,
-                                            &path,
-                                            true,
-                                            Some(orig),
-                                            Some(updated),
-                                        );
-                                        (
-                                            true,
-                                            format!(
-                                                "Inserted {count} line(s) at line {line_num} in {rel}"
-                                            ),
-                                            true,
-                                        )
-                                    }
-                                    Err(e) => (false, e.to_string(), false),
-                                };
-                            }
-                        }
-                        if target.is_empty() {
-                            return (
-                                false,
-                                "Missing 'target' (or specify 'insert_line' for line insertion)."
-                                    .to_string(),
-                                false,
-                            );
-                        }
-                        if replace_all {
-                            let count = orig.matches(target).count();
-                            if count == 0 {
-                                return (
-                                    false,
-                                    format!("Target snippet not found in {rel}."),
-                                    false,
-                                );
-                            }
-                            let updated = orig.replace(target, replacement);
-                            return match std::fs::write(&path, &updated) {
-                                Ok(()) => {
-                                    record_file_checkpoint(
-                                        rt,
-                                        &path,
-                                        true,
-                                        Some(orig),
-                                        Some(updated),
-                                    );
-                                    (
-                                        true,
-                                        format!("Replaced {count} occurrence(s) in {rel}"),
-                                        true,
-                                    )
-                                }
-                                Err(e) => (false, e.to_string(), false),
-                            };
-                        }
-                        match SmartEditor::replace(
-                            &orig,
-                            target,
-                            replacement,
-                            &SmartEditOptions::default(),
-                        ) {
-                            Ok(res) => match std::fs::write(&path, &res.new_content) {
-                                Ok(()) => {
-                                    record_file_checkpoint(
-                                        rt,
-                                        &path,
-                                        true,
-                                        Some(orig),
-                                        Some(res.new_content),
-                                    );
-                                    (
-                                        true,
-                                        format!("Updated {rel} (matched layer {})", res.layer_matched),
-                                        true,
-                                    )
-                                }
-                                Err(e) => (false, e.to_string(), false),
-                            },
-                            Err(e) => (false, e.to_string(), false),
-                        }
-                    }
-                    Err(e) => (false, e.to_string(), false),
-                },
-                Err(err) => (false, err, false),
-            }
-        }
-        "multi_edit" => {
-            let opts = SmartEditOptions::default();
-            if let Some(reps) = args.get("replacements").and_then(|v| v.as_array()) {
-                if reps.is_empty() {
-                    return (false, "Empty 'replacements' array".to_string(), false);
-                }
-                let mut staged: BTreeMap<PathBuf, (String, String, String)> = BTreeMap::new();
-                for (i, item) in reps.iter().enumerate() {
-                    let rel = arg_path(item);
-                    if rel.trim().is_empty() {
-                        return (
-                            false,
-                            format!("Replacement #{} is missing path/filePath", i + 1),
-                            false,
-                        );
-                    }
-                    let path = match resolve_workspace_path(rt.root, rel) {
-                        Ok(p) => p,
-                        Err(e) => return (false, format!("Replacement #{}: {e}", i + 1), false),
-                    };
-                    if !staged.contains_key(&path) {
-                        match std::fs::read_to_string(&path) {
-                            Ok(orig) => {
-                                staged.insert(path.clone(), (rel.to_string(), orig.clone(), orig));
-                            }
-                            Err(e) => {
-                                return (
-                                    false,
-                                    format!("Replacement #{} failed reading {rel}: {e}", i + 1),
-                                    false,
-                                );
-                            }
-                        }
-                    }
-                    let entry = staged.get_mut(&path).unwrap();
-                    let target = arg_target(item);
-                    let replacement = arg_replacement(item);
-                    match SmartEditor::replace(&entry.2, target, replacement, &opts) {
-                        Ok(res) => entry.2 = res.new_content,
-                        Err(e) => {
-                            return (
-                                false,
-                                format!("Replacement #{} failed in {rel}: {e}", i + 1),
-                                false,
-                            );
-                        }
-                    }
-                }
-                let mut touched = Vec::new();
-                for (path, (rel, orig, working)) in staged {
-                    if let Err(e) = std::fs::write(&path, &working) {
-                        return (false, format!("Failed writing {rel}: {e}"), false);
-                    }
-                    record_file_checkpoint(rt, &path, true, Some(orig), Some(working));
-                    touched.push(rel);
-                }
-                return (
-                    true,
-                    format!(
-                        "Applied {} replacement(s) across {} file(s): {}",
-                        reps.len(),
-                        touched.len(),
-                        touched.join(", ")
-                    ),
-                    true,
-                );
-            }
-
-            let rel = arg_path(args);
-            let Some(edits) = args.get("edits").and_then(|v| v.as_array()) else {
-                return (
-                    false,
-                    "Missing 'edits' or 'replacements' array".to_string(),
-                    false,
-                );
-            };
-            if edits.is_empty() {
-                return (false, "Empty 'edits' array".to_string(), false);
-            }
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(path) => match std::fs::read_to_string(&path) {
-                    Ok(orig) => {
-                        let mut working = orig.clone();
-                        for (i, edit) in edits.iter().enumerate() {
-                            let target = arg_target(edit);
-                            let replacement = arg_replacement(edit);
-                            match SmartEditor::replace(&working, target, replacement, &opts) {
-                                Ok(res) => working = res.new_content,
-                                Err(e) => {
-                                    return (
-                                        false,
-                                        format!("Edit #{} failed in {rel}: {e}", i + 1),
-                                        false,
-                                    );
-                                }
-                            }
-                        }
-                        match std::fs::write(&path, &working) {
-                            Ok(()) => {
-                                record_file_checkpoint(rt, &path, true, Some(orig), Some(working));
-                                (
-                                    true,
-                                    format!("Applied {} edit(s) to {rel}", edits.len()),
-                                    true,
-                                )
-                            }
-                            Err(e) => (false, e.to_string(), false),
-                        }
-                    }
-                    Err(e) => (false, e.to_string(), false),
-                },
-                Err(err) => (false, err, false),
-            }
-        }
-        "apply_patch" => {
-            let input = args
-                .get("input")
-                .or_else(|| args.get("patch"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if input.trim().is_empty() {
-                return (false, "Empty patch input".to_string(), false);
-            }
-            let parsed = match PatchParser::parse_patch(input) {
-                Ok(files) if !files.is_empty() => files,
-                Ok(_) => return (false, "Patch contained no file operations".to_string(), false),
-                Err(e) => return (false, format!("Patch parse failed: {e}"), false),
-            };
-
-            enum StagedPatchOp {
-                Write {
-                    abs: PathBuf,
-                    rel: String,
-                    existed_before: bool,
-                    orig: Option<String>,
-                    next: String,
-                },
-                Delete {
-                    abs: PathBuf,
-                    rel: String,
-                    orig: Option<String>,
-                },
-            }
-
-            let mut ops = Vec::new();
-            for pf in parsed {
-                let abs = match resolve_workspace_path(rt.root, &pf.file_path) {
-                    Ok(p) => p,
-                    Err(e) => return (false, format!("{}: {e}", pf.file_path), false),
-                };
-                match pf.action_type {
-                    PatchActionType::Add => {
-                        let existed = abs.exists();
-                        let orig = if existed {
-                            std::fs::read_to_string(&abs).ok()
-                        } else {
-                            None
-                        };
-                        let next = pf.new_content.unwrap_or_default();
-                        ops.push(StagedPatchOp::Write {
-                            abs,
-                            rel: pf.file_path,
-                            existed_before: existed,
-                            orig,
-                            next,
-                        });
-                    }
-                    PatchActionType::Update => {
-                        let orig = match std::fs::read_to_string(&abs) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return (
-                                    false,
-                                    format!("Cannot read {}: {e}", pf.file_path),
-                                    false,
-                                );
-                            }
-                        };
-                        let updated = match PatchParser::apply_to_content(&orig, &pf.chunks) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return (
-                                    false,
-                                    format!("Failed applying patch to {}: {e}", pf.file_path),
-                                    false,
-                                );
-                            }
-                        };
-                        ops.push(StagedPatchOp::Write {
-                            abs,
-                            rel: pf.file_path,
-                            existed_before: true,
-                            orig: Some(orig),
-                            next: updated,
-                        });
-                    }
-                    PatchActionType::Delete => {
-                        if !abs.exists() || abs.is_dir() {
-                            return (
-                                false,
-                                format!("Cannot delete non-file {}", pf.file_path),
-                                false,
-                            );
-                        }
-                        let orig = std::fs::read_to_string(&abs).ok();
-                        ops.push(StagedPatchOp::Delete {
-                            abs,
-                            rel: pf.file_path,
-                            orig,
-                        });
-                    }
-                    PatchActionType::Move => {
-                        let orig = match std::fs::read_to_string(&abs) {
-                            Ok(s) => s,
-                            Err(e) => return (false, format!("Cannot read {}: {e}", pf.file_path), false),
-                        };
-                        let dest_rel = pf.move_path.unwrap_or_else(|| pf.file_path.clone());
-                        let dest_abs = match resolve_workspace_path(rt.root, &dest_rel) {
-                            Ok(p) => p,
-                            Err(e) => return (false, format!("{dest_rel}: {e}"), false),
-                        };
-                        ops.push(StagedPatchOp::Delete {
-                            abs,
-                            rel: pf.file_path,
-                            orig: Some(orig.clone()),
-                        });
-                        ops.push(StagedPatchOp::Write {
-                            abs: dest_abs,
-                            rel: dest_rel,
-                            existed_before: false,
-                            orig: None,
-                            next: orig,
-                        });
-                    }
-                }
-            }
-
-            let mut summary_lines = Vec::new();
-            for op in ops {
-                match op {
-                    StagedPatchOp::Write {
-                        abs,
-                        rel,
-                        existed_before,
-                        orig,
-                        next,
-                    } => {
-                        if let Some(parent) = abs.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        if let Err(e) = std::fs::write(&abs, &next) {
-                            return (false, format!("Failed writing {rel}: {e}"), false);
-                        }
-                        record_file_checkpoint(rt, &abs, existed_before, orig, Some(next));
-                        summary_lines.push(format!(
-                            "{} {rel}",
-                            if existed_before { "Updated" } else { "Added" }
-                        ));
-                    }
-                    StagedPatchOp::Delete { abs, rel, orig } => {
-                        if let Err(e) = std::fs::remove_file(&abs) {
-                            return (false, format!("Failed deleting {rel}: {e}"), false);
-                        }
-                        record_file_checkpoint(rt, &abs, true, orig, None);
-                        summary_lines.push(format!("Deleted {rel}"));
-                    }
-                }
-            }
-            (true, summary_lines.join("\n"), true)
-        }
-        "delete_file" => {
-            let rel = arg_path(args);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(path) => {
-                    let norm_root = crate::explorer::canonical_clean(rt.root)
-                        .unwrap_or_else(|_| rt.root.to_path_buf());
-                    if path == norm_root {
-                        return (false, "Cannot delete workspace root".to_string(), false);
-                    }
-                    if !path.exists() {
-                        return (false, format!("File not found: {rel}"), false);
-                    }
-                    if path.is_dir() {
-                        return (
-                            false,
-                            format!("Refusing to delete directory: {rel}"),
-                            false,
-                        );
-                    }
-                    let orig = std::fs::read_to_string(&path).ok();
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => {
-                            record_file_checkpoint(rt, &path, true, orig, None);
-                            (true, format!("Deleted {rel}"), true)
-                        }
-                        Err(e) => (false, e.to_string(), false),
-                    }
-                }
-                Err(err) => (false, err, false),
-            }
-        }
-        "create_directory" => {
-            let rel = arg_path(args);
-            if rel.trim().is_empty() {
-                return (false, "Missing directory 'path'".to_string(), false);
-            }
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(path) => match std::fs::create_dir_all(&path) {
-                    Ok(()) => (true, format!("Created directory {rel}"), true),
-                    Err(e) => (false, e.to_string(), false),
-                },
-                Err(e) => (false, e, false),
-            }
-        }
-        "move_file" => {
-            let from_rel = args.get("from").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let to_rel = args.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if from_rel.is_empty() || to_rel.is_empty() {
-                return (false, "Both 'from' and 'to' paths are required".to_string(), false);
-            }
-            let from_abs = match resolve_workspace_path(rt.root, from_rel) {
-                Ok(p) => p,
-                Err(e) => return (false, e, false),
-            };
-            let to_abs = match resolve_workspace_path(rt.root, to_rel) {
-                Ok(p) => p,
-                Err(e) => return (false, e, false),
-            };
-            if !from_abs.exists() {
-                return (false, format!("Source not found: {from_rel}"), false);
-            }
-            let orig_from = std::fs::read_to_string(&from_abs).ok();
-            let existed_to = to_abs.exists();
-            let orig_to = if existed_to {
-                std::fs::read_to_string(&to_abs).ok()
-            } else {
-                None
-            };
-            if let Some(parent) = to_abs.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match std::fs::rename(&from_abs, &to_abs) {
-                Ok(()) => {
-                    if let Some(ref content) = orig_from {
-                        record_file_checkpoint(rt, &from_abs, true, orig_from.clone(), None);
-                        record_file_checkpoint(
-                            rt,
-                            &to_abs,
-                            existed_to,
-                            orig_to,
-                            Some(content.clone()),
-                        );
-                    }
-                    (true, format!("Moved {from_rel} -> {to_rel}"), true)
-                }
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        "open_file" => {
-            let rel = arg_path(args);
-            let line = args.get("line").and_then(|v| v.as_u64()).map(|n| n as usize);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(abs) => {
-                    if !abs.is_file() {
-                        return (false, format!("File not found: {rel}"), false);
-                    }
-                    rt.last_file_path = Some(rel.to_string());
-                    let _ = rt.send.send(ChatStreamEvent::OpenFile { abs_path: abs, line });
-                    let msg = match line {
-                        Some(l) => format!("Opened {rel} at line {l}."),
-                        None => format!("Opened {rel} in editor."),
-                    };
-                    (true, msg, false)
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "view_image" => {
-            let rel = arg_path(args);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(abs) => match inspect_image_metadata(&abs, rel) {
-                    Ok(summary) => {
-                        rt.last_file_path = Some(rel.to_string());
-                        (true, summary, false)
-                    }
-                    Err(e) => (false, e, false),
-                },
-                Err(e) => (false, e, false),
-            }
-        }
-        "list_directory" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let recursive = args
-                .get("recursive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let max_depth = args
-                .get("max_depth")
-                .and_then(|v| v.as_u64())
-                .map(|d| (d as usize).clamp(1, 4))
-                .unwrap_or(if recursive { 2 } else { 1 });
-            match resolve_workspace_path(rt.root, rel).and_then(|p| {
-                FsTools::list_directory(&p, recursive, max_depth).map_err(|e| e.to_string())
-            }) {
-                Ok(entries) => {
-                    let norm_root = crate::explorer::canonical_clean(rt.root)
-                        .unwrap_or_else(|_| rt.root.to_path_buf());
-                    let lines: Vec<String> = entries
-                        .into_iter()
-                        .filter(|e| {
-                            !e.path.contains(".git")
-                                && !e.path.contains("node_modules")
-                                && !e.path.contains("target")
-                        })
-                        .take(120)
-                        .map(|e| {
-                            let ep = Path::new(&e.path);
-                            let rel_s = ep
-                                .strip_prefix(&norm_root)
-                                .unwrap_or(ep)
-                                .to_string_lossy()
-                                .replace('\\', "/");
-                            if e.is_dir {
-                                format!("{rel_s}/")
-                            } else {
-                                rel_s
-                            }
-                        })
-                        .collect();
-                    (true, lines.join("\n"), false)
-                }
-                Err(err) => (false, err, false),
-            }
-        }
-        "read_project_structure" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let max_depth = args
-                .get("max_depth")
-                .and_then(|v| v.as_u64())
-                .map(|d| (d as usize).clamp(1, 6))
-                .unwrap_or(4);
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(target) => {
-                    let opts = TreeScannerOptions {
-                        max_depth,
-                        ..TreeScannerOptions::default()
-                    };
-                    match DirectoryTreeScanner::scan(&target, &opts) {
-                        Ok(tree) => {
-                            let formatted = DirectoryTreeScanner::format_tree(&tree);
-                            let clipped = ContextCompactor::truncate_tool_output(
-                                &formatted,
-                                Some(6000),
-                                Some(200),
-                            );
-                            (true, clipped.text, false)
-                        }
-                        Err(e) => (false, e.to_string(), false),
-                    }
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "find_files" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if query.is_empty() {
-                return (false, "Empty file search query".to_string(), false);
-            }
-            let limit = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 120))
-                .unwrap_or(60);
-            let hits = find_workspace_files(rt.root, query, limit);
-            if hits.is_empty() {
-                (true, format!("No files matched '{query}'."), false)
-            } else {
-                (true, hits.join("\n"), false)
-            }
-        }
-        "grep_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if query.is_empty() {
-                return (false, "Empty grep query".to_string(), false);
-            }
-            let search_root = match args.get("path").and_then(|v| v.as_str()) {
-                Some(p) if !p.trim().is_empty() => match resolve_workspace_path(rt.root, p) {
-                    Ok(rp) => rp,
-                    Err(e) => return (false, e, false),
-                },
-                _ => rt.root.to_path_buf(),
-            };
-            let case_sensitive = args
-                .get("case_sensitive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let is_regexp = args
-                .get("is_regexp")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let include_pattern = args
-                .get("include_pattern")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let context_lines = args
-                .get("context_lines")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).min(5))
-                .unwrap_or(0);
-            let limit = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 80))
-                .unwrap_or(40);
-            let opts = SearchOptions {
-                case_sensitive,
-                whole_word: false,
-                use_regex: is_regexp,
-                include_filter: include_pattern.clone(),
-                ..SearchOptions::default()
-            };
-            let res = if is_regexp {
-                search_with_options(&search_root, query, &opts, limit, rt.cancel).or_else(|_| {
-                    let literal_opts = SearchOptions {
-                        use_regex: false,
-                        ..opts.clone()
-                    };
-                    search_with_options(&search_root, query, &literal_opts, limit, rt.cancel)
-                })
-            } else {
-                search_with_options(&search_root, query, &opts, limit, rt.cancel)
-            };
-            match res {
-                Ok(hits) => {
-                    let norm_root = crate::explorer::canonical_clean(rt.root)
-                        .unwrap_or_else(|_| rt.root.to_path_buf());
-                    let mut out_lines = Vec::new();
-                    let mut file_cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
-                    for h in hits {
-                        let rel = h
-                            .path
-                            .strip_prefix(&norm_root)
-                            .unwrap_or(&h.path)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        if context_lines == 0 {
-                            out_lines.push(format!("{rel}:{}: {}", h.line, h.preview));
-                        } else {
-                            let lines = file_cache.entry(h.path.clone()).or_insert_with(|| {
-                                std::fs::read_to_string(&h.path)
-                                    .map(|s| s.lines().map(|l| l.to_string()).collect())
-                                    .unwrap_or_default()
-                            });
-                            let idx = (h.line as usize).saturating_sub(1);
-                            let start = idx.saturating_sub(context_lines);
-                            let end = (idx + context_lines + 1).min(lines.len());
-                            for (li, line_txt) in lines.iter().enumerate().take(end).skip(start) {
-                                let sep = if li == idx { ':' } else { '-' };
-                                out_lines.push(format!("{rel}{sep}{}{sep} {}", li + 1, line_txt));
-                            }
-                            out_lines.push("--".to_string());
-                        }
-                    }
-                    if out_lines.is_empty() {
-                        (true, "No matches found.".to_string(), false)
-                    } else {
-                        (true, out_lines.join("\n"), false)
-                    }
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "workspace_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if query.is_empty() {
-                return (false, "Empty workspace search query".to_string(), false);
-            }
-            let max_results = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 20))
-                .unwrap_or(8);
-            let out = run_workspace_bm25_search(rt.root, query, max_results);
-            (true, out, false)
-        }
-        "search_symbols" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let search_root = match args.get("path").and_then(|v| v.as_str()) {
-                Some(p) if !p.trim().is_empty() => match resolve_workspace_path(rt.root, p) {
-                    Ok(rp) => rp,
-                    Err(e) => return (false, e, false),
-                },
-                _ => rt.root.to_path_buf(),
-            };
-            let max_results = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 100))
-                .unwrap_or(40);
-            let hits = extract_workspace_symbols(rt.root, &search_root, query, max_results);
-            if hits.is_empty() {
-                (true, format!("No symbols matched '{query}'."), false)
-            } else {
-                (true, hits.join("\n"), false)
-            }
-        }
-        "find_test_files" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let file_paths: Vec<String> = args
-                .get("file_paths")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let max_results = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 80))
-                .unwrap_or(40);
-            let hits = locate_workspace_test_files(rt.root, query, &file_paths, max_results);
-            if hits.is_empty() {
-                (true, "No matching test files found.".to_string(), false)
-            } else {
-                (true, hits.join("\n"), false)
-            }
-        }
-        "run_command" => {
-            let cmd = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if cmd.is_empty() {
-                return (false, "Empty command".to_string(), false);
-            }
-            let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
-                Some(c) if !c.trim().is_empty() => match resolve_workspace_path(rt.root, c) {
-                    Ok(p) if p.is_dir() => p,
-                    Ok(_) => return (false, format!("cwd is not a directory: {c}"), false),
-                    Err(e) => return (false, e, false),
-                },
-                _ => rt.root.to_path_buf(),
-            };
-            let cwd_s = cwd.to_string_lossy();
-            let analysis = TerminalSecurityGuard::analyze_command(cmd, Some(&cwd_s));
-            if analysis.risk_level == RiskLevel::Dangerous {
-                return (
-                    false,
-                    format!("Blocked dangerous command: {}", analysis.reasons.join("; ")),
-                    false,
-                );
-            }
-            let is_background = args
-                .get("is_background")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if is_background {
-                return match spawn_background_command(cmd, &cwd) {
-                    Ok(id) => (
-                        true,
-                        format!(
-                            "Started background terminal '{id}' in {} running: {cmd}\nUse get_terminal_output(id: \"{id}\") to inspect output or kill_terminal(id: \"{id}\") to stop.",
-                            cwd.display()
-                        ),
-                        false,
-                    ),
-                    Err(e) => (false, e, false),
-                };
-            }
-            let secs = args
-                .get("timeout_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(DEFAULT_CMD_TIMEOUT_SECS)
-                .clamp(1, 120);
-            match run_shell_command_cancellable(cmd, &cwd, Duration::from_secs(secs), rt.cancel) {
-                Ok((ok, out)) => {
-                    let _ = rt.send.send(ChatStreamEvent::CommandOutput(out.clone()));
-                    (ok, out, false)
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "get_terminal_output" => {
-            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let tail = args
-                .get("tail_lines")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 500))
-                .unwrap_or(80);
-            match read_background_output(id, tail) {
-                Ok(out) => (true, out, false),
-                Err(e) => (false, e, false),
-            }
-        }
-        "send_to_terminal" => {
-            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
-            match send_background_input(id, input) {
-                Ok(msg) => (true, msg, false),
-                Err(e) => (false, e, false),
-            }
-        }
-        "kill_terminal" => {
-            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            match kill_background_terminal(id) {
-                Ok(msg) => (true, msg, false),
-                Err(e) => (false, e, false),
-            }
-        }
-        "run_tests" => {
-            let filter = args
-                .get("filter")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let target_dir = match args.get("path").and_then(|v| v.as_str()) {
-                Some(p) if !p.trim().is_empty() => match resolve_workspace_path(rt.root, p) {
-                    Ok(rp) => {
-                        if rp.is_file() {
-                            rp.parent().unwrap_or(rt.root).to_path_buf()
-                        } else {
-                            rp
-                        }
-                    }
-                    Err(e) => return (false, e, false),
-                },
-                _ => rt.root.to_path_buf(),
-            };
-            let timeout = Duration::from_secs(
-                args.get("timeout_secs")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(90)
-                    .clamp(5, 300),
-            );
-            run_workspace_tests_tool(&target_dir, filter, timeout, rt.cancel)
-        }
-        "git_status" => {
-            let branch = GitInspector::get_current_branch(rt.root)
-                .unwrap_or_else(|_| "unknown".to_string());
-            match GitInspector::get_status(rt.root) {
-                Ok(files) => {
-                    if files.is_empty() {
-                        (true, format!("Branch: {branch}\nWorking tree clean."), false)
-                    } else {
-                        let lines: Vec<String> = files
-                            .into_iter()
-                            .take(100)
-                            .map(|f| {
-                                let scope = if f.is_staged { "staged" } else { "unstaged" };
-                                format!("[{scope}] {} {}", f.status_code, f.path)
-                            })
-                            .collect();
-                        (true, format!("Branch: {branch}\n{}", lines.join("\n")), false)
-                    }
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "git_diff" => {
-            let staged = args
-                .get("staged")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let path_opt = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let raw = if let Some(rel) = path_opt {
-                match resolve_workspace_path(rt.root, rel) {
-                    Ok(abs) => {
-                        let norm_root = crate::explorer::canonical_clean(rt.root)
-                            .unwrap_or_else(|_| rt.root.to_path_buf());
-                        let rel_norm = abs
-                            .strip_prefix(&norm_root)
-                            .unwrap_or(&abs)
-                            .to_string_lossy()
-                            .into_owned();
-                        let mut cmd = Command::new("git");
-                        cmd.arg("diff").arg("--no-color");
-                        if staged {
-                            cmd.arg("--cached");
-                        }
-                        cmd.arg("--").arg(&rel_norm).current_dir(rt.root);
-                        run_process_cancellable(&mut cmd, Duration::from_secs(15), rt.cancel)
-                            .map(|(_, s)| s)
-                    }
-                    Err(e) => Err(e),
-                }
-            } else {
-                GitInspector::get_diff(rt.root, staged)
-            };
-            match raw {
-                Ok(diff) => {
-                    if diff.trim().is_empty() {
-                        (true, "No diff changes.".to_string(), false)
-                    } else {
-                        let clipped =
-                            ContextCompactor::truncate_tool_output(&diff, Some(6000), Some(180));
-                        (true, clipped.text, false)
-                    }
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "git_log" => {
-            let count = args
-                .get("count")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 50))
-                .unwrap_or(10);
-            match GitInspector::get_log(rt.root, count) {
-                Ok(entries) => {
-                    let lines: Vec<String> = entries
-                        .into_iter()
-                        .map(|e| {
-                            let short: String = e.hash.chars().take(8).collect();
-                            format!("{short} | {} | {} | {}", e.author, e.date, e.message)
-                        })
-                        .collect();
-                    (true, lines.join("\n"), false)
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "code_review" => {
-            let staged = args
-                .get("staged")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let path_opt = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let diff_text = if let Some(rel) = path_opt {
-                match resolve_workspace_path(rt.root, rel) {
-                    Ok(abs) => {
-                        let norm_root = crate::explorer::canonical_clean(rt.root)
-                            .unwrap_or_else(|_| rt.root.to_path_buf());
-                        let rel_norm = abs
-                            .strip_prefix(&norm_root)
-                            .unwrap_or(&abs)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        let mut cmd = Command::new("git");
-                        cmd.arg("diff").arg("--no-color");
-                        if staged {
-                            cmd.arg("--cached");
-                        }
-                        cmd.arg("--").arg(&rel_norm).current_dir(rt.root);
-                        let git_out = run_process_cancellable(
-                            &mut cmd,
-                            Duration::from_secs(15),
-                            rt.cancel,
-                        )
-                        .map(|(_, s)| s)
-                        .unwrap_or_default();
-                        if !git_out.trim().is_empty() {
-                            git_out
-                        } else if abs.is_file() {
-                            match std::fs::read_to_string(&abs) {
-                                Ok(content) => synthesize_diff_for_review(&rel_norm, &content),
-                                Err(e) => return (false, e.to_string(), false),
-                            }
-                        } else {
-                            String::new()
-                        }
-                    }
-                    Err(e) => return (false, e, false),
-                }
-            } else {
-                GitInspector::get_diff(rt.root, staged).unwrap_or_default()
-            };
-            if diff_text.trim().is_empty() {
-                return (true, "No changes available to review.".to_string(), false);
-            }
-            let report = CodeReviewEngine::analyze_diff(&diff_text);
-            let mut out = format!("{}\n", report.summary);
-            for f in &report.findings {
-                out.push_str(&format!(
-                    "- [{:?} {}] {}:{} {}\n",
-                    f.severity, f.rule_id, f.file_path, f.line_number, f.message
-                ));
-                if let Some(ref patch) = f.suggested_patch {
-                    out.push_str(&format!("  Suggestion: {patch}\n"));
-                }
-            }
-            (true, out, false)
-        }
-        "get_diagnostics" => {
-            let run_cargo = args
-                .get("run_cargo")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let path_opt = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            run_scoped_diagnostics(rt.root, path_opt, run_cargo, rt.cancel)
-        }
-        "manage_todo_list" => {
-            let (ok, text) = execute_todo_tool(rt.todos, args);
-            let _ = rt
-                .send
-                .send(ChatStreamEvent::TodoUpdated(rt.todos.list().to_vec()));
-            (ok, text, false)
-        }
-        "web_fetch" => {
-            let max_chars = args
-                .get("max_chars")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(500, 12_000))
-                .unwrap_or(6000);
-            let query = args
-                .get("query")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let mut urls = Vec::new();
-            if let Some(arr) = args.get("urls").and_then(|v| v.as_array()) {
-                for u in arr.iter().take(5) {
-                    if let Some(s) = u.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        urls.push(s.to_string());
-                    }
-                }
-            }
-            if let Some(single) = args.get("url").and_then(|v| v.as_str()).map(str::trim) {
-                if !single.is_empty() && !urls.iter().any(|u| u == single) {
-                    urls.push(single.to_string());
-                }
-            }
-            if urls.is_empty() {
-                return (false, "Missing 'url' or 'urls' parameter.".to_string(), false);
-            }
-            let per_url_budget = (max_chars / urls.len()).max(800);
-            let mut sections = Vec::new();
-            let mut any_ok = false;
-            for u in &urls {
-                match safe_web_fetch(u, if query.is_some() { 24_000 } else { per_url_budget }, rt.cancel) {
-                    Ok(text) => {
-                        any_ok = true;
-                        let body = if let Some(q) = query {
-                            extract_query_snippets(&text, q, per_url_budget)
-                        } else {
-                            text
-                        };
-                        if urls.len() == 1 {
-                            sections.push(body);
-                        } else {
-                            sections.push(format!("=== {u} ===\n{body}"));
-                        }
-                    }
-                    Err(err) => {
-                        sections.push(format!("=== {u} ===\nError: {err}"));
-                    }
-                }
-            }
-            (any_ok, sections.join("\n\n"), false)
-        }
-        "web_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if query.is_empty() {
-                return (false, "Empty web search query".to_string(), false);
-            }
-            let max_results = args
-                .get("max_results")
-                .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).clamp(1, 10))
-                .unwrap_or(5);
-            match run_duckduckgo_search(query, max_results, rt.cancel) {
-                Ok(out) => (true, out, false),
-                Err(err) => (false, err, false),
-            }
-        }
-        "memory" => execute_memory_tool(rt.root, args),
-        "create_checkpoint" => {
-            let name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("agent-checkpoint");
-            let modified_count = rt.snapshots.all_modified().len();
-            let mgr = CheckpointManager::new(rt.root);
-            match mgr.create_checkpoint(name) {
-                Ok(cp) => (
-                    true,
-                    format!(
-                        "Created git checkpoint '{}' ({}) with {} tracked modified file(s).",
-                        cp.description,
-                        &cp.id[..12.min(cp.id.len())],
-                        modified_count
-                    ),
-                    false,
-                ),
-                Err(_) => (
-                    true,
-                    format!(
-                        "Recorded in-memory file checkpoint '{}' covering {} tracked modified file(s).",
-                        name, modified_count
-                    ),
-                    false,
-                ),
-            }
-        }
-        "list_checkpoints" => {
-            let mut out = Vec::new();
-            let mut cmd = Command::new("git");
-            cmd.args([
-                "for-each-ref",
-                "--sort=-creatordate",
-                "--format=%(refname:short) | %(objectname:short) | %(creatordate:relative) | %(subject)",
-                "refs/dardcor/checkpoints/",
-            ])
-            .current_dir(rt.root);
-            if let Ok((true, git_out)) =
-                run_process_cancellable(&mut cmd, Duration::from_secs(10), rt.cancel)
-            {
-                if !git_out.trim().is_empty() {
-                    out.push("Git checkpoints:".to_string());
-                    out.push(git_out.trim().to_string());
-                }
-            }
-            let mem_count = rt.snapshots.all_modified().len();
-            out.push(format!("In-memory modified file snapshots: {mem_count}"));
-            (true, out.join("\n"), false)
-        }
-        "restore_checkpoint" => {
-            let cid = args
-                .get("checkpoint_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if cid.is_empty()
-                || !cid
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.'))
-            {
-                return (false, "Invalid checkpoint_id".to_string(), false);
-            }
-            let mgr = CheckpointManager::new(rt.root);
-            match mgr.restore_checkpoint(cid) {
-                Ok(()) => (true, format!("Restored git checkpoint '{cid}'."), true),
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        "ask_user" => {
-            let mut items: Vec<UserQuestionItem> = Vec::new();
-            if let Some(q_arr) = args.get("questions").and_then(|v| v.as_array()) {
-                for entry in q_arr.iter().take(6) {
-                    let q_text = entry
-                        .get("question")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if q_text.is_empty() {
-                        continue;
-                    }
-                    let opts: Vec<String> = entry
-                        .get("options")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                                .filter(|s| !s.is_empty())
-                                .take(8)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let multi = entry
-                        .get("multi_select")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    items.push(UserQuestionItem {
-                        question: q_text.to_string(),
-                        options: opts,
-                        multi_select: multi,
-                    });
-                }
-            }
-            if items.is_empty() {
-                let question = args
-                    .get("question")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if question.is_empty() {
-                    return (false, "Missing 'question' parameter".to_string(), false);
-                }
-                let options: Vec<String> = args
-                    .get("options")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty())
-                            .take(8)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let multi_select = args
-                    .get("multi_select")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                items.push(UserQuestionItem {
-                    question: question.to_string(),
-                    options,
-                    multi_select,
-                });
-            }
-            let (resp_tx, resp_rx) = mpsc::channel();
-            let _ = rt.send.send(ChatStreamEvent::UserQuestion(
-                PendingUserQuestion::from_items(
-                    format!("q_{}", now_epoch_ms()),
-                    items,
-                    resp_tx,
-                ),
-            ));
-            let answer = wait_for_user_answer(&resp_rx, rt.cancel);
-            (true, format!("User answered: {answer}"), false)
-        }
-        "switch_agent" => {
-            let raw = args.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-            match parse_chat_mode(raw) {
-                Some(new_mode) => {
-                    let _ = rt.send.send(ChatStreamEvent::SwitchMode(new_mode));
-                    (
-                        true,
-                        format!("Switched active chat mode to {}.", new_mode.label()),
-                        false,
-                    )
-                }
-                None => (
-                    false,
-                    format!("Unknown mode '{raw}'. Expected one of: agent, ask, edit, plan."),
-                    false,
-                ),
-            }
-        }
-        "list_skills_and_rules" => (true, list_workspace_skills_and_rules(rt.root), false),
-        "run_subagent" => {
-            let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if task.is_empty() {
-                return (false, "Missing 'task' for subagent".to_string(), false);
-            }
-            let role = args
-                .get("role")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Workspace Researcher");
-            let read_only = args
-                .get("read_only")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            run_nested_subagent(rt, task, role, read_only)
-        }
-        "execution_subagent" => {
-            let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if task.is_empty() {
-                return (false, "Missing 'task' for execution_subagent".to_string(), false);
-            }
-            let role = args
-                .get("role")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Execution Subagent");
-            let read_only = args
-                .get("read_only")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            run_nested_subagent(rt, task, role, read_only)
-        }
-        "skill" => {
-            let skill_name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if skill_name.is_empty() {
-                return (false, "Missing 'name' parameter for skill".to_string(), false);
-            }
-            let mut search_roots = vec![
-                rt.root.join(".dardcor").join("skills"),
-                rt.root.join(".agents").join("skills"),
-                rt.root.join(".github").join("skills"),
-            ];
-            if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-                let h = PathBuf::from(home);
-                search_roots.push(h.join(".dardcor").join("skills"));
-                search_roots.push(h.join(".agents").join("skills"));
-            }
-            for base in search_roots {
-                let skill_dir = base.join(skill_name);
-                let skill_file = skill_dir.join("SKILL.md");
-                if skill_file.is_file() {
-                    if let Ok(content) = std::fs::read_to_string(&skill_file) {
-                        let clipped = ContextCompactor::truncate_tool_output(&content, Some(8000), Some(240));
-                        return (
-                            true,
-                            format!("Skill '{skill_name}' ({}):\n{}", skill_file.display(), clipped.text),
-                            false,
-                        );
-                    }
-                }
-            }
-            (false, format!("Skill '{skill_name}' not found in workspace or user skill directories."), false)
-        }
-        "dardcor_lsp" => {
-            let op = args.get("operation").and_then(|v| v.as_str()).unwrap_or("workspaceSymbol");
-            let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let target_rel = arg_path(args);
-            if !target_rel.is_empty() && op == "documentSymbol" {
-                match resolve_workspace_path(rt.root, target_rel) {
-                    Ok(p) => {
-                        let syms = extract_workspace_symbols(rt.root, &p, "", 60);
-                        (true, if syms.is_empty() { "No symbols found.".to_string() } else { syms.join("\n") }, false)
-                    }
-                    Err(e) => (false, e, false),
-                }
-            } else if !symbol.is_empty() {
-                let syms = extract_workspace_symbols(rt.root, rt.root, symbol, 60);
-                (true, if syms.is_empty() { format!("No symbols matching '{symbol}'.") } else { syms.join("\n") }, false)
-            } else {
-                (false, "Provide 'symbol' or 'path' for dardcor_lsp".to_string(), false)
-            }
-        }
-        "dardcor_getNotebookSummary" => {
-            let rel = arg_path(args);
-            match resolve_workspace_path(rt.root, rel)
-                .and_then(|p| dardcor_tools::NotebookTools::get_notebook_summary(&p).map_err(|e| e.to_string()))
-            {
-                Ok(summary) => (true, serde_json::to_string_pretty(&summary).unwrap_or_default(), false),
-                Err(e) => (false, e, false),
-            }
-        }
-        "dardcor_editNotebook" => {
-            let rel = arg_path(args);
-            let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let cell_idx = args.get("cell_index").and_then(|v| v.as_u64()).map(|n| n as usize);
-            let cell_type = args.get("cell_type").and_then(|v| v.as_str()).unwrap_or("code");
-            match resolve_workspace_path(rt.root, rel) {
-                Ok(p) => {
-                    let res = if !p.exists() {
-                        dardcor_tools::NotebookTools::create_notebook(&p, None, None, &[(cell_type, source)])
-                    } else if let Some(idx) = cell_idx {
-                        dardcor_tools::NotebookTools::edit_notebook_cell(&p, idx, source, Some(cell_type))
-                    } else {
-                        dardcor_tools::NotebookTools::edit_notebook_cell(&p, 0, source, Some(cell_type))
-                    };
-                    match res {
-                        Ok(()) => (true, format!("Updated notebook '{rel}'."), true),
-                        Err(e) => (false, e.to_string(), false),
-                    }
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "dardcor_reverseDependencyXRay" => {
-            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if target.is_empty() {
-                return (false, "Missing 'target' parameter".to_string(), false);
-            }
-            match dardcor_tools::DependencyXRay::find_reverse_dependents(rt.root, target) {
-                Ok(hits) if hits.is_empty() => {
-                    (true, format!("No reverse dependents found for '{target}'."), false)
-                }
-                Ok(hits) => {
-                    let lines: Vec<String> = hits
-                        .into_iter()
-                        .take(50)
-                        .map(|h| format!("{}:{} [{}] {}", h.file_path, h.line_number, h.kind, h.line_content))
-                        .collect();
-                    (true, lines.join("\n"), false)
-                }
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        "dardcor_securitySynthesizer" => {
-            let rel = arg_path(args);
-            match resolve_workspace_path(rt.root, rel)
-                .and_then(|p| std::fs::read_to_string(&p).map_err(|e| e.to_string()))
-            {
-                Ok(content) => {
-                    let added: Vec<String> = content.lines().map(|l| format!("+{l}")).collect();
-                    let synthetic = format!("diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,0 +1,{} @@\n{}", added.len(), added.join("\n"));
-                    let report = CodeReviewEngine::analyze_diff(&synthetic);
-                    (true, serde_json::to_string_pretty(&report).unwrap_or_default(), false)
-                }
-                Err(e) => (false, e, false),
-            }
-        }
-        "dardcor_swarmConsensusMesh" => {
-            let candidates: Vec<String> = args
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if candidates.is_empty() {
-                return (false, "Provide non-empty 'candidates' array".to_string(), false);
-            }
-            let params = dardcor_agent_engine::SwarmConsensusParams {
-                problem_statement: args
-                    .get("problem")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Select best candidate")
-                    .to_string(),
-                candidate_approach_a: candidates.first().cloned(),
-                candidate_approach_b: candidates.get(1).cloned(),
-                participating_models: Vec::new(),
-                strictness: dardcor_agent_engine::StrictnessLevel::Normal,
-            };
-            let res = dardcor_agent_engine::SwarmEngine::arbitrate(&params);
-            (true, serde_json::to_string_pretty(&res).unwrap_or_default(), false)
-        }
-        "dardcor_shadowWorktree" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("create");
-            let branch = args.get("branch").and_then(|v| v.as_str()).unwrap_or("HEAD");
-            let wt_path = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| rt.root.join(".dardcor").join("shadow-wt"));
-            if action == "remove" {
-                match GitInspector::remove_shadow_worktree(rt.root, &wt_path, true) {
-                    Ok(()) => (true, format!("Removed shadow worktree '{}'.", wt_path.display()), false),
-                    Err(e) => (false, e, false),
-                }
-            } else {
-                match GitInspector::create_shadow_worktree(rt.root, &wt_path, Some(branch)) {
-                    Ok(info) => (true, info, false),
-                    Err(e) => (false, e, false),
-                }
-            }
-        }
-        "dardcor_sessionStoreSql" => {
-            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let hits = run_workspace_bm25_search(rt.root, q, 12);
-            (true, hits, false)
-        }
-        "dardcor_codeMode" => {
-            let goal = args.get("goal").and_then(|v| v.as_str()).unwrap_or("Inspect workspace");
-            let stack = detect_workspace_stack(rt.root);
-            let rules_info = list_workspace_skills_and_rules(rt.root);
-            (true, format!("Stack: {stack}\nGoal: {goal}\n{rules_info}"), false)
-        }
-        other => (false, format!("Unknown tool '{other}'"), false),
-    }
-}
-
-fn wait_for_user_answer(rx: &Receiver<String>, cancel: &AtomicBool) -> String {
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return "Cancelled by user.".to_string();
-        }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(ans) => return ans,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return "No response provided.".to_string(),
-        }
-    }
-}
-
-pub fn execute_todo_tool(mgr: &mut TodoListManager, args: &Value) -> (bool, String) {
-    let action = args
-        .get("action")
-        .and_then(|v| v.as_str())
-        .unwrap_or("list")
-        .to_ascii_lowercase();
-    match action.as_str() {
-        "clear" => {
-            mgr.clear();
-            (true, "Cleared task checklist.".to_string())
-        }
-        "list" => {
-            if mgr.list().is_empty() {
-                (true, "Task checklist is empty.".to_string())
-            } else {
-                (true, mgr.to_markdown())
-            }
-        }
-        "add" => {
-            let step = args.get("step").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if step.is_empty() {
-                return (false, "Missing 'step' for add action.".to_string());
-            }
-            let exp = args.get("explanation").and_then(|v| v.as_str());
-            match mgr.add_item(step, exp) {
-                Ok(item) => {
-                    if let Some(st_raw) = args.get("status").and_then(|v| v.as_str()) {
-                        if let Some(st) = parse_todo_status(st_raw) {
-                            let _ = mgr.set_status(&item.id, st);
-                        }
-                    }
-                    (true, mgr.to_markdown())
-                }
-                Err(e) => (false, e),
-            }
-        }
-        "update" => {
-            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let st_raw = args
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("completed");
-            let Some(status) = parse_todo_status(st_raw) else {
-                return (false, format!("Invalid todo status '{st_raw}'."));
-            };
-            if status == TodoStatus::InProgress {
-                let active_ids: Vec<String> = mgr
-                    .list()
-                    .iter()
-                    .filter(|i| i.id != id && i.status == TodoStatus::InProgress)
-                    .map(|i| i.id.clone())
-                    .collect();
-                for prev in active_ids {
-                    let _ = mgr.set_status(&prev, TodoStatus::NotStarted);
-                }
-            }
-            match mgr.set_status(id, status) {
-                Ok(()) => (true, mgr.to_markdown()),
-                Err(e) => (false, e),
-            }
-        }
-        "set" => {
-            let Some(items) = args.get("items").and_then(|v| v.as_array()) else {
-                return (false, "Missing 'items' array for set action.".to_string());
-            };
-            mgr.clear();
-            let mut has_in_progress = false;
-            for item in items {
-                let step = item.get("step").and_then(|v| v.as_str()).unwrap_or("").trim();
-                if step.is_empty() {
-                    continue;
-                }
-                let exp = item.get("explanation").and_then(|v| v.as_str());
-                if let Ok(added) = mgr.add_item(step, exp) {
-                    if let Some(st_raw) = item.get("status").and_then(|v| v.as_str()) {
-                        if let Some(mut st) = parse_todo_status(st_raw) {
-                            if st == TodoStatus::InProgress {
-                                if has_in_progress {
-                                    st = TodoStatus::NotStarted;
-                                } else {
-                                    has_in_progress = true;
-                                }
-                            }
-                            let _ = mgr.set_status(&added.id, st);
-                        }
-                    }
-                }
-            }
-            (true, mgr.to_markdown())
-        }
-        other => (false, format!("Unknown manage_todo_list action '{other}'.")),
-    }
-}
-
-fn parse_todo_status(raw: &str) -> Option<TodoStatus> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "not_started" | "pending" | "todo" => Some(TodoStatus::NotStarted),
-        "in_progress" | "active" | "doing" => Some(TodoStatus::InProgress),
-        "completed" | "done" => Some(TodoStatus::Completed),
-        "cancelled" | "canceled" => Some(TodoStatus::Cancelled),
-        _ => None,
-    }
-}
-
-fn raw_safe_web_fetch(raw_url: &str, cancel: &AtomicBool) -> Result<(String, String), String> {
-    let parsed = WebFetchTool::validate_url(raw_url).map_err(|e| e.to_string())?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Missing host in URL".to_string())?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let addrs: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("DNS resolution failed: {e}"))?
-        .collect();
-    if addrs.is_empty() {
-        return Err("DNS resolution returned no addresses".to_string());
-    }
-    let mut allowed_ip = None;
-    for addr in &addrs {
-        if WebFetchTool::is_blocked_ip(addr.ip()) {
-            return Err(format!("Blocked by SSRF policy: resolved IP {}", addr.ip()));
-        }
-        if allowed_ip.is_none() {
-            allowed_ip = Some(addr.ip());
-        }
-    }
-
-    if parsed.scheme() == "http" {
-        let resp = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(Duration::from_secs(15))
-            .build()
-            .get(parsed.as_str())
-            .set("User-Agent", "Dardcor-Code/1.0.1")
-            .call()
-            .map_err(|e| e.to_string())?;
-        let ct = resp
-            .header("content-type")
-            .unwrap_or("text/plain")
-            .to_ascii_lowercase();
-        let mut bytes = Vec::new();
-        resp.into_reader()
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        return Ok((ct, String::from_utf8_lossy(&bytes).into_owned()));
-    }
-
-    let ip_str = allowed_ip
-        .map(|ip| ip.to_string())
-        .ok_or_else(|| "No validated IP address".to_string())?;
-    let resolve_arg = format!("{host}:{port}:{ip_str}");
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-fsS",
-        "--max-time",
-        "15",
-        "--max-redirs",
-        "0",
-        "--proto",
-        "=https",
-        "--resolve",
-        &resolve_arg,
-        "-A",
-        "Dardcor-Code/1.0.1",
-        parsed.as_str(),
-    ]);
-    let (ok, raw_body) = run_process_cancellable(&mut cmd, Duration::from_secs(18), cancel)?;
-    if !ok {
-        return Err(format!("HTTPS fetch failed: {raw_body}"));
-    }
-    let ct = if raw_body.trim_start().starts_with('<') {
-        "text/html".to_string()
-    } else {
-        "text/plain".to_string()
-    };
-    Ok((ct, raw_body))
-}
-
-pub fn safe_web_fetch(raw_url: &str, max_chars: usize, cancel: &AtomicBool) -> Result<String, String> {
-    let (ct, raw_body) = raw_safe_web_fetch(raw_url, cancel)?;
-    let extracted = if ct.contains("html") || raw_body.trim_start().starts_with('<') {
-        WebFetchTool::html_to_text(&raw_body)
-    } else {
-        raw_body
-    };
-    Ok(extracted.chars().take(max_chars).collect())
-}
-
-fn extract_query_snippets(text: &str, query: &str, max_chars: usize) -> String {
-    let terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| s.len() >= 2)
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    if terms.is_empty() {
-        return text.chars().take(max_chars).collect();
-    }
-    let mut scored: Vec<(usize, usize, &str)> = text
-        .split('\n')
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .enumerate()
-        .map(|(idx, line)| {
-            let low = line.to_ascii_lowercase();
-            let score: usize = terms.iter().filter(|t| low.contains(t.as_str())).count();
-            (score, idx, line)
-        })
-        .filter(|(score, _, _)| *score > 0)
-        .collect();
-    if scored.is_empty() {
-        return text.chars().take(max_chars).collect();
-    }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut out = String::new();
-    for (_, _, line) in scored {
-        if out.len() + line.len() + 2 > max_chars {
-            break;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-fn url_encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() * 2);
-    for b in raw.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char);
-            }
-            b' ' => out.push('+'),
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
-fn run_duckduckgo_search(
-    query: &str,
-    max_results: usize,
-    cancel: &AtomicBool,
-) -> Result<String, String> {
-    let encoded = url_encode_query(query);
-    let endpoint = format!("https://html.duckduckgo.com/html/?q={encoded}");
-    let (_, html) = raw_safe_web_fetch(&endpoint, cancel)
-        .map_err(|e| format!("Web search unavailable (offline or blocked): {e}"))?;
-    let mut results = Vec::new();
-    let mut rest = html.as_str();
-    while results.len() < max_results {
-        let Some(pos) = rest.find("class=\"result__a\"") else {
-            break;
-        };
-        let chunk = &rest[pos..];
-        let href = chunk
-            .find("href=\"")
-            .and_then(|h| {
-                let after = &chunk[h + 6..];
-                after.find('"').map(|e| &after[..e])
-            })
-            .unwrap_or("");
-        let decoded_url = decode_ddg_url(href);
-        let title = chunk
-            .find('>')
-            .and_then(|gt| {
-                let after = &chunk[gt + 1..];
-                after.find("</a>").map(|e| WebFetchTool::html_to_text(&after[..e]))
-            })
-            .unwrap_or_default();
-        let snippet = chunk
-            .find("class=\"result__snippet\"")
-            .and_then(|sp| {
-                let after = &chunk[sp..];
-                after.find('>').and_then(|gt| {
-                    let body = &after[gt + 1..];
-                    body.find("</")
-                        .map(|e| WebFetchTool::html_to_text(&body[..e]))
-                })
-            })
-            .unwrap_or_default();
-        if !title.trim().is_empty() && !decoded_url.is_empty() {
-            results.push(format!(
-                "{}. {}\n   URL: {}\n   {}",
-                results.len() + 1,
-                title.trim(),
-                decoded_url,
-                snippet.trim()
-            ));
-        }
-        rest = &chunk["class=\"result__a\"".len()..];
-    }
-    if results.is_empty() {
-        let plain = WebFetchTool::html_to_text(&html);
-        if plain.trim().is_empty() {
-            return Err("No web search results returned.".to_string());
-        }
-        return Ok(extract_query_snippets(&plain, query, 2000));
-    }
-    Ok(results.join("\n\n"))
-}
-
-fn decode_ddg_url(raw: &str) -> String {
-    let clean = raw.replace("&amp;", "&");
-    if let Some(pos) = clean.find("uddg=") {
-        let val = &clean[pos + 5..];
-        let end = val.find('&').unwrap_or(val.len());
-        return percent_decode(&val[..end]);
-    }
-    if clean.starts_with("//") {
-        format!("https:{clean}")
-    } else {
-        clean
-    }
-}
-
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        if bytes[i] == b'+' {
-            out.push(b' ');
-        } else {
-            out.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn execute_memory_tool(root: &Path, args: &Value) -> (bool, String, bool) {
-    let mem_dir = root.join(".dardcor").join("memory");
-    let cmd = args
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("list")
-        .trim()
-        .to_ascii_lowercase();
-    let raw_key = args.get("key").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let safe_key: String = raw_key
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .take(64)
-        .collect();
-    let key_path = |k: &str| {
-        if k.ends_with(".md") || k.ends_with(".json") {
-            mem_dir.join(k)
-        } else {
-            mem_dir.join(format!("{k}.md"))
-        }
-    };
-
-    match cmd.as_str() {
-        "list" => {
-            let Ok(entries) = std::fs::read_dir(&mem_dir) else {
-                return (true, "No memory entries stored yet.".to_string(), false);
-            };
-            let mut names: Vec<String> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.is_file() {
-                        p.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            names.sort();
-            if names.is_empty() {
-                (true, "No memory entries stored yet.".to_string(), false)
-            } else {
-                (true, format!("Memory keys:\n- {}", names.join("\n- ")), false)
-            }
-        }
-        "view" => {
-            if safe_key.is_empty() {
-                return execute_memory_tool(root, &json!({ "command": "list" }));
-            }
-            let p = key_path(&safe_key);
-            match std::fs::read_to_string(&p) {
-                Ok(text) => (true, text, false),
-                Err(_) => (false, format!("Memory key '{safe_key}' not found."), false),
-            }
-        }
-        "create" => {
-            if safe_key.is_empty() {
-                return (false, "Missing valid 'key' for memory create.".to_string(), false);
-            }
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(e) = std::fs::create_dir_all(&mem_dir) {
-                return (false, e.to_string(), false);
-            }
-            let p = key_path(&safe_key);
-            match std::fs::write(&p, content) {
-                Ok(()) => (true, format!("Saved memory '{safe_key}' ({} bytes).", content.len()), false),
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        "replace" => {
-            if safe_key.is_empty() {
-                return (false, "Missing valid 'key' for memory replace.".to_string(), false);
-            }
-            let p = key_path(&safe_key);
-            let existing = match std::fs::read_to_string(&p) {
-                Ok(s) => s,
-                Err(_) => return (false, format!("Memory key '{safe_key}' not found."), false),
-            };
-            let old_s = args.get("old_str").and_then(|v| v.as_str()).unwrap_or("");
-            let new_s = args
-                .get("new_str")
-                .or_else(|| args.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let updated = if old_s.is_empty() {
-                new_s.to_string()
-            } else if existing.contains(old_s) {
-                existing.replacen(old_s, new_s, 1)
-            } else {
-                return (false, format!("Target text not found in memory '{safe_key}'."), false);
-            };
-            match std::fs::write(&p, &updated) {
-                Ok(()) => (true, format!("Updated memory '{safe_key}'."), false),
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        "delete" => {
-            if safe_key.is_empty() {
-                return (false, "Missing valid 'key' for memory delete.".to_string(), false);
-            }
-            let p = key_path(&safe_key);
-            if !p.exists() {
-                return (false, format!("Memory key '{safe_key}' not found."), false);
-            }
-            match std::fs::remove_file(&p) {
-                Ok(()) => (true, format!("Deleted memory '{safe_key}'."), false),
-                Err(e) => (false, e.to_string(), false),
-            }
-        }
-        other => (
-            false,
-            format!("Unknown memory command '{other}'. Expected view, create, replace, delete, or list."),
-            false,
-        ),
-    }
-}
-
-fn inspect_image_metadata(abs: &Path, rel: &str) -> Result<String, String> {
-    let bytes = std::fs::read(abs).map_err(|e| format!("Failed reading image {rel}: {e}"))?;
-    let size = bytes.len();
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let sha_hex: String = hasher
-        .finalize()
-        .iter()
-        .take(6)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let ext = abs
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let (format_name, dims) = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
-    {
-        let d = image::load_from_memory(&bytes)
-            .ok()
-            .map(|im| (im.width(), im.height()));
-        ("PNG", d)
-    } else if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
-        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
-        ("GIF", Some((w, h)))
-    } else if bytes.len() >= 26 && bytes.starts_with(b"BM") {
-        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
-        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
-        ("BMP", Some((w, h)))
-    } else if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        let dims = if &bytes[12..16] == b"VP8X" {
-            let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0])) + 1;
-            let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0])) + 1;
-            Some((w, h))
-        } else {
-            None
-        };
-        ("WebP", dims)
-    } else if bytes.starts_with(&[0xFF, 0xD8]) {
-        ("JPEG", parse_jpeg_dimensions(&bytes))
-    } else if ext == "svg" || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
-        ("SVG", None)
-    } else {
-        ("Unknown", None)
-    };
-    let dim_str = match dims {
-        Some((w, h)) => format!("{w}x{h} px"),
-        None => "dimensions unknown".to_string(),
-    };
-    let b64_prefix = encode_base64(&bytes[..bytes.len().min(96)]);
-    Ok(format!(
-        "Image: {rel}\nFormat: {format_name}\nDimensions: {dim_str}\nSize: {size} bytes\nSHA256(prefix): {sha_hex}\nBase64(prefix): {b64_prefix}..."
-    ))
-}
-
-fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let mut i = 2usize;
-    while i + 9 < bytes.len() {
-        if bytes[i] != 0xFF {
-            i += 1;
-            continue;
-        }
-        let marker = bytes[i + 1];
-        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
-            let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
-            return Some((w, h));
-        }
-        let seg_len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-        if seg_len < 2 {
-            break;
-        }
-        i += 2 + seg_len;
-    }
-    None
-}
-
-fn run_workspace_bm25_search(root: &Path, query: &str, max_results: usize) -> String {
-    let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut index = WorkspaceIndex::new();
-    let walker = WalkBuilder::new(&norm_root)
-        .max_depth(Some(6))
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | "dist" | "build")
-            )
-        })
-        .build();
-    let mut indexed_files = 0usize;
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
-            if meta.len() > 128 * 1024 {
-                continue;
-            }
-        }
-        let path = entry.path();
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let rel = path
-                .strip_prefix(&norm_root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            index.index_file(&rel, &text);
-            indexed_files += 1;
-            if indexed_files >= 240 {
-                break;
-            }
-        }
-    }
-    let results = index.search(query, max_results);
-    if results.is_empty() {
-        return format!(
-            "No semantic BM25 matches for '{query}' across {indexed_files} indexed file(s)."
-        );
-    }
-    let mut out = format!(
-        "Top {} BM25 matches ({indexed_files} files, {} chunks):\n",
-        results.len(),
-        index.chunk_count()
-    );
-    for r in results {
-        let preview: String = r
-            .chunk
-            .text
-            .lines()
-            .take(8)
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push_str(&format!(
-            "\n--- {}:{}-{} (score {:.2}) ---\n{}\n",
-            r.chunk.file_path, r.chunk.start_line, r.chunk.end_line, r.score, preview
-        ));
-    }
-    out
-}
-
-fn extract_workspace_symbols(
-    root: &Path,
-    search_root: &Path,
-    query: &str,
-    max_results: usize,
-) -> Vec<String> {
-    let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
-    let q_low = query.to_ascii_lowercase();
-    let walker = WalkBuilder::new(search_root)
-        .max_depth(Some(6))
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | "dist" | "build")
-            )
-        })
-        .build();
-    let mut out = Vec::new();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "md"
-        ) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        let rel = path
-            .strip_prefix(&norm_root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for (idx, raw_line) in text.lines().enumerate() {
-            if let Some((kind, sym_name)) = parse_symbol_from_line(&ext, raw_line) {
-                if q_low.is_empty() || sym_name.to_ascii_lowercase().contains(&q_low) {
-                    out.push(format!("{rel}:{} [{kind}] {sym_name}", idx + 1));
-                    if out.len() >= max_results {
-                        return out;
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-fn parse_symbol_from_line(ext: &str, raw_line: &str) -> Option<(&'static str, String)> {
-    let line = raw_line.trim();
-    if line.is_empty() {
-        return None;
-    }
-    let ident_after = |rest: &str| -> Option<String> {
-        let trimmed = rest.trim_start();
-        let name: String = trimmed
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
-            .collect();
-        if name.is_empty() { None } else { Some(name) }
-    };
-    match ext {
-        "rs" => {
-            let s = line
-                .strip_prefix("pub(crate) ")
-                .or_else(|| line.strip_prefix("pub(super) "))
-                .or_else(|| line.strip_prefix("pub "))
-                .unwrap_or(line);
-            let s = s.strip_prefix("async ").unwrap_or(s);
-            let s = s.strip_prefix("unsafe ").unwrap_or(s);
-            for (kw, kind) in [
-                ("fn ", "fn"),
-                ("struct ", "struct"),
-                ("enum ", "enum"),
-                ("trait ", "trait"),
-                ("impl ", "impl"),
-                ("type ", "type"),
-                ("const ", "const"),
-                ("mod ", "mod"),
-            ] {
-                if let Some(rest) = s.strip_prefix(kw) {
-                    let clean = rest.trim_start_matches('<');
-                    return ident_after(clean).map(|n| (kind, n));
-                }
-            }
-            None
-        }
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => {
-            let s = line.strip_prefix("export ").unwrap_or(line);
-            let s = s.strip_prefix("default ").unwrap_or(s);
-            let s = s.strip_prefix("async ").unwrap_or(s);
-            for (kw, kind) in [
-                ("function ", "function"),
-                ("class ", "class"),
-                ("interface ", "interface"),
-                ("type ", "type"),
-                ("enum ", "enum"),
-            ] {
-                if let Some(rest) = s.strip_prefix(kw) {
-                    return ident_after(rest).map(|n| (kind, n));
-                }
-            }
-            None
-        }
-        "py" => {
-            let s = line.strip_prefix("async ").unwrap_or(line);
-            if let Some(rest) = s.strip_prefix("def ") {
-                ident_after(rest).map(|n| ("def", n))
-            } else if let Some(rest) = s.strip_prefix("class ") {
-                ident_after(rest).map(|n| ("class", n))
-            } else {
-                None
-            }
-        }
-        "go" => {
-            if let Some(rest) = line.strip_prefix("func ") {
-                let after_recv = if rest.starts_with('(') {
-                    rest.split_once(')').map(|(_, r)| r).unwrap_or(rest)
-                } else {
-                    rest
-                };
-                ident_after(after_recv).map(|n| ("func", n))
-            } else if let Some(rest) = line.strip_prefix("type ") {
-                ident_after(rest).map(|n| ("type", n))
-            } else {
-                None
-            }
-        }
-        "md" => {
-            for prefix in ["###### ", "##### ", "#### ", "### ", "## ", "# "] {
-                if let Some(rest) = line.strip_prefix(prefix) {
-                    let t = rest.trim();
-                    if !t.is_empty() {
-                        return Some(("heading", t.to_string()));
-                    }
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-fn locate_workspace_test_files(
-    root: &Path,
-    query: &str,
-    file_paths: &[String],
-    max_results: usize,
-) -> Vec<String> {
-    let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
-    let q_low = query.to_ascii_lowercase();
-    let stems: Vec<String> = file_paths
-        .iter()
-        .filter_map(|p| {
-            Path::new(p)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-        })
-        .collect();
-    let walker = WalkBuilder::new(&norm_root)
-        .max_depth(Some(6))
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | "dist" | "build")
-            )
-        })
-        .build();
-    let mut out = Vec::new();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let rel = path
-            .strip_prefix(&norm_root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let low = rel.to_ascii_lowercase();
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let is_test_named = low.contains("/tests/")
-            || low.starts_with("tests/")
-            || low.contains("__tests__/")
-            || fname.starts_with("test_")
-            || fname.contains("_test.")
-            || fname.contains(".test.")
-            || fname.contains(".spec.");
-        let has_inline_rust_tests = !is_test_named
-            && low.ends_with(".rs")
-            && std::fs::read_to_string(path)
-                .map(|s| s.contains("#[cfg(test)]") || s.contains("#[test]"))
-                .unwrap_or(false);
-        if !is_test_named && !has_inline_rust_tests {
-            continue;
-        }
-        let matches_query = q_low.is_empty() || low.contains(&q_low);
-        let matches_stems = stems.is_empty() || stems.iter().any(|st| low.contains(st));
-        if matches_query && matches_stems {
-            out.push(rel);
-            if out.len() >= max_results {
-                break;
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-fn run_workspace_tests_tool(
-    target_dir: &Path,
-    filter: Option<&str>,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> (bool, String, bool) {
-    let mut cmd = if target_dir.join("Cargo.toml").exists() {
-        let mut c = Command::new("cargo");
-        c.arg("test");
-        if let Some(f) = filter {
-            c.arg(f);
-        }
-        c
-    } else if target_dir.join("package.json").exists() {
-        let mut c = Command::new("npm");
-        c.arg("test");
-        if let Some(f) = filter {
-            c.args(["--", f]);
-        }
-        c
-    } else if target_dir.join("pyproject.toml").exists()
-        || target_dir.join("pytest.ini").exists()
-        || target_dir.join("requirements.txt").exists()
-    {
-        let mut c = Command::new("pytest");
-        if let Some(f) = filter {
-            c.args(["-k", f]);
-        }
-        c
-    } else if target_dir.join("go.mod").exists() {
-        let mut c = Command::new("go");
-        c.args(["test", "./..."]);
-        if let Some(f) = filter {
-            c.args(["-run", f]);
-        }
-        c
-    } else {
-        return (
-            false,
-            format!(
-                "Could not auto-detect test runner in {} (no Cargo.toml, package.json, pyproject.toml, or go.mod).",
-                target_dir.display()
-            ),
-            false,
-        );
-    };
-    cmd.current_dir(target_dir);
-    match run_process_cancellable(&mut cmd, timeout, cancel) {
-        Ok((ok, out)) => {
-            let summary_lines: Vec<&str> = out
-                .lines()
-                .filter(|l| {
-                    let low = l.to_ascii_lowercase();
-                    low.contains("test result:")
-                        || low.contains("passed")
-                        || low.contains("failed")
-                        || low.contains("error[")
-                        || low.starts_with("fail ")
-                })
-                .take(16)
-                .collect();
-            let header = format!(
-                "Test run {}:\n",
-                if ok { "PASSED" } else { "FAILED" }
-            );
-            let mut report = header;
-            if !summary_lines.is_empty() {
-                report.push_str(&summary_lines.join("\n"));
-                report.push_str("\n\n");
-            }
-            report.push_str(&out);
-            let clipped = ContextCompactor::truncate_tool_output(&report, Some(6000), Some(180));
-            (ok, clipped.text, false)
-        }
-        Err(e) => (false, e, false),
-    }
-}
-
-fn synthesize_diff_for_review(rel_path: &str, content: &str) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut out = format!(
-        "diff --git a/{rel_path} b/{rel_path}\n--- /dev/null\n+++ b/{rel_path}\n@@ -0,0 +1,{} @@\n",
-        lines.len().max(1)
-    );
-    for l in lines.iter().take(400) {
-        out.push('+');
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
-
-fn check_basic_toml_syntax(text: &str) -> Option<(usize, String)> {
-    for (idx, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && !line.ends_with(']') {
-            return Some((idx + 1, "Unclosed TOML table header".to_string()));
-        }
-    }
-    None
-}
-
-fn run_scoped_diagnostics(
-    root: &Path,
-    path_opt: Option<&str>,
-    run_cargo: bool,
-    cancel: &AtomicBool,
-) -> (bool, String, bool) {
-    let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
-    let scoped = match path_opt {
-        Some(rel) => match resolve_workspace_path(root, rel) {
-            Ok(abs) => {
-                let rel_norm = abs
-                    .strip_prefix(&norm_root)
-                    .unwrap_or(&abs)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                Some((abs, rel_norm))
-            }
-            Err(e) => return (false, e, false),
-        },
-        None => None,
-    };
-
-    let mut report = match scoped {
-        Some((ref abs, ref rel_norm)) => {
-            if abs.is_file() {
-                let mut issues = Vec::new();
-                if let Ok(text) = std::fs::read_to_string(abs) {
-                    let low = rel_norm.to_ascii_lowercase();
-                    if low.ends_with(".json") {
-                        if let Err(err) = serde_json::from_str::<Value>(&text) {
-                            issues.push(format!(
-                                "[Error] {rel_norm}:{}:{} JSON parse error: {err}",
-                                err.line().max(1),
-                                err.column().max(1)
-                            ));
-                        }
-                    } else if low.ends_with(".toml") {
-                        if let Some((ln, msg)) = check_basic_toml_syntax(&text) {
-                            issues.push(format!("[Error] {rel_norm}:{ln}:1 TOML error: {msg}"));
-                        }
-                    }
-                    if GitInspector::contains_merge_conflict(&text) {
-                        issues.push(format!(
-                            "[Warning] {rel_norm}: Unresolved Git merge conflict markers"
-                        ));
-                    }
-                } else {
-                    issues.push(format!("[Error] Could not read {rel_norm}"));
-                }
-                if issues.is_empty() {
-                    format!("No JSON/TOML or merge conflict issues in {rel_norm}.")
-                } else {
-                    issues.join("\n")
-                }
-            } else {
-                quick_workspace_diagnostics_text(abs)
-            }
-        }
-        None => quick_workspace_diagnostics_text(root),
-    };
-
-    let target_ext = scoped
-        .as_ref()
-        .and_then(|(abs, _)| abs.extension().and_then(|s| s.to_str()))
-        .map(|s| s.to_ascii_lowercase());
-
-    if let Some((ref abs, ref rel_norm)) = scoped {
-        if abs.is_file() {
-            match target_ext.as_deref() {
-                Some("js" | "mjs" | "cjs") => {
-                    let mut cmd = Command::new("node");
-                    cmd.args(["--check"]).arg(abs).current_dir(root);
-                    if let Ok((ok, out)) =
-                        run_process_cancellable(&mut cmd, Duration::from_secs(15), cancel)
-                    {
-                        if ok {
-                            report.push_str(&format!("\nnode --check passed for {rel_norm}."));
-                        } else {
-                            report.push_str(&format!("\nnode --check failed:\n{out}"));
-                        }
-                    }
-                }
-                Some("py") => {
-                    let mut cmd = Command::new("python");
-                    cmd.args(["-m", "py_compile"]).arg(abs).current_dir(root);
-                    if let Ok((ok, out)) =
-                        run_process_cancellable(&mut cmd, Duration::from_secs(15), cancel)
-                    {
-                        if ok {
-                            report.push_str(&format!("\npython py_compile passed for {rel_norm}."));
-                        } else {
-                            report.push_str(&format!("\npython py_compile failed:\n{out}"));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let should_run_ts = matches!(target_ext.as_deref(), Some("ts" | "tsx"))
-        || (target_ext.is_none() && root.join("tsconfig.json").exists());
-    if should_run_ts && root.join("tsconfig.json").exists() {
-        let mut cmd = Command::new("npx");
-        cmd.args(["--no-install", "tsc", "--noEmit"]).current_dir(root);
-        if let Ok((ok, out)) = run_process_cancellable(&mut cmd, Duration::from_secs(30), cancel) {
-            if let Some((_, ref rel_norm)) = scoped {
-                let filtered: Vec<&str> = out
-                    .lines()
-                    .filter(|l| l.replace('\\', "/").contains(rel_norm))
-                    .take(40)
-                    .collect();
-                if filtered.is_empty() && ok {
-                    report.push_str(&format!("\ntsc --noEmit passed for {rel_norm}."));
-                } else if !filtered.is_empty() {
-                    report.push_str(&format!("\ntsc diagnostics:\n{}", filtered.join("\n")));
-                }
-            } else if ok {
-                report.push_str("\ntsc --noEmit passed with zero issues.");
-            } else {
-                report.push_str(&format!("\ntsc diagnostics:\n{out}"));
-            }
-        }
-    }
-
-    let should_run_cargo = run_cargo
-        && root.join("Cargo.toml").exists()
-        && matches!(target_ext.as_deref(), None | Some("rs" | "toml"));
-    if should_run_cargo {
-        let mut cmd = Command::new("cargo");
-        cmd.args(["check", "--message-format=short"])
-            .current_dir(root);
-        match run_process_cancellable(&mut cmd, Duration::from_secs(30), cancel) {
-            Ok((ok, out)) => {
-                let parsed = DiagnosticEngine::parse_compiler_output(&out);
-                let filtered: Vec<_> = if let Some((_, ref rel_norm)) = scoped {
-                    parsed
-                        .into_iter()
-                        .filter(|item| {
-                            let fp = item.file_path.replace('\\', "/");
-                            fp.ends_with(rel_norm) || fp.contains(rel_norm)
-                        })
-                        .collect()
-                } else {
-                    parsed
-                };
-                if !filtered.is_empty() {
-                    report.push_str("\nCargo diagnostics:\n");
-                    for item in filtered.iter().take(40) {
-                        report.push_str(&format!(
-                            "- [{:?}] {}:{}:{} {}\n",
-                            item.level, item.file_path, item.line, item.column, item.message
-                        ));
-                    }
-                } else if scoped.is_some() {
-                    report.push_str(&format!(
-                        "\nCargo check: zero diagnostics for {}.",
-                        scoped.as_ref().map(|(_, r)| r.as_str()).unwrap_or("")
-                    ));
-                } else if !out.trim().is_empty() {
-                    report.push_str(&format!("\nCargo check (ok={ok}):\n{out}"));
-                } else {
-                    report.push_str("\nCargo check passed with zero issues.");
-                }
-            }
-            Err(e) => report.push_str(&format!("\nCargo check skipped: {e}")),
-        }
-    }
-    let clipped = ContextCompactor::truncate_tool_output(&report, Some(5000), Some(140));
-    (true, clipped.text, false)
-}
-
-fn list_workspace_skills_and_rules(root: &Path) -> String {
-    let mut sections = Vec::new();
-    let mut loader = RuleLoader::new();
-    let dot_rules = root.join(".dardcorrules");
-    if dot_rules.is_file() {
-        if let Ok(content) = std::fs::read_to_string(&dot_rules) {
-            loader.add_rule(RuleItem {
-                name: ".dardcorrules".to_string(),
-                source_path: dot_rules,
-                content,
-                always_apply: true,
-                globs: Vec::new(),
-            });
-        }
-    }
-    loader.discover_from_workspace(root);
-    let rules = loader.get_rules();
-    if !rules.is_empty() {
-        let mut s = format!("Rules ({}):\n", rules.len());
-        for r in rules {
-            s.push_str(&format!("- {} ({})\n", r.name, r.source_path.display()));
-        }
-        sections.push(s);
-    }
-
-    let prompts = discover_workspace_prompts(root);
-    if !prompts.is_empty() {
-        let mut s = format!("Prompts ({}):\n", prompts.len());
-        for p in prompts {
-            s.push_str(&format!("- {}: {}\n", p.command, p.description));
-        }
-        sections.push(s);
-    }
-
-    let skill_roots = collect_skill_search_roots(root);
-    let mut skill_names = Vec::new();
-    for skills_dir in skill_roots {
-        if skills_dir.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(&skills_dir) {
-                for e in rd.flatten() {
-                    if let Some(name) = e.file_name().to_str() {
-                        if !skill_names.iter().any(|n| n == name) {
-                            skill_names.push(name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if !skill_names.is_empty() {
-        skill_names.sort();
-        sections.push(format!(
-            "Skills ({}):\n- {}",
-            skill_names.len(),
-            skill_names.join("\n- ")
-        ));
-    }
-
-    if sections.is_empty() {
-        "No workspace rules, prompt files, or skills found under .dardcor/, .github/, .agents/, or ~/.dardcor/.".to_string()
-    } else {
-        sections.join("\n")
-    }
-}
-
-fn user_dardcor_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(".dardcor"))
-}
-
-fn collect_skill_search_roots(root: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![
-        root.join(".dardcor").join("skills"),
-        root.join(".agents").join("skills"),
-    ];
-    if let Some(home_d) = user_dardcor_home_dir() {
-        dirs.push(home_d.join("skills"));
-    }
-    dirs
-}
-
-fn push_prompt_file_if_valid(
-    path: &Path,
-    out: &mut Vec<WorkspacePromptCommand>,
-    seen_commands: &mut HashSet<String>,
-) {
-    if !path.is_file() {
-        return;
-    }
-    let is_prompt = PromptFileParser::is_prompt_or_instruction_file(path)
-        || path.extension().and_then(|s| s.to_str()) == Some("md");
-    if !is_prompt {
-        return;
-    }
-    let Ok(parsed) = PromptFileParser::parse_file(path) else {
-        return;
-    };
-    let raw_name = parsed.name.clone().unwrap_or_else(|| {
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("prompt");
-        fname
-            .trim_end_matches(".prompt.md")
-            .trim_end_matches(".instructions.md")
-            .trim_end_matches(".agent.md")
-            .trim_end_matches(".md")
-            .to_string()
-    });
-    let slug: String = raw_name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .collect();
-    if slug.is_empty() {
-        return;
-    }
-    let command = format!("/{slug}");
-    if seen_commands.contains(&command.to_ascii_lowercase()) {
-        return;
-    }
-    seen_commands.insert(command.to_ascii_lowercase());
-    let description = parsed
-        .description
-        .clone()
-        .unwrap_or_else(|| format!("Custom workspace prompt ({slug})"));
-    out.push(WorkspacePromptCommand {
-        command,
-        description,
-        prompt: parsed,
-    });
-}
-
-fn embedded_bundled_prompts() -> Vec<WorkspacePromptCommand> {
-    let defs: &[(&str, &str, Option<&str>, &str)] = &[
-        (
-            "plan",
-            "Draft a structured implementation plan before coding",
-            Some("Plan"),
-            "Inspect the codebase with read-only tools first, then produce a concrete, step-by-step implementation plan with exact file paths, edge cases, and verification commands.\n\n$ARGUMENTS",
-        ),
-        (
-            "chronicle-standup",
-            "Summarize recent workspace commits and active changes for standup",
-            Some("Ask"),
-            "Inspect recent git_log commits and git_status/git_diff changes in this workspace, then summarize what was completed, what is in progress, and any blockers.\n\n$ARGUMENTS",
-        ),
-        (
-            "chronicle-tips",
-            "Analyze workspace patterns and suggest workflow/productivity tips",
-            Some("Ask"),
-            "Inspect workspace configuration, rules, skills, and recent git history, then provide concise, actionable engineering workflow tips tailored to this repository.\n\n$ARGUMENTS",
-        ),
-        (
-            "init",
-            "Initialize DARDCOR.md / .dardcorrules workspace instructions",
-            Some("Agent"),
-            "Inspect the repository structure, build files, test commands, and coding conventions, then generate or update DARDCOR.md (and .dardcorrules if missing) with accurate build, test, and style guidance.\n\n$ARGUMENTS",
-        ),
-    ];
-    defs.iter()
-        .map(|(slug, desc, agent_mode, body)| WorkspacePromptCommand {
-            command: format!("/{slug}"),
-            description: (*desc).to_string(),
-            prompt: PromptFile {
-                name: Some((*slug).to_string()),
-                description: Some((*desc).to_string()),
-                agent: agent_mode.map(str::to_string),
-                body: (*body).to_string(),
-                ..PromptFile::default()
-            },
-        })
-        .collect()
-}
-
-fn discover_workspace_prompts(root: &Path) -> Vec<WorkspacePromptCommand> {
-    let mut out = Vec::new();
-    let mut seen_commands = HashSet::new();
-
-    let mut prompt_dirs = vec![
-        root.join(".dardcor").join("prompts"),
-        root.join(".github").join("prompts"),
-        root.join(".github").join("instructions"),
-        root.join(".github").join("agents"),
-    ];
-    if let Some(home_d) = user_dardcor_home_dir() {
-        prompt_dirs.push(home_d.join("prompts"));
-    }
-
-    for dir in prompt_dirs {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for entry in rd.flatten() {
-                push_prompt_file_if_valid(&entry.path(), &mut out, &mut seen_commands);
-            }
-        }
-    }
-
-    let gh_instructions = root.join(".github").join("dardcor-instructions.md");
-    push_prompt_file_if_valid(&gh_instructions, &mut out, &mut seen_commands);
-
-    for skills_dir in collect_skill_search_roots(root) {
-        if let Ok(rd) = std::fs::read_dir(&skills_dir) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    let skill_md = p.join("SKILL.md");
-                    if skill_md.is_file() {
-                        if let Ok(mut parsed) = PromptFileParser::parse_file(&skill_md) {
-                            if parsed.name.is_none() {
-                                parsed.name = p
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .map(str::to_string);
-                            }
-                            if let Some(ref name) = parsed.name {
-                                let slug: String = name
-                                    .chars()
-                                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                                    .collect();
-                                if !slug.is_empty() {
-                                    let cmd = format!("/{slug}");
-                                    if seen_commands.insert(cmd.to_ascii_lowercase()) {
-                                        let desc = parsed
-                                            .description
-                                            .clone()
-                                            .unwrap_or_else(|| format!("Skill ({slug})"));
-                                        out.push(WorkspacePromptCommand {
-                                            command: cmd,
-                                            description: desc,
-                                            prompt: parsed,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    push_prompt_file_if_valid(&p, &mut out, &mut seen_commands);
-                }
-            }
-        }
-    }
-
-    for bundled in embedded_bundled_prompts() {
-        if seen_commands.insert(bundled.command.to_ascii_lowercase()) {
-            out.push(bundled);
-        }
-    }
-
-    out.sort_by(|a, b| a.command.cmp(&b.command));
-    out
-}
-
-fn run_nested_subagent(
-    rt: &mut AgentToolRuntime<'_>,
-    task: &str,
-    role: &str,
-    read_only: bool,
-) -> (bool, String, bool) {
-    if rt.router_port == 0 || rt.model.trim().is_empty() {
-        return (
-            false,
-            "Subagent unavailable: router port or active model is not configured.".to_string(),
-            false,
-        );
-    }
-    let sub_mode = ChatMode::Ask;
-    let mode_note = if read_only {
-        "Read-only research mode."
-    } else {
-        "Bounded read-only inspection mode (file writes stay delegated to parent agent)."
-    };
-    let tools = match workspace_tool_definitions_for_mode(sub_mode) {
-        Value::Array(arr) => Value::Array(
-            arr.into_iter()
-                .filter(|item| {
-                    item.pointer("/function/name")
-                        .and_then(|v| v.as_str())
-                        .is_none_or(|n| !matches!(n, "run_subagent" | "ask_user"))
-                })
-                .collect(),
-        ),
-        other => other,
-    };
-    let sys = format!(
-        "You are a focused subagent acting as {role}. {mode_note} Investigate the task concisely using the available workspace tools and return a structured, factual summary with file paths and line numbers."
-    );
-    let mut messages = vec![
-        json!({ "role": "system", "content": sys }),
-        json!({ "role": "user", "content": task }),
-    ];
-
-    for _step in 0..6 {
-        if rt.cancel.load(Ordering::Relaxed) {
-            return (false, "Subagent cancelled.".to_string(), false);
-        }
-        let mut req = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(Duration::from_secs(60))
-            .build()
-            .post(&format!("http://127.0.0.1:{}/v1/chat/completions", rt.router_port));
-        if let Some(k) = rt.auth_key.filter(|k| !k.is_empty()) {
-            req = req.set("Authorization", &format!("Bearer {k}"));
-        }
-        let body = json!({
-            "model": rt.model,
-            "messages": messages,
-            "stream": false,
-            "tools": tools,
-            "tool_choice": "auto"
-        });
-        let resp = match req.send_json(body) {
-            Ok(r) => r,
-            Err(e) => return (false, format!("Subagent request failed: {e}"), false),
-        };
-        let mut bytes = Vec::new();
-        if let Err(e) = resp
-            .into_reader()
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)
-        {
-            return (false, format!("Subagent read failed: {e}"), false);
-        }
-        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-            return (false, "Subagent received invalid JSON response.".to_string(), false);
-        };
-        let content = val
-            .pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let tcs = val
-            .pointer("/choices/0/message/tool_calls")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if tcs.is_empty() {
-            let trimmed = content.trim();
-            if trimmed.is_empty() {
-                return (false, "Subagent returned an empty response.".to_string(), false);
-            }
-            return (true, format!("[Subagent: {role}]\n{trimmed}"), false);
-        }
-        messages.push(json!({
-            "role": "assistant",
-            "content": content,
-            "tool_calls": tcs
-        }));
-        for (i, tc) in tcs.iter().enumerate() {
-            let cid = tc
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("sub_call_{i}"));
-            let tname = tc
-                .pointer("/function/name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if matches!(tname, "run_subagent" | "ask_user") {
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": cid,
-                    "name": tname,
-                    "content": "Nested subagent cannot invoke run_subagent or ask_user."
-                }));
-                continue;
-            }
-            let targs_raw = tc
-                .pointer("/function/arguments")
-                .and_then(|v| v.as_str())
-                .unwrap_or("{}");
-            let targs: Value = serde_json::from_str(targs_raw).unwrap_or_else(|_| json!({}));
-            let (_, tout, _) = execute_workspace_tool(rt, sub_mode, tname, &targs);
-            let clipped = ContextCompactor::truncate_tool_output(&tout, Some(3000), Some(100));
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": cid,
-                "name": tname,
-                "content": clipped.text
-            }));
-        }
-    }
-    (
-        true,
-        format!("[Subagent: {role}] Reached bounded turn limit without final summary."),
-        false,
-    )
-}
-
-fn find_workspace_files(root: &Path, query: &str, max_results: usize) -> Vec<String> {
-    let norm_root = crate::explorer::canonical_clean(root).unwrap_or_else(|_| root.to_path_buf());
-    let q_norm = query.replace('\\', "/");
-    let q_low = q_norm.to_ascii_lowercase();
-    let is_glob = q_norm.contains('*') || q_norm.contains('?') || q_norm.contains('{');
-    let walker = WalkBuilder::new(&norm_root)
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules")
-            )
-        })
-        .build();
-    let mut out = Vec::new();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let rel = entry
-            .path()
-            .strip_prefix(&norm_root)
-            .unwrap_or(entry.path())
-            .to_string_lossy()
-            .replace('\\', "/");
-        let matched = if is_glob {
-            path_matches_glob_filter(&rel, &q_norm)
-        } else {
-            rel.to_ascii_lowercase().contains(&q_low)
-        };
-        if matched {
-            out.push(rel);
-            if out.len() >= max_results {
-                break;
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 pub fn load_workspace_rules(root: &Path, active_rel: Option<&str>) -> (String, usize) {
     let mut loader = RuleLoader::new();
     let dot_rules = root.join(".dardcorrules");
@@ -11192,828 +7817,6 @@ pub fn load_workspace_rules(root: &Path, active_rel: Option<&str>) -> (String, u
     let count = loader.get_rules().len();
     let prompt = loader.format_rules_prompt(active_rel);
     (prompt, count)
-}
-
-fn quick_workspace_diagnostics_text(root: &Path) -> String {
-    let mut issues = Vec::new();
-    let walker = WalkBuilder::new(root)
-        .max_depth(Some(4))
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules")
-            )
-        })
-        .build();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let low = rel.to_ascii_lowercase();
-            if low.ends_with(".json") {
-                if let Err(err) = serde_json::from_str::<Value>(&text) {
-                    issues.push(format!(
-                        "[Error] {rel}:{}:{} JSON parse error: {err}",
-                        err.line().max(1),
-                        err.column().max(1)
-                    ));
-                }
-            } else if low.ends_with(".toml") {
-                if let Some((ln, msg)) = check_basic_toml_syntax(&text) {
-                    issues.push(format!("[Error] {rel}:{ln}:1 TOML error: {msg}"));
-                }
-            }
-            if GitInspector::contains_merge_conflict(&text) {
-                issues.push(format!("[Warning] {rel}: Unresolved Git merge conflict markers"));
-            }
-        }
-        if issues.len() >= 30 {
-            break;
-        }
-    }
-    if issues.is_empty() {
-        "No JSON/TOML or merge conflict issues detected.".to_string()
-    } else {
-        issues.join("\n")
-    }
-}
-
-fn quick_git_summary_text(root: &Path) -> String {
-    let branch = GitInspector::get_current_branch(root).unwrap_or_else(|_| "unknown".to_string());
-    let mut out = format!("Branch: {branch}\n");
-    if let Ok(files) = GitInspector::get_status(root) {
-        if files.is_empty() {
-            out.push_str("Status: clean\n");
-        } else {
-            out.push_str("Changed files:\n");
-            for f in files.iter().take(30) {
-                out.push_str(&format!(
-                    "- [{}] {} {}\n",
-                    if f.is_staged { "staged" } else { "unstaged" },
-                    f.status_code,
-                    f.path
-                ));
-            }
-        }
-    }
-    if let Ok(diff) = GitInspector::get_diff(root, false) {
-        if !diff.trim().is_empty() {
-            let clipped = ContextCompactor::truncate_tool_output(&diff, Some(2200), Some(70));
-            out.push_str("\nUnstaged diff:\n");
-            out.push_str(&clipped.text);
-        }
-    }
-    out
-}
-
-pub struct ToolCallDelta {
-    pub index: usize,
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub arguments: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SseUsage {
-    pub prompt_tokens: usize,
-    pub completion_tokens: usize,
-    pub total_tokens: usize,
-}
-
-#[derive(Default)]
-pub struct ParsedSseDelta {
-    pub text: Option<String>,
-    pub reasoning: Option<String>,
-    pub tool_deltas: Vec<ToolCallDelta>,
-    pub usage: Option<SseUsage>,
-    pub error: Option<String>,
-    pub done: bool,
-}
-
-pub fn parse_sse_line(line: &str) -> ParsedSseDelta {
-    let mut out = ParsedSseDelta::default();
-    let trimmed = line.trim();
-    let Some(payload) = trimmed.strip_prefix("data:") else {
-        return out;
-    };
-    let data = payload.trim();
-    if data.is_empty() {
-        return out;
-    }
-    if data == "[DONE]" {
-        out.done = true;
-        return out;
-    }
-    let Ok(val) = serde_json::from_str::<Value>(data) else {
-        return out;
-    };
-    if let Some(err_val) = val.get("error") {
-        let msg = err_val
-            .get("message")
-            .and_then(|v| v.as_str())
-            .or_else(|| err_val.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| err_val.to_string());
-        out.error = Some(msg);
-        return out;
-    }
-    if let Some(reasoning_text) = val
-        .pointer("/choices/0/delta/reasoning_content")
-        .or_else(|| val.pointer("/choices/0/delta/reasoning"))
-        .or_else(|| val.pointer("/choices/0/delta/thinking"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        out.reasoning = Some(reasoning_text.to_string());
-    }
-    if let Some(delta_text) = val
-        .pointer("/choices/0/delta/content")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        out.text = Some(delta_text.to_string());
-    }
-    if let Some(tcs) = val
-        .pointer("/choices/0/delta/tool_calls")
-        .and_then(|v| v.as_array())
-    {
-        for tc in tcs {
-            let index = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let id = tc.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-            let name = tc
-                .pointer("/function/name")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned);
-            let arguments = tc
-                .pointer("/function/arguments")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned);
-            out.tool_deltas.push(ToolCallDelta {
-                index,
-                id,
-                name,
-                arguments,
-            });
-        }
-    }
-    if let Some(usage_obj) = val.get("usage").and_then(|v| v.as_object()) {
-        let prompt_tokens = usage_obj
-            .get("prompt_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
-        let completion_tokens = usage_obj
-            .get("completion_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
-        let total_tokens = usage_obj
-            .get("total_tokens")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .unwrap_or(prompt_tokens + completion_tokens);
-        if prompt_tokens > 0 || completion_tokens > 0 || total_tokens > 0 {
-            out.usage = Some(SseUsage {
-                prompt_tokens,
-                completion_tokens,
-                total_tokens,
-            });
-        }
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_agent_stream(
-    port: u16,
-    key: Option<&str>,
-    internal_token: Option<&str>,
-    model: String,
-    mut messages: Vec<Value>,
-    mut chat_mode: ChatMode,
-    permission_mode: PermissionMode,
-    mut session_auto_approved: bool,
-    existing_todos: Vec<TodoItem>,
-    disabled_tools: HashSet<String>,
-    mut always_allowed_tools: HashSet<String>,
-    always_allowed_command_prefixes: Vec<String>,
-    workspace_root: PathBuf,
-    send: Sender<ChatStreamEvent>,
-    cancel: Arc<AtomicBool>,
-    ctx: egui::Context,
-) {
-    let mut doom_detector = DoomLoopDetector::new(3, 24);
-    let mut doom_hits = 0usize;
-    let mut todos = TodoListManager::new();
-    for item in existing_todos {
-        if let Ok(added) = todos.add_item(&item.step, item.explanation.as_deref()) {
-            let _ = todos.set_status(&added.id, item.status);
-        }
-    }
-    let mut snapshots = SnapshotTracker::new();
-
-    for _turn in 0..MAX_AGENT_TURNS {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = send.send(ChatStreamEvent::Done);
-            ctx.request_repaint();
-            return;
-        }
-        let turn_res = stream_single_turn(
-            port,
-            key,
-            internal_token,
-            &model,
-            &messages,
-            chat_mode,
-            &disabled_tools,
-            &send,
-            &cancel,
-            &ctx,
-        );
-        match turn_res {
-            Ok(out) => {
-                if out.tool_calls.is_empty() {
-                    let _ = send.send(ChatStreamEvent::Done);
-                    ctx.request_repaint();
-                    return;
-                }
-                let tc_json: Vec<Value> = out
-                    .tool_calls
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tc)| {
-                        let id = if tc.id.is_empty() {
-                            format!("call_{i}")
-                        } else {
-                            tc.id.clone()
-                        };
-                        json!({
-                            "id": id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": tc.arguments
-                            }
-                        })
-                    })
-                    .collect();
-                messages.push(json!({
-                    "role": "assistant",
-                    "content": out.content,
-                    "tool_calls": tc_json
-                }));
-
-                for (i, tc) in out.tool_calls.into_iter().enumerate() {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let call_id = if tc.id.is_empty() {
-                        format!("call_{i}")
-                    } else {
-                        tc.id
-                    };
-                    let args_val: Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                    let preview: String = tc.arguments.chars().take(64).collect();
-                    let initial_file_path = {
-                        let p = arg_path(&args_val);
-                        if p.is_empty() {
-                            None
-                        } else {
-                            Some(p.to_string())
-                        }
-                    };
-
-                    let doom = doom_detector.record_and_check(&tc.name, &args_val);
-                    if doom.is_doom_loop {
-                        doom_hits += 1;
-                        let warn_msg = doom.message.unwrap_or_else(|| {
-                            format!(
-                                "Doom loop detected on tool '{}'. Switch strategy or summarize findings directly.",
-                                tc.name
-                            )
-                        });
-                        let _ = send.send(ChatStreamEvent::ToolStart {
-                            name: tc.name.clone(),
-                            args_preview: preview,
-                            args_full: tc.arguments.clone(),
-                            file_path: initial_file_path.clone(),
-                            started_at_ms: now_epoch_ms(),
-                        });
-                        let _ = send.send(ChatStreamEvent::ToolResult {
-                            name: tc.name.clone(),
-                            ok: false,
-                            summary: warn_msg.clone(),
-                            elapsed_ms: 0,
-                            added_lines: 0,
-                            removed_lines: 0,
-                            file_path: initial_file_path,
-                        });
-                        ctx.request_repaint();
-                        if doom_hits >= 2 {
-                            let _ = send.send(ChatStreamEvent::Delta(format!(
-                                "\n\n[Agent stopped cleanly: {warn_msg}]"
-                            )));
-                            let _ = send.send(ChatStreamEvent::Done);
-                            ctx.request_repaint();
-                            return;
-                        }
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": tc.name,
-                            "content": format!("RECOVERY NOTICE: {warn_msg} Do NOT repeat this call; change approach or provide your final answer now.")
-                        }));
-                        continue;
-                    }
-
-                    if chat_mode.is_tool_allowed(&tc.name)
-                        && tool_call_requires_approval_with_prefixes(
-                            permission_mode,
-                            &tc.name,
-                            &args_val,
-                            session_auto_approved,
-                            &always_allowed_tools,
-                            &always_allowed_command_prefixes,
-                        )
-                    {
-                        let (resp_tx, resp_rx) = mpsc::channel();
-                        let req = build_approval_request(
-                            call_id.clone(),
-                            &tc.name,
-                            &args_val,
-                            &workspace_root,
-                            resp_tx,
-                        );
-                        let _ = send.send(ChatStreamEvent::ApprovalRequest(req));
-                        ctx.request_repaint();
-
-                        let decision = wait_for_approval(&resp_rx, &cancel);
-                        match decision {
-                            ApprovalDecision::Allow => {}
-                            ApprovalDecision::AllowAllSession => {
-                                session_auto_approved = true;
-                                let _ = send.send(ChatStreamEvent::SessionAutoApproved);
-                            }
-                            ApprovalDecision::AllowAlways => {
-                                always_allowed_tools.insert(tc.name.clone());
-                                let _ = send.send(ChatStreamEvent::AlwaysAllowedTool(tc.name.clone()));
-                            }
-                            ApprovalDecision::Skip => {
-                                let _ = send.send(ChatStreamEvent::ToolStart {
-                                    name: tc.name.clone(),
-                                    args_preview: preview,
-                                    args_full: tc.arguments.clone(),
-                                    file_path: initial_file_path.clone(),
-                                    started_at_ms: now_epoch_ms(),
-                                });
-                                let _ = send.send(ChatStreamEvent::ToolResult {
-                                    name: tc.name.clone(),
-                                    ok: false,
-                                    summary: "Rejected by user permission policy.".to_string(),
-                                    elapsed_ms: 0,
-                                    added_lines: 0,
-                                    removed_lines: 0,
-                                    file_path: initial_file_path,
-                                });
-                                ctx.request_repaint();
-                                messages.push(json!({
-                                    "role": "tool",
-                                    "tool_call_id": call_id,
-                                    "name": tc.name,
-                                    "content": "Rejected by user permission policy. Proceed without this action or ask the user how they prefer to continue."
-                                }));
-                                continue;
-                            }
-                            ApprovalDecision::Reject(feedback) => {
-                                let msg_text = format!("Rejected by user: {feedback}");
-                                let _ = send.send(ChatStreamEvent::ToolStart {
-                                    name: tc.name.clone(),
-                                    args_preview: preview,
-                                    args_full: tc.arguments.clone(),
-                                    file_path: initial_file_path.clone(),
-                                    started_at_ms: now_epoch_ms(),
-                                });
-                                let _ = send.send(ChatStreamEvent::ToolResult {
-                                    name: tc.name.clone(),
-                                    ok: false,
-                                    summary: msg_text.clone(),
-                                    elapsed_ms: 0,
-                                    added_lines: 0,
-                                    removed_lines: 0,
-                                    file_path: initial_file_path,
-                                });
-                                ctx.request_repaint();
-                                messages.push(json!({
-                                    "role": "tool",
-                                    "tool_call_id": call_id,
-                                    "name": tc.name,
-                                    "content": format!("User rejected this tool call with feedback: {feedback}. Adjust your plan accordingly.")
-                                }));
-                                continue;
-                            }
-                        }
-                    }
-
-                    let started_at_ms = now_epoch_ms();
-                    let timer = Instant::now();
-                    let _ = send.send(ChatStreamEvent::ToolStart {
-                        name: tc.name.clone(),
-                        args_preview: preview,
-                        args_full: tc.arguments.clone(),
-                        file_path: initial_file_path.clone(),
-                        started_at_ms,
-                    });
-                    ctx.request_repaint();
-
-                    let mut rt = AgentToolRuntime {
-                        root: &workspace_root,
-                        todos: &mut todos,
-                        snapshots: &mut snapshots,
-                        send: &send,
-                        cancel: &cancel,
-                        router_port: port,
-                        auth_key: key,
-                        model: &model,
-                        last_added_lines: 0,
-                        last_removed_lines: 0,
-                        last_file_path: initial_file_path.clone(),
-                    };
-                    let (ok, raw_output, mutated) =
-                        execute_workspace_tool(&mut rt, chat_mode, &tc.name, &args_val);
-                    if ok && tc.name == "switch_agent" {
-                        if let Some(m) = args_val
-                            .get("mode")
-                            .and_then(|v| v.as_str())
-                            .and_then(parse_chat_mode)
-                        {
-                            chat_mode = m;
-                        }
-                    }
-                    let elapsed_ms = timer.elapsed().as_millis() as u64;
-                    let added_lines = rt.last_added_lines;
-                    let removed_lines = rt.last_removed_lines;
-                    let final_file_path = rt.last_file_path;
-                    let compacted =
-                        ContextCompactor::truncate_tool_output(&raw_output, Some(6000), Some(180));
-                    let display_summary: String = compacted.text.chars().take(4000).collect();
-                    let _ = send.send(ChatStreamEvent::ToolResult {
-                        name: tc.name.clone(),
-                        ok,
-                        summary: display_summary,
-                        elapsed_ms,
-                        added_lines,
-                        removed_lines,
-                        file_path: final_file_path,
-                    });
-                    if mutated {
-                        let _ = send.send(ChatStreamEvent::WorkspaceMutated);
-                    }
-                    ctx.request_repaint();
-
-                    messages.push(json!({
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": tc.name,
-                        "content": compacted.text
-                    }));
-                }
-            }
-            Err(err) => {
-                let _ = send.send(ChatStreamEvent::Error(err));
-                ctx.request_repaint();
-                return;
-            }
-        }
-    }
-    let _ = send.send(ChatStreamEvent::Done);
-    ctx.request_repaint();
-}
-
-pub fn wait_for_approval(
-    rx: &Receiver<ApprovalDecision>,
-    cancel: &AtomicBool,
-) -> ApprovalDecision {
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return ApprovalDecision::Skip;
-        }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(dec) => return dec,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return ApprovalDecision::Skip,
-        }
-    }
-}
-
-pub fn format_http_status_error(status: u16, body: &str) -> String {
-    let trimmed = body.trim();
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(msg) = val
-            .pointer("/error/message")
-            .or_else(|| val.get("message"))
-            .or_else(|| val.get("error"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return format!("HTTP {status}: {msg}");
-        }
-    }
-    if trimmed.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        let clip: String = trimmed.chars().take(240).collect();
-        format!("HTTP {status}: {clip}")
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stream_single_turn(
-    port: u16,
-    key: Option<&str>,
-    internal_token: Option<&str>,
-    model: &str,
-    messages: &[Value],
-    chat_mode: ChatMode,
-    disabled_tools: &std::collections::HashSet<String>,
-    send: &Sender<ChatStreamEvent>,
-    cancel: &Arc<AtomicBool>,
-    ctx: &egui::Context,
-) -> Result<SseTurnOutput, String> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(90))
-        .build();
-    let tools = match workspace_tool_definitions_for_mode(chat_mode) {
-        Value::Array(arr) if !disabled_tools.is_empty() => Value::Array(
-            arr.into_iter()
-                .filter(|item| {
-                    item.pointer("/function/name")
-                        .and_then(|v| v.as_str())
-                        .is_none_or(|n| !disabled_tools.contains(n))
-                })
-                .collect(),
-        ),
-        other => other,
-    };
-    let mut body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-        "stream_options": { "include_usage": true },
-        "tools": tools,
-        "tool_choice": "auto"
-    });
-    if body["tools"].as_array().is_some_and(|a| a.is_empty()) {
-        if let Some(o) = body.as_object_mut() {
-            o.remove("tools");
-            o.remove("tool_choice");
-        }
-    }
-
-    let send_post = |payload: &Value| -> Result<ureq::Response, (Option<u16>, String)> {
-        let mut req = agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
-        if let Some(tok) = internal_token.filter(|t| !t.is_empty()) {
-            req = req.set("x-dardcor-internal-token", tok);
-        }
-        if let Some(k) = key.filter(|k| !k.is_empty()) {
-            req = req.set("Authorization", &format!("Bearer {k}"));
-        }
-        match req.send_json(payload.clone()) {
-            Ok(r) => Ok(r),
-            Err(ureq::Error::Status(code, resp)) => {
-                let err_body = resp.into_string().unwrap_or_default();
-                Err((Some(code), format_http_status_error(code, &err_body)))
-            }
-            Err(e) => Err((None, e.to_string())),
-        }
-    };
-
-    let retry_opts = RetryOptions {
-        max_retries: 2,
-        base_delay_ms: 400,
-        max_delay_ms: 4000,
-    };
-    let mut attempt = 0usize;
-    let response = loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_string());
-        }
-        match send_post(&body) {
-            Ok(r) => break r,
-            Err((Some(400 | 422), first_err))
-                if body.get("tools").is_some() || body.get("stream_options").is_some() =>
-            {
-                if let Some(o) = body.as_object_mut() {
-                    o.remove("tools");
-                    o.remove("tool_choice");
-                    o.remove("stream_options");
-                }
-                match send_post(&body) {
-                    Ok(r) => break r,
-                    Err((_, _)) => return Err(first_err),
-                }
-            }
-            Err((status, msg)) => {
-                attempt += 1;
-                if attempt <= retry_opts.max_retries
-                    && NetworkRetry::is_transient_error(status, &msg)
-                {
-                    let delay_ms = NetworkRetry::calculate_delay(
-                        attempt,
-                        retry_opts.base_delay_ms,
-                        retry_opts.max_delay_ms,
-                        1.0,
-                    );
-                    let mut waited = 0u64;
-                    while waited < delay_ms && !cancel.load(Ordering::Relaxed) {
-                        let step = (delay_ms - waited).min(100);
-                        std::thread::sleep(Duration::from_millis(step));
-                        waited += step;
-                    }
-                    continue;
-                }
-                return Err(msg);
-            }
-        }
-    };
-    let content_type = response
-        .header("content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let mut splitter = ThinkTagSplitter::new();
-
-    if !content_type.contains("text/event-stream") {
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(2 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        let val: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        let mut out = SseTurnOutput::default();
-        if let Some(reason) = val
-            .pointer("/choices/0/message/reasoning_content")
-            .or_else(|| val.pointer("/choices/0/message/reasoning"))
-            .or_else(|| val.pointer("/choices/0/message/thinking"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            let _ = send.send(ChatStreamEvent::ThinkingDelta(reason.to_string()));
-        }
-        if let Some(txt) = val
-            .pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-        {
-            let (vis1, th1) = splitter.push(txt);
-            let (vis2, th2) = splitter.flush();
-            let full_th = format!("{th1}{th2}");
-            let full_vis = format!("{vis1}{vis2}");
-            if !full_th.is_empty() {
-                let _ = send.send(ChatStreamEvent::ThinkingDelta(full_th));
-            }
-            if !full_vis.is_empty() {
-                out.content = full_vis.clone();
-                let _ = send.send(ChatStreamEvent::Delta(full_vis));
-            }
-            ctx.request_repaint();
-        }
-        if let Some(tcs) = val
-            .pointer("/choices/0/message/tool_calls")
-            .and_then(|v| v.as_array())
-        {
-            for tc in tcs {
-                out.tool_calls.push(PendingToolCall {
-                    id: tc
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    name: tc
-                        .pointer("/function/name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    arguments: tc
-                        .pointer("/function/arguments")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("{}")
-                        .to_string(),
-                });
-            }
-        }
-        if out.content.is_empty() && out.tool_calls.is_empty() {
-            return Err("Router returned no message".to_string());
-        }
-        return Ok(out);
-    }
-
-    let mut reader = BufReader::new(response.into_reader());
-    let mut line = String::new();
-    let mut full_content = String::new();
-    let mut tool_map: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let parsed = parse_sse_line(&line);
-                if let Some(err_msg) = parsed.error {
-                    return Err(err_msg);
-                }
-                if let Some(reasoning) = parsed.reasoning {
-                    let _ = send.send(ChatStreamEvent::ThinkingDelta(reasoning));
-                    ctx.request_repaint();
-                }
-                if let Some(delta) = parsed.text {
-                    let (vis, th) = splitter.push(&delta);
-                    if !th.is_empty() {
-                        let _ = send.send(ChatStreamEvent::ThinkingDelta(th));
-                        ctx.request_repaint();
-                    }
-                    if !vis.is_empty() {
-                        full_content.push_str(&vis);
-                        let _ = send.send(ChatStreamEvent::Delta(vis));
-                        ctx.request_repaint();
-                    }
-                }
-                for td in parsed.tool_deltas {
-                    let entry = tool_map.entry(td.index).or_default();
-                    if let Some(i) = td.id {
-                        entry.id = i;
-                    }
-                    if let Some(n) = td.name {
-                        entry.name.push_str(&n);
-                    }
-                    if let Some(a) = td.arguments {
-                        entry.arguments.push_str(&a);
-                    }
-                }
-                if let Some(usage) = parsed.usage {
-                    let _ = send.send(ChatStreamEvent::Usage(usage));
-                    ctx.request_repaint();
-                }
-                if parsed.done {
-                    break;
-                }
-            }
-            Err(err) => return Err(err.to_string()),
-        }
-    }
-
-    let (vis_rem, th_rem) = splitter.flush();
-    if !th_rem.is_empty() {
-        let _ = send.send(ChatStreamEvent::ThinkingDelta(th_rem));
-    }
-    if !vis_rem.is_empty() {
-        full_content.push_str(&vis_rem);
-        let _ = send.send(ChatStreamEvent::Delta(vis_rem));
-    }
-
-    let tool_calls: Vec<PendingToolCall> = tool_map
-        .into_values()
-        .filter(|t| !t.name.trim().is_empty())
-        .collect();
-    if !cancel.load(Ordering::Relaxed)
-        && full_content.trim().is_empty()
-        && tool_calls.is_empty()
-    {
-        return Err("Upstream returned an empty stream response".to_string());
-    }
-
-    Ok(SseTurnOutput {
-        content: full_content,
-        tool_calls,
-    })
-}
-
-fn detect_workspace_stack(root: &Path) -> &'static str {
-    if root.join("Cargo.toml").exists() {
-        "Rust"
-    } else if root.join("tsconfig.json").exists() {
-        "TypeScript"
-    } else if root.join("package.json").exists() {
-        "JavaScript"
-    } else if root.join("pyproject.toml").exists() || root.join("requirements.txt").exists() {
-        "Python"
-    } else if root.join("go.mod").exists() {
-        "Go"
-    } else {
-        "Codebase"
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13088,6 +8891,7 @@ fn is_composer_popup_active_with_prompts(
 }
 
 #[cfg(test)]
+#[cfg(test)]
 fn is_composer_popup_active(prompt: &str, cached_files: &[PathBuf], workspace_root: &Path) -> bool {
     is_composer_popup_active_with_prompts(prompt, cached_files, workspace_root, &[])
 }
@@ -13109,58 +8913,6 @@ fn format_tokens_short(tokens: usize) -> String {
         format!("{:.1}k", (tokens as f64) / 1000.0)
     } else {
         tokens.to_string()
-    }
-}
-
-fn model_context_limit(state: &AppState, model: &str) -> usize {
-    if let Some((prov_id, model_id)) = model.split_once('/') {
-        if let Some(prov) = state.registry.get(prov_id) {
-            if let Some(entry) = prov.models.iter().find(|m| m.id == model_id) {
-                if let Some(ctx) = entry.context_length {
-                    return ctx as usize;
-                }
-            }
-        }
-    }
-    DEFAULT_CONTEXT_WINDOW
-}
-
-pub fn infer_model_capabilities(
-    model_id: &str,
-    cached: Option<&ModelCapabilities>,
-) -> ModelCapabilities {
-    if let Some(c) = cached {
-        return *c;
-    }
-    let lower = model_id.to_ascii_lowercase();
-    let vision = lower.contains("vision")
-        || lower.contains("-vl")
-        || lower.contains("vl-")
-        || lower.contains("pixtral")
-        || lower.contains("llava")
-        || lower.contains("gpt-4o")
-        || lower.contains("gpt-4.1")
-        || lower.contains("gpt-5")
-        || lower.contains("claude-3")
-        || lower.contains("claude-4")
-        || lower.contains("claude-sonnet-4")
-        || lower.contains("claude-opus-4")
-        || lower.contains("gemini");
-    let reasoning = lower.contains("reason")
-        || lower.contains("thinking")
-        || lower.contains("qwq")
-        || lower.contains("deepseek-r1")
-        || lower.contains("/o1")
-        || lower.contains("/o3")
-        || lower.contains("/o4")
-        || lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4");
-    let tools = !lower.contains("embed") && !lower.contains("whisper") && !lower.contains("tts");
-    ModelCapabilities {
-        vision,
-        tools,
-        reasoning,
     }
 }
 
@@ -13188,229 +8940,6 @@ pub fn build_apply_diff_preview(file_path: Option<&Path>, new_code: &str) -> Cha
         "Preview: New Code".to_string()
     };
     ChatExtraAction::OpenDiff { title, diff_body }
-}
-
-struct ModelOption {
-    full_id: String,
-    display_name: String,
-    context_length: Option<u64>,
-}
-
-struct ModelProviderGroup {
-    provider_id: String,
-    provider_name: String,
-    models: Vec<ModelOption>,
-}
-
-fn grouped_available_models(state: &AppState) -> Vec<ModelProviderGroup> {
-    let mut groups: Vec<ModelProviderGroup> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-
-    let combos = state.store.list_combos();
-    if !combos.is_empty() {
-        let mut combo_models = Vec::new();
-        for c in combos {
-            if !seen.contains(&c.name) {
-                seen.push(c.name.clone());
-                combo_models.push(ModelOption {
-                    full_id: c.name.clone(),
-                    display_name: c.name,
-                    context_length: None,
-                });
-            }
-        }
-        if !combo_models.is_empty() {
-            groups.push(ModelProviderGroup {
-                provider_id: "combo".to_string(),
-                provider_name: "Combos".to_string(),
-                models: combo_models,
-            });
-        }
-    }
-
-    let mut active_provider_ids: Vec<String> = Vec::new();
-    for conn in state.store.list_connections() {
-        if conn.is_active && !active_provider_ids.contains(&conn.provider) {
-            active_provider_ids.push(conn.provider);
-        }
-    }
-    for free_id in ["opencode", "mimo-free"] {
-        if let Some(prov) = state.registry.get(free_id) {
-            if prov.no_auth
-                && state.store.is_provider_enabled(&prov.id)
-                && !active_provider_ids.iter().any(|p| p.eq_ignore_ascii_case(&prov.id))
-            {
-                active_provider_ids.push(prov.id.clone());
-            }
-        }
-    }
-
-    for prov_key in active_provider_ids {
-        if let Some(prov) = state.registry.get(&prov_key) {
-            let mut items = Vec::new();
-            for m in state.effective_provider_models(&prov.id) {
-                if !state.store.is_model_disabled(&prov.id, &m.id) {
-                    let full = format!("{}/{}", prov.id, m.id);
-                    if !seen.contains(&full) {
-                        seen.push(full.clone());
-                        items.push(ModelOption {
-                            full_id: full,
-                            display_name: if m.name.trim().is_empty() {
-                                pretty_model_name(&m.id)
-                            } else {
-                                m.name.clone()
-                            },
-                            context_length: m.context_length,
-                        });
-                    }
-                }
-            }
-            if !items.is_empty() {
-                groups.push(ModelProviderGroup {
-                    provider_id: prov.id.clone(),
-                    provider_name: prov.name.clone(),
-                    models: items,
-                });
-            }
-        } else {
-            let full = format!("{prov_key}/default");
-            if !seen.contains(&full) {
-                seen.push(full.clone());
-                groups.push(ModelProviderGroup {
-                    provider_id: prov_key.clone(),
-                    provider_name: prov_key,
-                    models: vec![ModelOption {
-                        full_id: full,
-                        display_name: "default".to_string(),
-                        context_length: None,
-                    }],
-                });
-            }
-        }
-    }
-
-    let mut recent_and_aliases = Vec::new();
-    for entry in state.store.get_usage_history(40).into_iter().rev() {
-        if !entry.model.trim().is_empty() {
-            let clean_base = entry.model.split('/').next_back().unwrap_or(&entry.model);
-            let prov_known_still_lists = state
-                .registry
-                .get(&entry.provider)
-                .map(|p| {
-                    state
-                        .effective_provider_models(&p.id)
-                        .iter()
-                        .any(|m| m.id.eq_ignore_ascii_case(clean_base))
-                })
-                .unwrap_or(true);
-            if !prov_known_still_lists {
-                continue;
-            }
-            let full = if entry.model.contains('/') {
-                entry.model
-            } else {
-                format!("{}/{}", entry.provider, entry.model)
-            };
-            if !seen.contains(&full) {
-                seen.push(full.clone());
-                recent_and_aliases.push(ModelOption {
-                    display_name: pretty_model_name(&full),
-                    full_id: full,
-                    context_length: None,
-                });
-            }
-        }
-    }
-    for alias in state.store.get_aliases().model_aliases.keys() {
-        if !seen.contains(alias) {
-            seen.push(alias.clone());
-            recent_and_aliases.push(ModelOption {
-                display_name: pretty_model_name(alias),
-                full_id: alias.clone(),
-                context_length: None,
-            });
-        }
-    }
-    if !recent_and_aliases.is_empty() {
-        groups.push(ModelProviderGroup {
-            provider_id: "recent".to_string(),
-            provider_name: "Aliases & Recent".to_string(),
-            models: recent_and_aliases,
-        });
-    }
-
-    if groups.is_empty() {
-        groups.push(ModelProviderGroup {
-            provider_id: "antigravity".to_string(),
-            provider_name: "Default Catalog".to_string(),
-            models: [
-                ("antigravity/gemini-3.8-flash", Some(1_000_000)),
-                ("openai/gpt-4o", Some(128_000)),
-                ("anthropic/claude-sonnet-4", Some(200_000)),
-                ("deepseek/deepseek-chat", Some(128_000)),
-            ]
-            .into_iter()
-            .map(|(id, ctx)| ModelOption {
-                full_id: id.to_string(),
-                display_name: pretty_model_name(id),
-                context_length: ctx,
-            })
-            .collect(),
-        });
-    }
-
-    groups
-}
-
-fn pretty_model_name(raw: &str) -> String {
-    let base = raw.rsplit('/').next().unwrap_or(raw);
-    match base {
-        "gemini-3.8-flash" => "Gemini 3.8 Flash".to_string(),
-        "gemini-3-flash" => "Gemini 3 Flash".to_string(),
-        "gemini-2.5-flash" => "Gemini 2.5 Flash".to_string(),
-        "gemini-2.5-pro" => "Gemini 2.5 Pro".to_string(),
-        "gpt-4o" => "GPT-4o".to_string(),
-        "claude-sonnet-4" => "Claude Sonnet 4".to_string(),
-        "deepseek-chat" => "DeepSeek V3".to_string(),
-        "deepseek-reasoner" => "DeepSeek R1".to_string(),
-        other => other.to_string(),
-    }
-}
-
-pub fn available_models(state: &AppState) -> Vec<String> {
-    let mut out = Vec::new();
-    for group in grouped_available_models(state) {
-        for m in group.models {
-            if !out.contains(&m.full_id) {
-                out.push(m.full_id);
-            }
-        }
-    }
-    out
-}
-
-pub fn select_initial_model(state: &AppState) -> String {
-    let configured = available_models(state);
-    if let Some(saved) = state
-        .store
-        .get_settings()
-        .default_model
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(matched) = configured.iter().find(|m| m.eq_ignore_ascii_case(&saved)) {
-            return matched.clone();
-        }
-        if state.store.get_combo_by_name(&saved).is_some()
-            || state.store.get_aliases().model_aliases.contains_key(&saved)
-        {
-            return saved;
-        }
-    }
-    configured
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "opencode/mimo-v2.6-flash-free".to_string())
 }
 
 fn now_epoch_ms() -> u64 {
@@ -13443,46 +8972,6 @@ fn default_sessions_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)?;
     Some(home.join(".dardcor-code").join("chat-sessions"))
-}
-
-fn always_allowed_tools_path() -> Option<PathBuf> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)?;
-    Some(home.join(".dardcor-code").join("always-allowed-tools.json"))
-}
-
-fn load_always_allowed_tools() -> HashSet<String> {
-    let Some(path) = always_allowed_tools_path() else {
-        return HashSet::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return HashSet::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return HashSet::new();
-    };
-    val.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn save_always_allowed_tools(tools: &HashSet<String>) {
-    let Some(path) = always_allowed_tools_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut list: Vec<&str> = tools.iter().map(|s| s.as_str()).collect();
-    list.sort();
-    if let Ok(text) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(path, text);
-    }
 }
 
 pub fn format_relative_time(timestamp_ms: u64, now_ms: u64) -> String {
@@ -13739,27 +9228,6 @@ pub fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn count_diff_lines(old: Option<&str>, new: Option<&str>) -> (usize, usize) {
-    let old_lines: Vec<&str> = old.map(|s| s.lines().collect()).unwrap_or_default();
-    let new_lines: Vec<&str> = new.map(|s| s.lines().collect()).unwrap_or_default();
-    let mut old_counts: HashMap<&str, usize> = HashMap::new();
-    for l in &old_lines {
-        *old_counts.entry(*l).or_insert(0) += 1;
-    }
-    let mut added = 0usize;
-    for l in &new_lines {
-        if let Some(c) = old_counts.get_mut(*l) {
-            if *c > 0 {
-                *c -= 1;
-                continue;
-            }
-        }
-        added += 1;
-    }
-    let removed: usize = old_counts.values().sum();
-    (added, removed)
-}
-
 pub fn build_unified_diff(rel_path: &str, old: Option<&str>, new: Option<&str>) -> String {
     let old_lines: Vec<&str> = old.map(|s| s.lines().collect()).unwrap_or_default();
     let new_lines: Vec<&str> = new.map(|s| s.lines().collect()).unwrap_or_default();
@@ -13803,39 +9271,6 @@ pub fn build_unified_diff(rel_path: &str, old: Option<&str>, new: Option<&str>) 
     out
 }
 
-pub fn post_chat(
-    port: u16,
-    key: Option<&str>,
-    model: String,
-    messages: Vec<Value>,
-) -> Result<String, String> {
-    let mut request = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(90))
-        .build()
-        .post(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
-    if let Some(key) = key.filter(|k| !k.is_empty()) {
-        request = request.set("Authorization", &format!("Bearer {key}"));
-    }
-    let response = request
-        .send_json(json!({"model": model, "messages": messages, "stream": false}))
-        .map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(2 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err("Router response exceeds 2 MiB".into());
-    }
-    let val: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    val.pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| "Router returned no message".into())
-}
-
 fn is_scroll_at_bottom(offset_y: f32, content_height: f32, viewport_height: f32) -> bool {
     let max_scroll = (content_height - viewport_height).max(0.0);
     max_scroll <= 2.0 || offset_y >= max_scroll - 18.0
@@ -13846,14 +9281,6 @@ fn cycle_todo_status(status: TodoStatus) -> TodoStatus {
         TodoStatus::NotStarted => TodoStatus::InProgress,
         TodoStatus::InProgress => TodoStatus::Completed,
         TodoStatus::Completed | TodoStatus::Cancelled => TodoStatus::NotStarted,
-    }
-}
-
-fn approval_decline_label(feedback: &str) -> &'static str {
-    if feedback.trim().is_empty() {
-        "Skip"
-    } else {
-        "Reject"
     }
 }
 
@@ -14076,118 +9503,88 @@ mod tests {
         }
     }
 
-    fn mk_runtime<'a>(
-        root: &'a Path,
-        todos: &'a mut TodoListManager,
-        snapshots: &'a mut SnapshotTracker,
-        send: &'a Sender<ChatStreamEvent>,
-        cancel: &'a AtomicBool,
-    ) -> AgentToolRuntime<'a> {
-        AgentToolRuntime {
-            root,
-            todos,
-            snapshots,
-            send,
-            cancel,
-            router_port: 0,
-            auth_key: None,
-            model: "",
-            last_added_lines: 0,
-            last_removed_lines: 0,
-            last_file_path: None,
-        }
-    }
-
     #[test]
-    fn parses_sse_text_reasoning_and_tool_call_deltas() {
-        let txt = parse_sse_line(
-            r#"data: {"choices":[{"delta":{"content":"Hello Rust","reasoning_content":"Checking types"}}]}"#,
+    fn acp_model_disk_cache_round_trips_antigravity_models_and_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("acp-models-cache.json");
+        let mut state = ChatState::new();
+        state.acp_models_cache.insert(
+            "antigravity".to_string(),
+            vec![
+                AcpModelOption {
+                    id: "gemini-4-neon-high".to_string(),
+                    name: "Gemini 4 Neon (High)".to_string(),
+                },
+                AcpModelOption {
+                    id: "gemini-4-carbon-low".to_string(),
+                    name: "Gemini 4 Carbon (Low)".to_string(),
+                },
+            ],
         );
-        assert_eq!(txt.text.as_deref(), Some("Hello Rust"));
-        assert_eq!(txt.reasoning.as_deref(), Some("Checking types"));
-        assert!(!txt.done);
-
-        let alt_reason = parse_sse_line(
-            r#"data: {"choices":[{"delta":{"thinking":"Step 1"}}]}"#,
+        state.acp_current_models.insert(
+            "antigravity".to_string(),
+            "gemini-4-neon-high".to_string(),
         );
-        assert_eq!(alt_reason.reasoning.as_deref(), Some("Step 1"));
-
-        let tc = parse_sse_line(
-            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\"path\":\"Cargo.toml\"}"}}]}}]}"#,
+        state.acp_effort_option_ids.insert(
+            "antigravity".to_string(),
+            "thought_level".to_string(),
         );
-        assert_eq!(tc.tool_deltas.len(), 1);
-        assert_eq!(tc.tool_deltas[0].id.as_deref(), Some("c1"));
-        assert_eq!(tc.tool_deltas[0].name.as_deref(), Some("read_file"));
+        state.acp_effort_options_cache.insert(
+            "antigravity".to_string(),
+            vec![
+                ("low".to_string(), "Low".to_string()),
+                ("high".to_string(), "High".to_string()),
+            ],
+        );
+        state.acp_effort_current_cache.insert(
+            "antigravity".to_string(),
+            "high".to_string(),
+        );
+        state.acp_effort_defaults.insert(
+            "antigravity".to_string(),
+            "high".to_string(),
+        );
 
-        let done = parse_sse_line("data: [DONE]");
-        assert!(done.done);
-    }
+        state.persist_acp_model_cache_to(&path);
+        let loaded = load_acp_model_disk_cache_from(&path);
 
-    #[test]
-    fn splits_inline_think_tags_across_stream_chunks() {
-        let mut splitter = ThinkTagSplitter::new();
-        let chunks = ["<thi", "nk>Inspecting ", "file</thi", "nk>Done!"];
-        let mut vis = String::new();
-        let mut th = String::new();
-        for c in chunks {
-            let (v, t) = splitter.push(c);
-            vis.push_str(&v);
-            th.push_str(&t);
-        }
-        let (v, t) = splitter.flush();
-        vis.push_str(&v);
-        th.push_str(&t);
-        assert_eq!(th, "Inspecting file");
-        assert_eq!(vis, "Done!");
-    }
-
-    #[test]
-    fn enforces_approval_policy_and_waiting_flow() {
-        assert!(!tool_requires_approval(PermissionMode::Default, "read_file", false));
-        assert!(tool_requires_approval(PermissionMode::Default, "edit_file", false));
-        assert!(tool_requires_approval(PermissionMode::Default, "run_command", false));
-        assert!(!tool_requires_approval(PermissionMode::AutoApproveEdits, "edit_file", false));
-        assert!(!tool_requires_approval(PermissionMode::AutoApproveEdits, "write_file", false));
-        assert!(tool_requires_approval(PermissionMode::AutoApproveEdits, "run_command", false));
-        assert!(tool_requires_approval(PermissionMode::AutoApproveEdits, "delete_file", false));
-        assert!(!tool_requires_approval(PermissionMode::FullAuto, "run_command", false));
-        assert!(!tool_requires_approval(PermissionMode::Default, "edit_file", true));
-
-        let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        tx.send(ApprovalDecision::AllowAllSession).unwrap();
-        assert_eq!(wait_for_approval(&rx, &cancel), ApprovalDecision::AllowAllSession);
-
-        let (_tx2, rx2) = mpsc::channel();
-        let cancel2 = Arc::new(AtomicBool::new(true));
-        assert_eq!(wait_for_approval(&rx2, &cancel2), ApprovalDecision::Skip);
-    }
-
-    #[test]
-    fn ask_and_plan_modes_only_expose_read_only_tools() {
-        let ask_tools = workspace_tool_definitions_for_mode(ChatMode::Ask);
-        let plan_tools = workspace_tool_definitions_for_mode(ChatMode::Plan);
-        let agent_tools = workspace_tool_definitions_for_mode(ChatMode::Agent);
-
-        assert_eq!(ask_tools.as_array().unwrap().len(), READ_ONLY_TOOL_NAMES.len());
-        assert_eq!(plan_tools.as_array().unwrap().len(), READ_ONLY_TOOL_NAMES.len());
-        assert!(agent_tools.as_array().unwrap().len() >= 34);
-
-        assert!(ChatMode::Ask.is_tool_allowed("read_file"));
-        assert!(ChatMode::Plan.is_tool_allowed("grep_search"));
-        assert!(ChatMode::Ask.is_tool_allowed("workspace_search"));
-        assert!(ChatMode::Plan.is_tool_allowed("search_symbols"));
-        assert!(!ChatMode::Ask.is_tool_allowed("write_file"));
-        assert!(!ChatMode::Plan.is_tool_allowed("run_command"));
-        assert!(ChatMode::Agent.is_tool_allowed("multi_edit"));
-        assert!(ChatMode::Edit.is_tool_allowed("delete_file"));
-        assert!(ChatMode::Agent.is_tool_allowed("apply_patch"));
+        assert_eq!(
+            loaded.models.get("antigravity").map(|models| models.len()),
+            Some(2)
+        );
+        assert_eq!(
+            loaded
+                .models
+                .get("antigravity")
+                .and_then(|models| models.first())
+                .map(|model| model.id.as_str()),
+            Some("gemini-4-neon-high")
+        );
+        assert_eq!(
+            loaded.current_models.get("antigravity").map(String::as_str),
+            Some("gemini-4-neon-high")
+        );
+        assert_eq!(
+            loaded.effort_option_ids.get("antigravity").map(String::as_str),
+            Some("thought_level")
+        );
+        assert_eq!(
+            loaded.effort_options.get("antigravity").map(|options| options.len()),
+            Some(2)
+        );
+        assert_eq!(
+            loaded.effort_current.get("antigravity").map(String::as_str),
+            Some("high")
+        );
+        assert_eq!(
+            loaded.effort_defaults.get("antigravity").map(String::as_str),
+            Some("high")
+        );
     }
 
     #[test]
     fn retry_truncates_assistant_reply_without_duplicating_user_message() {
-        let app = AppState::in_memory();
-        let mut state = ChatState::new(&app);
+        let mut state = ChatState::new();
         state.messages = vec![
             mk_msg("user", "First question", "Agent"),
             mk_msg("assistant", "First answer", "Agent"),
@@ -14204,8 +9601,7 @@ mod tests {
     #[test]
     fn persistent_sessions_roundtrip_and_restore_preserves_active_chat() {
         let dir = tempfile::tempdir().unwrap();
-        let app = AppState::in_memory();
-        let mut state = ChatState::new(&app);
+        let mut state = ChatState::new();
         state.sessions_dir_override = Some(dir.path().to_path_buf());
         state.history_sessions.clear();
 
@@ -14230,403 +9626,12 @@ mod tests {
     }
 
     #[test]
-    fn run_command_honors_cancel_and_timeout_without_hanging() {
-        let dir = tempfile::tempdir().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let sleep_cmd = if cfg!(windows) {
-            "Start-Sleep -Seconds 15"
-        } else {
-            "sleep 15"
-        };
-
-        let start_to = Instant::now();
-        let to_res = run_shell_command_cancellable(
-            sleep_cmd,
-            dir.path(),
-            Duration::from_millis(350),
-            &cancel,
-        );
-        assert!(to_res.is_err());
-        assert!(to_res.unwrap_err().contains("timed out"));
-        assert!(start_to.elapsed() < Duration::from_secs(6));
-
-        let cancel2 = Arc::new(AtomicBool::new(false));
-        let c_clone = Arc::clone(&cancel2);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(180));
-            c_clone.store(true, Ordering::Relaxed);
-        });
-        let start_c = Instant::now();
-        let c_res = run_shell_command_cancellable(
-            sleep_cmd,
-            dir.path(),
-            Duration::from_secs(10),
-            &cancel2,
-        );
-        assert!(c_res.is_err());
-        assert!(c_res.unwrap_err().contains("cancelled"));
-        assert!(start_c.elapsed() < Duration::from_secs(6));
-    }
-
-    #[test]
     fn blocks_path_traversal_outside_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let ok = resolve_workspace_path(dir.path(), "src/main.rs");
         assert!(ok.is_ok());
         let escaped = resolve_workspace_path(dir.path(), "../../etc/passwd");
         assert!(escaped.is_err());
-    }
-
-    #[test]
-    fn file_checkpoints_restore_modified_and_created_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let existing = dir.path().join("lib.rs");
-        let created = dir.path().join("new_mod.rs");
-        std::fs::write(&existing, "fn a() {}\n").unwrap();
-
-        let (tx, rx) = mpsc::channel();
-        let cancel = AtomicBool::new(false);
-        let mut todos = TodoListManager::new();
-        let mut snaps = SnapshotTracker::new();
-
-        {
-            let mut rt = mk_runtime(dir.path(), &mut todos, &mut snaps, &tx, &cancel);
-            let (ok1, _, mut1) = execute_workspace_tool(
-                &mut rt,
-                ChatMode::Agent,
-                "edit_file",
-                &json!({"path": "lib.rs", "target": "fn a() {}", "replacement": "fn b() {}"}),
-            );
-            assert!(ok1 && mut1);
-
-            let (ok2, _, mut2) = execute_workspace_tool(
-                &mut rt,
-                ChatMode::Agent,
-                "write_file",
-                &json!({"path": "new_mod.rs", "content": "pub fn hi() {}\n"}),
-            );
-            assert!(ok2 && mut2);
-        }
-
-        let app = AppState::in_memory();
-        let mut state = ChatState::new(&app);
-        state.stream_rx = Some(rx);
-        let _ = state.poll();
-        assert_eq!(state.edited_file_snapshots().len(), 2);
-
-        let restored = state.restore_all_checkpoints();
-        assert_eq!(restored, 2);
-        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "fn a() {}\n");
-        assert!(!created.exists());
-    }
-
-    #[test]
-    fn rules_loader_compact_todo_and_ssrf_work_end_to_end() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".dardcorrules"), "Always write clean Rust.").unwrap();
-        std::fs::write(dir.path().join("AGENTS.md"), "Run tests before shipping.").unwrap();
-        let (rules_prompt, count) = load_workspace_rules(dir.path(), Some("src/main.rs"));
-        assert!(count >= 2);
-        assert!(rules_prompt.contains("Always write clean Rust."));
-        assert!(rules_prompt.contains("Run tests before shipping."));
-
-        let mut mgr = TodoListManager::new();
-        let (ok, md) = execute_todo_tool(
-            &mut mgr,
-            &json!({
-                "action": "set",
-                "items": [
-                    {"step": "Inspect codebase", "status": "completed"},
-                    {"step": "Implement feature", "status": "in_progress"}
-                ]
-            }),
-        );
-        assert!(ok);
-        assert!(md.contains("[x] **Inspect codebase**"));
-        assert!(md.contains("[/] **Implement feature**"));
-
-        let cancel = AtomicBool::new(false);
-        assert!(safe_web_fetch("http://127.0.0.1:25128/api/settings", 500, &cancel).is_err());
-        assert!(safe_web_fetch("http://169.254.169.254/latest/meta-data/", 500, &cancel).is_err());
-
-        let app = AppState::in_memory();
-        let mut state = ChatState::new(&app);
-        state.sessions_dir_override = Some(dir.path().join("sessions"));
-        for i in 0..8 {
-            state.messages.push(mk_msg(
-                if i % 2 == 0 { "user" } else { "assistant" },
-                &format!("Long turn #{i}: {}", "word ".repeat(80)),
-                "Agent",
-            ));
-        }
-        let before = state.estimated_context_tokens(0);
-        let msg = state.compact_conversation();
-        let after = state.estimated_context_tokens(0);
-        assert!(msg.contains("Compacted"));
-        assert!(after < before);
-        assert_eq!(state.messages.len(), 5);
-    }
-
-    #[test]
-    fn multi_edit_find_files_grep_delete_and_checkpoint_tools_work() {
-        let dir = tempfile::tempdir().unwrap();
-        let src_dir = dir.path().join("src");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        let main_rs = src_dir.join("main.rs");
-        std::fs::write(&main_rs, "fn alpha() {}\nfn beta() {}\n").unwrap();
-        let temp_txt = dir.path().join("temp.txt");
-        std::fs::write(&temp_txt, "disposable").unwrap();
-
-        let (tx, _rx) = mpsc::channel();
-        let cancel = AtomicBool::new(false);
-        let mut todos = TodoListManager::new();
-        let mut snaps = SnapshotTracker::new();
-        let mut rt = mk_runtime(dir.path(), &mut todos, &mut snaps, &tx, &cancel);
-
-        let (ok_me, _, mut_me) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "multi_edit",
-            &json!({
-                "path": "src/main.rs",
-                "edits": [
-                    {"target": "fn alpha() {}", "replacement": "fn alpha_v2() {}"},
-                    {"target": "fn beta() {}", "replacement": "fn beta_v2() {}"}
-                ]
-            }),
-        );
-        assert!(ok_me && mut_me);
-        let updated = std::fs::read_to_string(&main_rs).unwrap();
-        assert!(updated.contains("alpha_v2") && updated.contains("beta_v2"));
-
-        let (ok_ff, ff_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "find_files",
-            &json!({"query": "*.rs"}),
-        );
-        assert!(ok_ff && ff_out.contains("src/main.rs"));
-
-        let (ok_gr, gr_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Plan,
-            "grep_search",
-            &json!({"query": "alpha_v2"}),
-        );
-        assert!(ok_gr && gr_out.contains("alpha_v2"));
-
-        let (ok_blk, blk_msg, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "delete_file",
-            &json!({"path": "temp.txt"}),
-        );
-        assert!(!ok_blk && blk_msg.contains("read-only"));
-        assert!(temp_txt.exists());
-
-        let (ok_del, _, mut_del) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "delete_file",
-            &json!({"path": "temp.txt"}),
-        );
-        assert!(ok_del && mut_del && !temp_txt.exists());
-
-        let (ok_cp, cp_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "create_checkpoint",
-            &json!({"name": "pre-release"}),
-        );
-        assert!(ok_cp && cp_out.contains("pre-release"));
-    }
-
-    #[test]
-    fn apply_patch_and_multi_file_edit_are_atomic_with_checkpoints() {
-        let dir = tempfile::tempdir().unwrap();
-        let src_dir = dir.path().join("src");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        let a_rs = src_dir.join("a.rs");
-        let b_rs = src_dir.join("b.rs");
-        let drop_txt = dir.path().join("drop.txt");
-        std::fs::write(&a_rs, "pub fn one() -> i32 {\n    1\n}\n").unwrap();
-        std::fs::write(&b_rs, "pub fn two() -> i32 {\n    2\n}\n").unwrap();
-        std::fs::write(&drop_txt, "old\n").unwrap();
-
-        let (tx, _rx) = mpsc::channel();
-        let cancel = AtomicBool::new(false);
-        let mut todos = TodoListManager::new();
-        let mut snaps = SnapshotTracker::new();
-        let mut rt = mk_runtime(dir.path(), &mut todos, &mut snaps, &tx, &cancel);
-
-        let (ok_fail, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "multi_edit",
-            &json!({
-                "replacements": [
-                    {"filePath": "src/a.rs", "oldString": "    1", "newString": "    10"},
-                    {"filePath": "src/b.rs", "oldString": "NON_EXISTENT", "newString": "    20"}
-                ]
-            }),
-        );
-        assert!(!ok_fail);
-        assert_eq!(
-            std::fs::read_to_string(&a_rs).unwrap(),
-            "pub fn one() -> i32 {\n    1\n}\n"
-        );
-
-        let (ok_mf, _, mut_mf) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "multi_edit",
-            &json!({
-                "replacements": [
-                    {"filePath": "src/a.rs", "oldString": "    1", "newString": "    10"},
-                    {"filePath": "src/b.rs", "oldString": "    2", "newString": "    20"}
-                ]
-            }),
-        );
-        assert!(ok_mf && mut_mf);
-        assert!(std::fs::read_to_string(&a_rs).unwrap().contains("10"));
-        assert!(std::fs::read_to_string(&b_rs).unwrap().contains("20"));
-
-        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@ -1,3 +1,3 @@\n-    10\n+    99\n*** Add File: src/added.rs\n+pub fn added() {}\n*** Delete File: drop.txt\n*** End Patch";
-        let (ok_p, p_out, mut_p) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "apply_patch",
-            &json!({"input": patch, "explanation": "Update a.rs, add added.rs, delete drop.txt"}),
-        );
-        assert!(ok_p && mut_p, "patch output: {p_out}");
-        assert!(std::fs::read_to_string(&a_rs).unwrap().contains("99"));
-        assert!(src_dir.join("added.rs").exists());
-        assert!(!drop_txt.exists());
-    }
-
-    #[test]
-    fn workspace_search_project_structure_symbols_memory_and_edit_extras_work() {
-        let dir = tempfile::tempdir().unwrap();
-        let src_dir = dir.path().join("src");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        std::fs::write(
-            src_dir.join("engine.rs"),
-            "pub struct QuantumRouter {}\npub fn dispatch_quantum_packet() {}\nlet x = 1;\nlet y = 1;\n",
-        )
-        .unwrap();
-        std::fs::write(src_dir.join("config.toml"), "[package\nname = \"bad\"\n").unwrap();
-        std::fs::write(src_dir.join("ok.json"), "{\"ok\": true}\n").unwrap();
-
-        let (tx, _rx) = mpsc::channel();
-        let cancel = AtomicBool::new(false);
-        let mut todos = TodoListManager::new();
-        let mut snaps = SnapshotTracker::new();
-        let mut rt = mk_runtime(dir.path(), &mut todos, &mut snaps, &tx, &cancel);
-
-        let (ok_ws, ws_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "workspace_search",
-            &json!({"query": "quantum packet", "max_results": 5}),
-        );
-        assert!(ok_ws && ws_out.contains("src/engine.rs"));
-
-        let (ok_tree, tree_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "read_project_structure",
-            &json!({"max_depth": 3}),
-        );
-        assert!(ok_tree && tree_out.contains("engine.rs"));
-
-        let (ok_sym, sym_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "search_symbols",
-            &json!({"query": "Quantum"}),
-        );
-        assert!(ok_sym && sym_out.contains("QuantumRouter") && sym_out.contains("dispatch_quantum_packet"));
-
-        let (ok_glob, glob_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "find_files",
-            &json!({"query": "src/**/*.{rs,toml}"}),
-        );
-        assert!(ok_glob && glob_out.contains("src/engine.rs") && glob_out.contains("src/config.toml"));
-
-        let (ok_diag_ok, diag_ok_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "get_diagnostics",
-            &json!({"path": "src/ok.json", "run_cargo": false}),
-        );
-        assert!(ok_diag_ok && !diag_ok_out.contains("TOML error"));
-
-        let (ok_diag_bad, diag_bad_out, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "get_diagnostics",
-            &json!({"path": "src/config.toml", "run_cargo": false}),
-        );
-        assert!(ok_diag_bad && diag_bad_out.contains("TOML error"));
-
-        let (ok_mem_c, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "memory",
-            &json!({"command": "create", "key": "arch", "content": "Uses Rust egui"}),
-        );
-        assert!(ok_mem_c);
-        let (ok_mem_v, mem_v, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "memory",
-            &json!({"command": "view", "key": "arch"}),
-        );
-        assert!(ok_mem_v && mem_v.contains("Uses Rust egui"));
-        let (ok_mem_ro, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "memory",
-            &json!({"command": "delete", "key": "arch"}),
-        );
-        assert!(!ok_mem_ro);
-        let (ok_mem_r, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "memory",
-            &json!({"command": "replace", "key": "arch", "old_str": "egui", "new_str": "pure Rust"}),
-        );
-        assert!(ok_mem_r);
-        let (ok_mem_v2, mem_v2, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "memory",
-            &json!({"command": "view", "key": "arch"}),
-        );
-        assert!(ok_mem_v2 && mem_v2.contains("pure Rust"));
-
-        let (ok_ra, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "edit_file",
-            &json!({"path": "src/engine.rs", "target": "= 1;", "replacement": "= 7;", "replace_all": true}),
-        );
-        assert!(ok_ra);
-        let eng_txt = std::fs::read_to_string(src_dir.join("engine.rs")).unwrap();
-        assert_eq!(eng_txt.matches("= 7;").count(), 2);
-
-        let (ok_ins, _, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "edit_file",
-            &json!({"path": "src/engine.rs", "insert_line": 1, "replacement": "pub const V: u32 = 1;"}),
-        );
-        assert!(ok_ins);
-        assert!(std::fs::read_to_string(src_dir.join("engine.rs"))
-            .unwrap()
-            .starts_with("pub const V: u32 = 1;"));
     }
 
     #[test]
@@ -14660,109 +9665,6 @@ mod tests {
     }
 
     #[test]
-    fn renders_chat_panel_dark_and_light_with_all_widgets() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("demo.rs");
-        std::fs::write(&file, "fn main() {}\n").unwrap();
-        let router = AppState::in_memory();
-        let mut state = ChatState::new(&router);
-        state.sessions_dir_override = Some(dir.path().join("sessions"));
-        state.history_sessions.clear();
-        state.mode = ChatMode::Plan;
-        state.set_selection_text(Some("fn main() {}".into()));
-        state.context_chips.push(ContextChip::Git);
-        state.todo_items.push(TodoItem {
-            id: "task_1".into(),
-            step: "Verify UI layout".into(),
-            status: TodoStatus::InProgress,
-            explanation: None,
-        });
-        state.edited_files.push(FileCheckpointEntry {
-            abs_path: file.clone(),
-            rel_path: "demo.rs".into(),
-            existed_before: true,
-            original_content: Some("fn old() {}\n".into()),
-            current_content: Some("fn main() {}\n".into()),
-            added_lines: 1,
-            removed_lines: 1,
-        });
-        state.edited_files_expanded = true;
-        let (tx, _rx) = mpsc::channel();
-        state.pending_approval = Some(PendingApproval {
-            call_id: "c1".into(),
-            tool_name: "run_command".into(),
-            summary: "Run cargo test".into(),
-            preview: "cargo test".into(),
-            caution: None,
-            risk: ToolRiskBadge::Medium,
-            responder: tx,
-        });
-        state.messages.push(mk_msg("user", "Plan the refactor", "Plan"));
-        state.messages.push(ChatMessage {
-            role: "assistant".into(),
-            content: "## Plan\n- Update `demo.rs` with **clean** *italic* ~~old~~ [link](demo.rs).\n| A | B |\n|---|---|\n| 1 | 2 |\n```rust\nfn main() {}\n```\n```bash\ncargo test\n```".into(),
-            tools: vec![ToolRunCard {
-                name: "read_file".into(),
-                args_preview: "{\"path\":\"demo.rs\"}".into(),
-                args_full: "{\"path\":\"demo.rs\"}".into(),
-                finished: true,
-                ok: true,
-                summary: "Lines 1 total".into(),
-                started_at_ms: 1000,
-                elapsed_ms: Some(120),
-                file_path: Some("demo.rs".into()),
-                added_lines: 0,
-                removed_lines: 0,
-            }],
-            thinking: "Inspecting demo.rs first.".into(),
-            thinking_duration_ms: Some(2000),
-            parts: vec![
-                ChatPart::Thinking {
-                    text: "Inspecting demo.rs first.".into(),
-                    duration_ms: Some(2000),
-                },
-                ChatPart::ToolCall(0),
-                ChatPart::Markdown("## Plan\n- [x] Done\n- [ ] Next\n1. First step".into()),
-            ],
-            mode_tag: "Plan".into(),
-            handoffs: Vec::new(),
-            feedback: None,
-        });
-
-        let ctx = egui::Context::default();
-        crate::theme::configure_fonts(&ctx);
-        let dark_pal = ThemePalette::dardcor_default();
-        let light_theme = dardcor_extensions::THEMES
-            .iter()
-            .find(|t| !t.dark)
-            .unwrap();
-        let light_pal = ThemePalette::from_theme(light_theme);
-
-        for pal in [dark_pal, light_pal] {
-            for prompt in ["", "@", "/"] {
-                state.prompt = prompt.to_string();
-                let _ = ctx.run(Default::default(), |ctx| {
-                    egui::SidePanel::right("chat_test_panel")
-                        .exact_width(360.0)
-                        .show(ctx, |ui| {
-                            let _ = state.render(
-                                ui,
-                                ChatRenderCtx {
-                                    router_state: &router,
-                                    router_port: 25128,
-                                    workspace_root: dir.path(),
-                                    active_file_info: Some((file.clone(), "fn main() {}\n".into())),
-                                    logos: None,
-                                    palette: &pal,
-                                },
-                            );
-                        });
-                });
-            }
-        }
-    }
-
-    #[test]
     fn composer_popup_guard_only_blocks_matching_slash_and_mentions() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src_demo.rs");
@@ -14778,71 +9680,6 @@ mod tests {
     }
 
     #[test]
-    fn grouped_models_includes_opencode_free_and_skips_retired_default() {
-        let router = AppState::in_memory();
-        router
-            .store
-            .update_settings(json!({ "defaultModel": "opencode/beam-free" }));
-        let models = available_models(&router);
-        assert!(models.iter().any(|m| m == "opencode/mimo-v2.6-flash-free"));
-        assert!(models.iter().any(|m| m == "opencode/big-pickle"));
-        assert!(models.iter().any(|m| m == "opencode/tinsel-alpha-free"));
-        assert!(!models.iter().any(|m| m == "opencode/beam-free"));
-
-        let chat = ChatState::new(&router);
-        assert_ne!(chat.model, "opencode/beam-free");
-        assert!(
-            models.contains(&chat.model),
-            "initial model '{}' should be in active catalog",
-            chat.model
-        );
-    }
-
-    #[test]
-    fn parse_sse_line_and_http_error_extract_details() {
-        let parsed = parse_sse_line(r#"data: {"error":{"message":"FreeUsageLimitError"}}"#);
-        assert_eq!(parsed.error.as_deref(), Some("FreeUsageLimitError"));
-        let msg = format_http_status_error(
-            429,
-            r#"{"error":{"message":"Free usage limit reached"}}"#,
-        );
-        assert_eq!(msg, "HTTP 429: Free usage limit reached");
-    }
-
-    #[test]
-    fn test_inline_context_mentions_and_hash_refs() {
-        let dir = tempfile::tempdir().unwrap();
-        let src_dir = dir.path().join("src");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        std::fs::write(
-            src_dir.join("lib.rs"),
-            "line1\nline2\nline3\nline4\nline5\nline6\nline7\n",
-        )
-        .unwrap();
-
-        let editor_ctx = EditorContextSnapshot {
-            selection_text: Some("let x = 42;".into()),
-            problems_summary: Some("[Error] main.rs:1:1 bad\n[Warning] main.rs:2:1 warn".into()),
-            terminal_output: Some("cargo test ok".into()),
-            git_summary: Some("Branch: main".into()),
-        };
-
-        let expanded = expand_inline_context_mentions(
-            "Check @file:src/lib.rs#L1-L5 and #codebase and @problems:errors and #terminalLastCommand",
-            dir.path(),
-            &editor_ctx,
-            "exit code 0",
-        );
-        assert!(expanded.contains("line1"));
-        assert!(expanded.contains("line5"));
-        assert!(!expanded.contains("line7"));
-        assert!(expanded.contains("src/lib.rs") || expanded.contains("lib.rs"));
-        assert!(expanded.contains("[Error] main.rs:1:1 bad"));
-        assert!(!expanded.contains("[Warning] main.rs:2:1 warn"));
-        assert!(expanded.contains("exit code 0"));
-    }
-
-    #[test]
     fn test_slash_commands_init_and_security_review() {
         let dir = tempfile::tempdir().unwrap();
         let prompts = discover_workspace_prompts(dir.path());
@@ -14851,8 +9688,7 @@ mod tests {
         assert!(prompts.iter().any(|p| p.command == "/chronicle-standup"));
         assert!(prompts.iter().any(|p| p.command == "/chronicle-tips"));
 
-        let router = AppState::in_memory();
-        let mut state = ChatState::new(&router);
+        let mut state = ChatState::new();
         state.cached_prompts = prompts;
         let init_out = state.expand_slash_submission("/init");
         assert!(!init_out.is_empty());
@@ -14861,316 +9697,5 @@ mod tests {
         let sec_out = state.expand_slash_submission("/security-review auth module");
         assert!(sec_out.to_ascii_lowercase().contains("security"));
         assert!(sec_out.contains("auth module"));
-    }
-
-    #[test]
-    fn test_web_fetch_requires_approval_in_default_mode() {
-        assert!(tool_requires_approval(
-            PermissionMode::Default,
-            "web_fetch",
-            false
-        ));
-        assert!(tool_requires_approval(
-            PermissionMode::Default,
-            "web_search",
-            false
-        ));
-        assert!(tool_requires_approval(
-            PermissionMode::AutoApproveEdits,
-            "web_fetch",
-            false
-        ));
-        assert!(!tool_requires_approval(
-            PermissionMode::FullAuto,
-            "web_fetch",
-            false
-        ));
-
-        let prefixes = vec!["cargo test".to_string(), "git status".to_string()];
-        let empty_set = HashSet::new();
-        assert!(!tool_call_requires_approval_with_prefixes(
-            PermissionMode::Default,
-            "run_command",
-            &json!({ "command": "cargo test -p dardcor-editor" }),
-            false,
-            &empty_set,
-            &prefixes,
-        ));
-        assert!(tool_call_requires_approval_with_prefixes(
-            PermissionMode::Default,
-            "run_command",
-            &json!({ "command": "rm -rf /tmp/foo" }),
-            false,
-            &empty_set,
-            &prefixes,
-        ));
-    }
-
-    #[test]
-    fn test_skill_tool_execution_and_ignore_safety() {
-        let dir = tempfile::tempdir().unwrap();
-        let skill_dir = dir.path().join(".dardcor").join("skills").join("demo-skill");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: demo-skill\ndescription: Demo\n---\nAlways run cargo test.\n",
-        )
-        .unwrap();
-        std::fs::write(dir.path().join(".dardcorignore"), "secret.txt\n").unwrap();
-        std::fs::write(dir.path().join("secret.txt"), "top secret").unwrap();
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut tracker = SnapshotTracker::new();
-        let mut todos = TodoListManager::new();
-        let (send_tx, _send_rx) = mpsc::channel();
-        let mut rt = AgentToolRuntime {
-            root: dir.path(),
-            todos: &mut todos,
-            snapshots: &mut tracker,
-            send: &send_tx,
-            cancel: &cancel,
-            router_port: 0,
-            auth_key: None,
-            model: "",
-            last_added_lines: 0,
-            last_removed_lines: 0,
-            last_file_path: None,
-        };
-
-        let (ok_skill, out_skill, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "skill",
-            &json!({ "name": "demo-skill" }),
-        );
-        assert!(ok_skill);
-        assert!(out_skill.contains("Always run cargo test."));
-
-        let (ok_ignored, out_ignored, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Ask,
-            "read_file",
-            &json!({ "path": "secret.txt" }),
-        );
-        assert!(!ok_ignored);
-        assert!(out_ignored.to_ascii_lowercase().contains("ignored"));
-
-        let (ok_bin, out_bin, _) = execute_workspace_tool(
-            &mut rt,
-            ChatMode::Agent,
-            "write_file",
-            &json!({ "path": "bin.dat", "content": "abc\0def" }),
-        );
-        assert!(!ok_bin);
-        assert!(out_bin.to_ascii_lowercase().contains("null") || out_bin.to_ascii_lowercase().contains("binary"));
-    }
-
-    #[test]
-    fn test_model_capabilities_fork_feedback_diff_preview_and_voice_toggle() {
-        let state_app = AppState::in_memory();
-        let mut chat = ChatState::new(&state_app);
-        let dir = tempfile::tempdir().unwrap();
-        chat.sessions_dir_override = Some(dir.path().to_path_buf());
-
-        let caps_gpt = infer_model_capabilities("openai/gpt-4o", None);
-        assert!(caps_gpt.vision);
-        assert!(caps_gpt.tools);
-        assert!(!caps_gpt.reasoning);
-
-        let caps_r1 = infer_model_capabilities("deepseek/deepseek-r1", None);
-        assert!(caps_r1.reasoning);
-        assert!(caps_r1.tools);
-
-        chat.populate_model_info_from_json(&json!({
-            "data": [{
-                "id": "custom/model-x",
-                "capabilities": { "vision": true, "tools": false, "reasoning": true }
-            }]
-        }));
-        let caps_cached =
-            infer_model_capabilities("custom/model-x", chat.model_info_cache.get("custom/model-x"));
-        assert!(caps_cached.vision);
-        assert!(!caps_cached.tools);
-        assert!(caps_cached.reasoning);
-
-        chat.thread_title = "Main Thread".into();
-        chat.messages.push(mk_msg("user", "Q1", "Agent"));
-        chat.messages.push(mk_msg("assistant", "A1", "Agent"));
-        chat.messages.push(mk_msg("user", "Q2", "Agent"));
-        chat.messages.push(mk_msg("assistant", "A2", "Agent"));
-
-        chat.messages[1].feedback = Some(MessageFeedback::Up);
-        assert_eq!(chat.messages[1].feedback, Some(MessageFeedback::Up));
-
-        let initial_hist = chat.history_sessions.len();
-        assert!(chat.fork_chat_from(1));
-        assert_eq!(chat.messages.len(), 2);
-        assert!(chat.thread_title.starts_with("Fork: "));
-        assert_eq!(chat.history_sessions.len(), initial_hist + 1);
-        assert_eq!(chat.history_sessions[0].messages.len(), 4);
-
-        let target_file = dir.path().join("sample.rs");
-        std::fs::write(&target_file, "fn old() {}\n").unwrap();
-        match build_apply_diff_preview(Some(&target_file), "fn new() {}\n") {
-            ChatExtraAction::OpenDiff { title, diff_body } => {
-                assert!(title.contains("sample.rs"));
-                assert!(diff_body.contains("-fn old() {}"));
-                assert!(diff_body.contains("+fn new() {}"));
-            }
-            _ => panic!("expected OpenDiff"),
-        }
-
-        chat.toggle_voice_input();
-        assert!(!chat.voice_listening);
-        let actions = chat.take_extra_actions();
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, ChatExtraAction::StatusMessage(_))));
-    }
-
-    #[test]
-    fn test_v1_parity_scroll_diff_todo_carousel_and_skip() {
-        assert!(is_scroll_at_bottom(0.0, 200.0, 400.0));
-        assert!(is_scroll_at_bottom(590.0, 1000.0, 400.0));
-        assert!(!is_scroll_at_bottom(300.0, 1000.0, 400.0));
-
-        let edit_diff = extract_tool_diff_lines(
-            "edit_file",
-            r#"{"path":"a.rs","old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 10;"}"#,
-            "",
-        );
-        assert!(edit_diff.contains(&('-', "let a = 1;".to_string())));
-        assert!(edit_diff.contains(&('-', "let b = 2;".to_string())));
-        assert!(edit_diff.contains(&('+', "let a = 10;".to_string())));
-
-        let write_diff = extract_tool_diff_lines(
-            "write_file",
-            r#"{"path":"b.rs","content":"fn main() {}\n"}"#,
-            "",
-        );
-        assert!(write_diff.contains(&('+', "fn main() {}".to_string())));
-
-        let patch_diff = extract_tool_diff_lines(
-            "apply_patch",
-            r#"{"patch":"@@ -1,1 +1,1 @@\n-old\n+new"}"#,
-            "",
-        );
-        assert!(patch_diff.contains(&('@', "@@ -1,1 +1,1 @@".to_string())));
-        assert!(patch_diff.contains(&('-', "old".to_string())));
-        assert!(patch_diff.contains(&('+', "new".to_string())));
-
-        assert_eq!(
-            cycle_todo_status(TodoStatus::NotStarted),
-            TodoStatus::InProgress
-        );
-        assert_eq!(
-            cycle_todo_status(TodoStatus::InProgress),
-            TodoStatus::Completed
-        );
-        assert_eq!(
-            cycle_todo_status(TodoStatus::Completed),
-            TodoStatus::NotStarted
-        );
-
-        assert_eq!(approval_decline_label(""), "Skip");
-        assert_eq!(approval_decline_label("   "), "Skip");
-        assert_eq!(approval_decline_label("Use a safer command"), "Reject");
-
-        let (tx, _rx) = mpsc::channel();
-        let mut pq = PendingUserQuestion::from_items(
-            "q1".to_string(),
-            vec![
-                UserQuestionItem {
-                    question: "Pick targets".to_string(),
-                    options: vec!["Web".to_string(), "CLI".to_string()],
-                    multi_select: true,
-                },
-                UserQuestionItem {
-                    question: "Confirm?".to_string(),
-                    options: vec!["Yes".to_string(), "No".to_string()],
-                    multi_select: false,
-                },
-            ],
-            tx,
-        );
-        assert_eq!(pq.questions.len(), 2);
-        assert_eq!(pq.current_idx, 0);
-        pq.toggle_option(0, 0);
-        pq.toggle_option(0, 1);
-        pq.next_question();
-        assert_eq!(pq.current_idx, 1);
-        pq.toggle_option(1, 0);
-        let formatted = pq.format_answers();
-        assert!(formatted.contains("Web, CLI"));
-        assert!(formatted.contains("Yes"));
-    }
-
-    #[test]
-    fn test_v1_parity_sse_usage_context_title_error_and_markdown() {
-        let usage_delta = parse_sse_line(
-            r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}"#,
-        );
-        let usage = usage_delta.usage.expect("expected usage telemetry");
-        assert_eq!(usage.prompt_tokens, 120);
-        assert_eq!(usage.completion_tokens, 45);
-        assert_eq!(usage.total_tokens, 165);
-
-        let title = generate_semantic_title("please help me fix the authentication bug in login.rs!");
-        assert!(!title.is_empty());
-        assert_ne!(title, title.to_ascii_uppercase());
-        assert!(title.contains("Authentication") || title.contains("authentication"));
-        assert!(!title.to_ascii_lowercase().starts_with("please"));
-
-        let router = AppState::in_memory();
-        let mut chat = ChatState::new(&router);
-        let dir = tempfile::tempdir().unwrap();
-        let attached = dir.path().join("extra.rs");
-        std::fs::write(&attached, "pub fn hello_world() { println!(\"hi\"); }\n".repeat(10)).unwrap();
-        let base_tokens = chat.estimated_context_tokens(0);
-        chat.attached_files.push(attached);
-        chat.attached_images.push(dir.path().join("img.png"));
-        chat.context_chips.push(ContextChip::Git);
-        chat.messages.push(ChatMessage {
-            role: "assistant".to_string(),
-            content: "ok".to_string(),
-            tools: vec![ToolRunCard {
-                name: "read_file".to_string(),
-                args_preview: "a.rs".to_string(),
-                args_full: r#"{"path":"a.rs","extra":"long payload here for token count"}"#.to_string(),
-                finished: true,
-                ok: true,
-                summary: "ok".to_string(),
-                started_at_ms: 0,
-                elapsed_ms: Some(1),
-                file_path: None,
-                added_lines: 0,
-                removed_lines: 0,
-            }],
-            thinking: String::new(),
-            thinking_duration_ms: None,
-            parts: Vec::new(),
-            mode_tag: "Agent".to_string(),
-            handoffs: Vec::new(),
-            feedback: None,
-        });
-        let rich_tokens = chat.estimated_context_tokens(0);
-        assert!(rich_tokens > base_tokens + 200);
-
-        chat.last_error_banner = None;
-        let (tx, rx) = mpsc::channel();
-        chat.stream_rx = Some(rx);
-        let _ = tx.send(ChatStreamEvent::Error("HTTP 502: Bad Gateway".to_string()));
-        let err = chat.poll();
-        assert_eq!(err.as_deref(), Some("HTTP 502: Bad Gateway"));
-        assert_eq!(
-            chat.last_error_banner.as_deref(),
-            Some("HTTP 502: Bad Gateway")
-        );
-        assert!(!chat.messages.last().unwrap().content.contains("[Error:"));
-
-        let spans = parse_markdown_inline_spans("This is __bold__ and _italic_ and snake_case_name");
-        assert!(spans.contains(&MdSpan::Bold("bold".to_string())));
-        assert!(spans.contains(&MdSpan::Italic("italic".to_string())));
-        assert!(spans.iter().any(|s| matches!(s, MdSpan::Text(t) if t.contains("snake_case_name"))));
     }
 }

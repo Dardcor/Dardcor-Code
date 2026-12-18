@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align2, Color32, Pos2, RichText, Rounding, ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +262,8 @@ pub struct DebugPanelState {
     pub watch_open: bool,
     pub call_stack_open: bool,
     pub launch_configs: Vec<LaunchConfig>,
+    pub targets_cache_root: Option<PathBuf>,
+    pub targets_cache: Vec<LaunchTarget>,
     pub selected_launch_idx: Option<usize>,
     pub launch_loaded_root: Option<PathBuf>,
     pub variables: Vec<DebugVariable>,
@@ -288,6 +291,8 @@ impl DebugPanelState {
             watch_open: true,
             call_stack_open: true,
             launch_configs: Vec::new(),
+            targets_cache_root: None,
+            targets_cache: Vec::new(),
             selected_launch_idx: None,
             launch_loaded_root: None,
             variables: Vec::new(),
@@ -372,9 +377,13 @@ impl DebugPanelState {
         let mut actions = Vec::new();
         let time = ui.ctx().input(|i| i.time);
         if is_running {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
-        let targets = LaunchTarget::detect_for_workspace(root);
+        if self.targets_cache_root.as_deref() != Some(root) {
+            self.targets_cache = LaunchTarget::detect_for_workspace(root);
+            self.targets_cache_root = Some(root.to_path_buf());
+        }
+        let targets = self.targets_cache.clone();
         if !targets.contains(&self.selected_target) {
             if let Some(&first) = targets.first() {
                 self.selected_target = first;
@@ -628,6 +637,7 @@ impl DebugPanelState {
         ScrollArea::vertical()
             .id_salt("debug_panel_scroll")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 if section_bar(
                     ui,

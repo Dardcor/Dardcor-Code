@@ -10,49 +10,12 @@ use dardcor_agent_engine::{
     WorkspaceIndex,
 };
 use dardcor_code::DardcorCodeUnified;
-use dardcor_desktop::{DardcorApp, WindowConfig};
-use dardcor_mitm::{CaManager, MitmProxy, ProxyConfig};
-use dardcor_router::{create_router, create_router_with_state, AppState};
 use dardcor_tools::{
     CommandRunner, DirectoryTreeScanner, FsTools, GitInspector, PatchParser, TodoListManager,
     TreeScannerOptions,
 };
 use std::env;
-use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
-
-fn parse_port(args: &[String]) -> u16 {
-    for i in 0..args.len() {
-        if args[i] == "--port" {
-            if let Some(p) = args.get(i + 1).and_then(|s| s.parse::<u16>().ok()) {
-                return p;
-            }
-        }
-    }
-    env::var("PORT")
-        .or_else(|_| env::var("DARDCOR_PORT"))
-        .or_else(|_| env::var("DARDCOR_ROUTER_PORT"))
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(25128)
-}
-
-async fn bind_router_listener(preferred_port: u16) -> std::io::Result<(tokio::net::TcpListener, u16)> {
-    let preferred = SocketAddr::from(([127, 0, 0, 1], preferred_port));
-    match tokio::net::TcpListener::bind(preferred).await {
-        Ok(listener) => {
-            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(preferred_port);
-            Ok((listener, actual))
-        }
-        Err(_) => {
-            let fallback = SocketAddr::from(([127, 0, 0, 1], 0));
-            let listener = tokio::net::TcpListener::bind(fallback).await?;
-            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(preferred_port);
-            Ok((listener, actual))
-        }
-    }
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
@@ -70,8 +33,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Usage: dardcor-code [FILE|DIRECTORY] or dardcor-code [OPTIONS] [COMMAND]");
         println!();
         println!("Commands:");
-        println!("  router                    Run the native 143-provider AI router on port 25128");
-        println!("  mitm                      Run the transparent AI MITM proxy + X.509 CA");
         println!("  smart-edit <f> <s> <r>    Perform 9-layer fuzzy replacement on a file");
         println!("  grep <dir> <pattern>      Search text recursively across files");
         println!("  checkpoint create <msg>   Create a git plumbing workspace snapshot");
@@ -80,7 +41,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  review [diff_file]        Perform automated AI code review on git diff or patch");
         println!("  diagnose <error_file>     Parse compiler diagnostics and generate repair prompt");
         println!("  commit                    Generate Conventional Commit message from staged git diff");
-        println!("  tunnel <cloudflare|tail>  Start native background secure tunnel");
         println!("  rules [dir]               Discover and format workspace rules");
         println!("  search <query> [limit]    Run BM25 search across workspace files");
         println!("  tree [dir] [depth]        Display project directory tree structure");
@@ -93,57 +53,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  prompt-parse <file>       Parse YAML front matter in prompt/agent/instruction file");
         println!();
         println!("Options:");
-        println!("  --router, --server        Start embedded AI router only");
-        println!("  --web [directory]         Serve the browser workbench");
-        println!("  --mitm                    Start MITM proxy only");
-        println!("  --port <PORT>             Specify port (default: 25128)");
         println!("  -v, --version             Print version information");
         println!("  -h, --help                Print help information");
         return Ok(());
     }
 
-    let port = parse_port(&args);
+    if let Some(removed) = args.get(1) {
+        if [
+            "router", "mitm", "tunnel", "--router", "--server", "--mitm", "--web",
+        ]
+        .contains(&removed.as_str())
+        {
+            return Err(format!(
+                "Subcommand '{}' telah dihapus: Dardcor Code sekarang memakai agent ACP lokal, bukan router internal.",
+                removed
+            )
+            .into());
+        }
+    }
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-
-    if args
-        .iter()
-        .any(|a| a == "router" || a == "--router" || a == "--server")
-    {
-        let app = create_router();
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind(addr).await?;
-            println!(
-                "[Dardcor Code] Native Rust AI Router (143 providers) listening on http://{}",
-                addr
-            );
-            axum::serve(listener, app).await?;
-            Ok::<(), Box<dyn std::error::Error>>(())
-        })?;
-        return Ok(());
-    }
-
-    if args.iter().any(|a| a == "mitm" || a == "--mitm") {
-        let cert = CaManager::generate_self_signed("Dardcor Code Local CA");
-        let ca_dir = dardcor_router::store::default_data_dir().join("mitm");
-        let _ = CaManager::save_to_dir(&cert, &ca_dir);
-        let cfg = ProxyConfig {
-            router_target_port: port,
-            ..Default::default()
-        };
-        let proxy = Arc::new(MitmProxy::new(cfg));
-        rt.block_on(async {
-            let bound = proxy.serve_background().await?;
-            println!("[Dardcor Code] MITM Proxy listening on http://{} -> 127.0.0.1:{}", bound, port);
-            println!("[Dardcor Code] Local CA written to {}", ca_dir.display());
-            tokio::signal::ctrl_c().await?;
-            proxy.stop();
-            Ok::<(), Box<dyn std::error::Error>>(())
-        })?;
-        return Ok(());
-    }
 
     if args.len() >= 5 && args[1] == "smart-edit" {
         let file_path = &args[2];
@@ -232,23 +163,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let diff = rt.block_on(CommandRunner::execute("git diff --cached", &cwd, 5000))?;
         let proposal = CommitGenEngine::deduce_from_changed_files(&files, &diff.stdout);
         println!("{}", proposal.to_formatted_message());
-        return Ok(());
-    }
-
-    if args.len() >= 2 && args[1] == "tunnel" {
-        let t_type = args.get(2).map(|s| s.as_str()).unwrap_or("cloudflare");
-        let mgr = dardcor_router::tunnel::TunnelManager::new(port);
-        let status = rt.block_on(async {
-            if t_type == "tailscale" {
-                mgr.start_tailscale_serve().await
-            } else {
-                mgr.start_cloudflare_tunnel(None).await
-            }
-        });
-        match status {
-            Ok(st) => println!("{}", serde_json::to_string_pretty(&st)?),
-            Err(e) => eprintln!("Tunnel failed: {}", e),
-        }
         return Ok(());
     }
 
@@ -370,36 +284,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    if args.get(1).is_some_and(|arg| arg == "--web") {
-        let root = args.get(2).filter(|arg| !arg.starts_with('-')).map(PathBuf::from).unwrap_or(env::current_dir()?);
-        return rt.block_on(DardcorApp::new(WindowConfig::default(), port).with_workspace(root).run_blocking());
-    }
-
-    let router_state = AppState::open_default();
-    let (listener, actual_port) = rt.block_on(bind_router_listener(port))?;
-    let bg_state = router_state.clone();
-    let sync_state = router_state.clone();
-    rt.spawn(async move {
-        tokio::spawn(dardcor_router::upstream::sync_live_models_once(sync_state));
-        let app = create_router_with_state(bg_state);
-        let _ = axum::serve(listener, app).await;
-    });
-
-    dardcor_editor::run_with_router(Some(workspace), router_state, actual_port)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn bind_router_listener_falls_back_when_port_occupied() {
-        let occupied = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .await
-            .unwrap();
-        let busy_port = occupied.local_addr().unwrap().port();
-        let (_listener, bound_port) = bind_router_listener(busy_port).await.unwrap();
-        assert_ne!(bound_port, busy_port);
-        assert!(bound_port > 0);
-    }
+    dardcor_editor::run(Some(workspace))
 }

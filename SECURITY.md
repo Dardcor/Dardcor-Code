@@ -50,13 +50,14 @@ To help us assess and resolve the issue quickly, please provide:
 Dardcor Code is engineered with a privacy-first, local-execution architecture:
 
 ### 1. Local AI Credential Isolation
-- API keys, access tokens, and custom endpoint configurations (e.g., OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Ollama) are stored exclusively on your local storage device under the user configuration directory (`~/.dardcor/provider/`).
-- Credentials are never transmitted to Dardcor servers, analytics backends, or third-party telemetric aggregators.
-- All outbound AI inference requests are made directly from your machine to your chosen provider or local model runtime.
+- Dardcor Code does not store provider API keys, access tokens, or custom endpoint credentials. There is no provider credential store belonging to Dardcor.
+- Each external ACP agent manages its own sign-in and credentials in its own storage; Dardcor Code does not collect or persist them.
+- Credentials are never transmitted to Dardcor servers, analytics backends, or third-party telemetric aggregators by Dardcor Code.
 
-### 2. Loopback AI Router Isolation
-- The internal AI routing daemon (`.dardcor-router`) binds exclusively to the local loopback interface (`127.0.0.1:25128`).
-- The router does not bind to `0.0.0.0` or external network adapters, preventing unauthorized machines on the local network or internet from querying the router or reading provider configuration.
+### 2. Local-Only Agent Processes (ACP)
+- No daemon listens for agents. The editor spawns a detected local ACP agent as a child process and communicates with it over stdio JSON-RPC.
+- Permission requests for edits and commands are loaded through the editor's approval UI; filesystem and terminal requests from the agent are served by the editor, with filesystem access constrained to the workspace.
+- Provider credentials are managed by the spawned agent itself (its own sign-in and storage), not by Dardcor Code.
 
 ### 3. Electron Sandboxing & IPC Hygiene
 - The desktop shell enforces `contextIsolation: true` across renderer processes.

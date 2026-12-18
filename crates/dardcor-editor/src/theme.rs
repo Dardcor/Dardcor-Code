@@ -201,12 +201,12 @@ impl ThemePalette {
         } else {
             Color32::from_rgb(36, 36, 42)
         };
-        let accent = parse_hex_color(theme.accent, Color32::from_rgb(124, 77, 255));
+        let accent = parse_hex_color(theme.accent, Color32::from_rgb(82, 82, 91));
         let editor = parse_hex_color(theme.editor, fb_bg);
         let sidebar = parse_hex_color(theme.sidebar, fb_bg);
         let panel = parse_hex_color(theme.panel, editor);
         let elevated = if is_dardcor_default {
-            Color32::from_rgb(22, 5, 40)
+            Color32::from_rgb(23, 23, 26)
         } else if dark {
             mix_color(editor, Color32::WHITE, 0.06)
         } else if sidebar == editor {
@@ -228,7 +228,7 @@ impl ThemePalette {
         let list_active = parse_hex_color(
             theme.list_active,
             if is_dardcor_default {
-                Color32::from_rgb(74, 20, 140)
+                Color32::from_rgb(39, 39, 42)
             } else if dark {
                 Color32::from_rgb(4, 57, 94)
             } else {
@@ -246,7 +246,7 @@ impl ThemePalette {
         let line_highlight = parse_hex_color(
             theme.line_highlight,
             if is_dardcor_default {
-                Color32::from_rgba_unmultiplied(22, 5, 40, 64)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 20)
             } else if dark {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 16)
             } else {
@@ -272,7 +272,7 @@ impl ThemePalette {
         let line_number_active = parse_hex_color(
             theme.line_number_active,
             if is_dardcor_default {
-                Color32::from_rgb(179, 136, 255)
+                Color32::from_rgb(228, 228, 231)
             } else if dark {
                 Color32::from_rgb(204, 204, 204)
             } else {
@@ -289,7 +289,7 @@ impl ThemePalette {
         );
         let accent_bright = if is_dardcor_family {
             if dark {
-                Color32::from_rgb(179, 136, 255)
+                Color32::from_rgb(228, 228, 231)
             } else {
                 Color32::from_rgb(98, 46, 232)
             }
@@ -319,7 +319,7 @@ impl ThemePalette {
             elevated
         };
         let popup_border = if is_dardcor_default {
-            Color32::from_rgb(124, 77, 255)
+            Color32::from_rgb(63, 63, 70)
         } else {
             border
         };
@@ -354,7 +354,7 @@ impl ThemePalette {
             border,
             selection: parse_hex_color(
                 theme.selection,
-                Color32::from_rgba_unmultiplied(124, 77, 255, 102),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 36),
             ),
             list_active,
             list_hover,
@@ -391,40 +391,40 @@ impl ThemePalette {
             .unwrap_or_else(|| Self {
                 name: "Dardcor Code Default",
                 dark: true,
-                editor: Color32::BLACK,
-                editor_fg: Color32::from_rgb(204, 204, 204),
-                sidebar: Color32::BLACK,
-                titlebar: Color32::BLACK,
-                activitybar: Color32::BLACK,
-                statusbar: Color32::BLACK,
-                panel: Color32::BLACK,
-                text: Color32::from_rgb(204, 204, 204),
-                muted: Color32::from_rgb(140, 140, 140),
-                accent: Color32::from_rgb(124, 77, 255),
-                border: Color32::from_rgb(38, 35, 53),
-                selection: Color32::from_rgba_unmultiplied(124, 77, 255, 102),
-                list_active: Color32::from_rgb(74, 20, 140),
-                list_hover: Color32::from_rgba_unmultiplied(124, 77, 255, 38),
-                line_highlight: Color32::from_rgba_unmultiplied(22, 5, 40, 64),
-                line_number: Color32::from_rgb(85, 85, 85),
-                line_number_active: Color32::from_rgb(179, 136, 255),
-                chat_bubble: Color32::from_rgb(26, 6, 46),
-                chat_bubble_hover: Color32::from_rgb(40, 10, 71),
-                button: Color32::from_rgb(124, 77, 255),
-                button_hover: Color32::from_rgb(101, 31, 255),
-                accent_bright: Color32::from_rgb(179, 136, 255),
-                elevated: Color32::from_rgb(22, 5, 40),
-                statusbar_remote_bg: Color32::from_rgb(101, 31, 255),
+                editor: Color32::from_rgb(10, 10, 11),
+                editor_fg: Color32::from_rgb(228, 228, 231),
+                sidebar: Color32::from_rgb(16, 16, 18),
+                titlebar: Color32::from_rgb(16, 16, 18),
+                activitybar: Color32::from_rgb(10, 10, 11),
+                statusbar: Color32::from_rgb(16, 16, 18),
+                panel: Color32::from_rgb(10, 10, 11),
+                text: Color32::from_rgb(228, 228, 231),
+                muted: Color32::from_rgb(142, 142, 150),
+                accent: Color32::from_rgb(82, 82, 91),
+                border: Color32::from_rgb(38, 38, 43),
+                selection: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                list_active: Color32::from_rgb(39, 39, 42),
+                list_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                line_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+                line_number: Color32::from_rgb(82, 82, 91),
+                line_number_active: Color32::from_rgb(212, 212, 216),
+                chat_bubble: Color32::from_rgb(23, 23, 26),
+                chat_bubble_hover: Color32::from_rgb(31, 31, 35),
+                button: Color32::from_rgb(63, 63, 70),
+                button_hover: Color32::from_rgb(82, 82, 91),
+                accent_bright: Color32::from_rgb(228, 228, 231),
+                elevated: Color32::from_rgb(23, 23, 26),
+                statusbar_remote_bg: Color32::from_rgb(39, 39, 42),
                 statusbar_debug_bg: Color32::from_rgb(204, 102, 51),
-                status_bar_fg: Color32::from_rgb(204, 204, 204),
+                status_bar_fg: Color32::from_rgb(161, 161, 170),
                 git_added: Color32::from_rgb(63, 185, 80),
                 git_modified: Color32::from_rgb(226, 192, 141),
                 git_deleted: Color32::from_rgb(248, 81, 73),
                 tab_inactive: Color32::BLACK,
-                focus_border: Color32::from_rgb(124, 77, 255),
-                editor_cursor: Color32::from_rgb(124, 77, 255),
+                focus_border: Color32::from_rgb(142, 142, 150),
+                editor_cursor: Color32::from_rgb(250, 250, 250),
                 popup_bg: Color32::BLACK,
-                popup_border: Color32::from_rgb(124, 77, 255),
+                popup_border: Color32::from_rgb(63, 63, 70),
                 terminal_ansi: terminal_ansi_for_theme("Dardcor Code Default", true),
                 hc: false,
             })
@@ -435,14 +435,14 @@ pub fn apply_palette(ctx: &egui::Context, p: &ThemePalette) {
     let is_dardcor_default = p.name == "Dardcor Code Default";
     let accent_solid = opaque_color(p.accent);
     let inactive_bg = if is_dardcor_default {
-        Color32::from_rgb(22, 5, 40)
+        Color32::from_rgb(24, 24, 27)
     } else if p.dark {
         mix_color(p.sidebar, p.panel, 0.35)
     } else {
         p.elevated
     };
     let hovered_bg = if is_dardcor_default {
-        Color32::from_rgb(42, 8, 69)
+        Color32::from_rgb(39, 39, 42)
     } else {
         composite_over(p.list_hover, p.sidebar)
     };
@@ -2013,17 +2013,17 @@ mod tests {
             Color32::from_rgba_unmultiplied(124, 77, 255, 102)
         );
         let def = ThemePalette::dardcor_default();
-        assert_eq!(def.editor, Color32::BLACK);
-        assert_eq!(def.sidebar, Color32::BLACK);
-        assert_eq!(def.accent, Color32::from_rgb(124, 77, 255));
-        assert_eq!(def.list_active, Color32::from_rgb(74, 20, 140));
-        assert_eq!(def.border, Color32::from_rgb(38, 35, 53));
-        assert_eq!(def.elevated, Color32::from_rgb(22, 5, 40));
-        assert_eq!(def.line_number, Color32::from_rgb(85, 85, 85));
-        assert_eq!(def.line_number_active, Color32::from_rgb(179, 136, 255));
-        assert_eq!(def.statusbar_remote_bg, Color32::from_rgb(101, 31, 255));
+        assert_eq!(def.editor, Color32::from_rgb(10, 10, 11));
+        assert_eq!(def.sidebar, Color32::from_rgb(16, 16, 18));
+        assert_eq!(def.accent, Color32::from_rgb(82, 82, 91));
+        assert_eq!(def.list_active, Color32::from_rgb(39, 39, 42));
+        assert_eq!(def.border, Color32::from_rgb(38, 38, 43));
+        assert_eq!(def.elevated, Color32::from_rgb(23, 23, 26));
+        assert_eq!(def.line_number, Color32::from_rgb(82, 82, 91));
+        assert_eq!(def.line_number_active, Color32::from_rgb(212, 212, 216));
+        assert_eq!(def.statusbar_remote_bg, Color32::from_rgb(39, 39, 42));
         assert_eq!(def.statusbar_debug_bg, Color32::from_rgb(204, 102, 51));
-        assert_eq!(def.status_bar_fg, Color32::from_rgb(204, 204, 204));
+        assert_eq!(def.status_bar_fg, Color32::from_rgb(161, 161, 170));
         assert!(!def.hc);
     }
 
@@ -2128,13 +2128,13 @@ mod tests {
             )
         };
         let dardcor = find("Dardcor Code Default");
-        assert_eq!(dardcor.tab_inactive, Color32::BLACK);
-        assert_eq!(dardcor.focus_border, Color32::from_rgb(124, 77, 255));
-        assert_eq!(dardcor.editor_cursor, Color32::from_rgb(124, 77, 255));
+        assert_eq!(dardcor.tab_inactive, Color32::from_rgb(10, 10, 11));
+        assert_eq!(dardcor.focus_border, Color32::from_rgb(142, 142, 150));
+        assert_eq!(dardcor.editor_cursor, Color32::from_rgb(250, 250, 250));
         assert_eq!(dardcor.popup_bg, Color32::BLACK);
-        assert_eq!(dardcor.popup_border, Color32::from_rgb(124, 77, 255));
-        assert_eq!(dardcor.border, Color32::from_rgb(38, 35, 53));
-        assert_eq!(dardcor.elevated, Color32::from_rgb(22, 5, 40));
+        assert_eq!(dardcor.popup_border, Color32::from_rgb(63, 63, 70));
+        assert_eq!(dardcor.border, Color32::from_rgb(38, 38, 43));
+        assert_eq!(dardcor.elevated, Color32::from_rgb(23, 23, 26));
 
         let light_modern = find("Light Modern");
         assert_eq!(light_modern.statusbar_debug_bg, Color32::from_rgb(253, 113, 108));

@@ -3,14 +3,10 @@ members = [
     "crates/dardcor-editor",
     "crates/dardcor-extensions",
     "crates/dardcor-code",
-    "crates/dardcor-router",
     "crates/dardcor-agent-engine",
     "crates/dardcor-buffer",
-    "crates/dardcor-desktop",
     "crates/dardcor-storage",
     "crates/dardcor-tools",
-    "crates/dardcor-pty",
-    "crates/dardcor-mitm",
     "crates/dardcor-core",
 ]
 default-members = ["crates/dardcor-code"]

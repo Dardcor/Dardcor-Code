@@ -10,10 +10,9 @@ pub use ffi::{
     dardcor_buffer_create, dardcor_buffer_delete, dardcor_buffer_free,
     dardcor_buffer_get_content, dardcor_buffer_insert, dardcor_chunk_file,
     dardcor_code_blocks_extract, dardcor_code_review, dardcor_commit_deduce,
-    dardcor_context_compact, dardcor_core_version, dardcor_cursor_checksum,
-    dardcor_diagnostics_parse, dardcor_directory_tree_format, dardcor_doom_loop_check,
-    dardcor_free_string, dardcor_git_contains_merge_conflict,
-    dardcor_git_scan_merge_conflicts, dardcor_grep, dardcor_identity_sanitize,
+    dardcor_context_compact, dardcor_core_version, dardcor_diagnostics_parse,
+    dardcor_directory_tree_format, dardcor_doom_loop_check, dardcor_free_string,
+    dardcor_git_contains_merge_conflict, dardcor_git_scan_merge_conflicts, dardcor_grep,
     dardcor_ignore_rules_is_ignored, dardcor_inline_sanitize,
     dardcor_mcp_encode_request, dardcor_patch_apply, dardcor_prompt_parse,
     dardcor_rules_discover, dardcor_rules_format, dardcor_security_analyze_command,
@@ -198,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ffi_doom_loop_compact_identity_checksum() {
+    fn test_ffi_doom_loop_compact() {
         let tool = CString::new("search_files").unwrap();
         let inp = CString::new("{\"query\":\"test\"}").unwrap();
         let d_ptr = dardcor_doom_loop_check(tool.as_ptr(), inp.as_ptr(), 3);
@@ -213,21 +212,6 @@ mod tests {
         let c_str = unsafe { CStr::from_ptr(c_ptr) }.to_str().unwrap().to_string();
         assert!(c_str.contains("Truncated"));
         dardcor_free_string(c_ptr);
-
-        let id_text = CString::new("Saya Claude, dikembangkan oleh Anthropic").unwrap();
-        let s_ptr = dardcor_identity_sanitize(id_text.as_ptr());
-        assert!(!s_ptr.is_null());
-        let s_str = unsafe { CStr::from_ptr(s_ptr) }.to_str().unwrap().to_string();
-        assert!(s_str.contains("Dardcor Code"));
-        assert!(s_str.contains("Dardcor Corporation"));
-        dardcor_free_string(s_ptr);
-
-        let m_id = CString::new("machine-uuid-1234").unwrap();
-        let k_ptr = dardcor_cursor_checksum(m_id.as_ptr());
-        assert!(!k_ptr.is_null());
-        let k_str = unsafe { CStr::from_ptr(k_ptr) }.to_str().unwrap().to_string();
-        assert!(k_str.contains("machine-uuid-1234"));
-        dardcor_free_string(k_ptr);
     }
 
     #[test]

@@ -6,11 +6,10 @@
 	},
 	"license": "MIT",
 	"private": true,
-	"description": "Dardcor Code - Pure Native Rust Desktop IDE & AI Router",
+	"description": "Dardcor Code - Pure Native Rust Desktop IDE with ACP agents",
 	"scripts": {
 		"start": "cargo run --release -p dardcor-code -- .",
 		"build": "cargo build --release -p dardcor-code",
-		"test": "cargo test --workspace",
-		"router": "cargo run --release -p dardcor-code -- router"
+		"test": "cargo test --workspace"
 	}
 }

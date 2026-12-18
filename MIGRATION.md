@@ -13,6 +13,8 @@ The reference is the tracked application at af7bbc31e. The counts include tests,
 | remote | 0 |
 | .github | 4 |
 
+Note on the `.dardcor-router` row above: historical; the TS tree and the interim Rust router are both removed.
+
 ## Workbench parity
 
 | Area | Native implementation | Outstanding |
@@ -22,10 +24,10 @@ The reference is the tracked application at af7bbc31e. The counts include tests,
 | Terminal | On-demand OS pseudo-terminal, input, resize and a VT100 screen | Full keyboard forwarding, scrollback navigation, tabs and split terminals |
 | Source control | Git status and diffs, staging and unstaging the active file, committing staged changes, active-file merge conflict commands | Hunk staging, branch management and remote operations from the GUI |
 | Language tooling and debug | Native language associations, syntax highlighting and an on-demand stdio LSP client for hover, definitions, completion lists and server diagnostics | As-you-type completion insertion, automatic diagnostics refresh, code actions, DAP sessions and test discovery |
-| AI | Rust chat UI connects to a separately running loopback router | Provider dashboard migration, agent workflows and authenticated end-to-end parity with the legacy extension |
+| AI | Rust chat UI talks to ACP agents spawned by the editor over stdio; agents are detected on PATH, plus custom agents configured in `~/.dardcor/agents.json` | Authenticated end-to-end parity with the legacy extension |
 | Extensions | Built-in Rust commands and on-demand WASM command modules. Existing language and theme manifests contribute data | Remaining TypeScript behaviors, extension installation, activation events, richer editor APIs, snippets, notebook renderers and language grammars |
 | Distribution | Native package definitions for Windows, Linux and macOS | Platform installer verification and end-to-end updater verification |
-| Remote and web | Existing independent Rust CLI remains available in cli/ | Remote workbench and browser client parity |
+| Remote and web | Native desktop is the only UI surface; the web workbench has been removed | — |
 
 ## Bundled extension inventory
 
